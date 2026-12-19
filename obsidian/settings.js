@@ -1,0 +1,162 @@
+import { Notice, PluginSettingTab, Setting } from "obsidian";
+import { defaults, normalizePreferences } from "../web/preferences.js";
+
+// 同一组定义同时供新版 Obsidian 的设置搜索和旧版设置页使用。
+const sections = [
+  ["新建与保存", [
+    ["newFormat", "默认画布格式", "用于新建画布。已打开的文件保留原格式。", {
+      canvas: "JSON Canvas (.canvas)",
+      "excalidraw.md": "Excalidraw Markdown (.excalidraw.md)",
+      excalidraw: "Excalidraw JSON (.excalidraw)",
+    }],
+    ["saveMode", "保存方式", "默认手动保存。未命名的画布、恢复的草稿、存在冲突或正在录音的画布不会自动写入。", {
+      manual: "手动保存", idle: "停止编辑后自动保存", blur: "离开画布时自动保存",
+    }],
+    ["saveDelay", "自动保存等待时间", "停止编辑后等待 2 至 120 秒再保存。", [2, 120]],
+  ]],
+  ["网格与缩放", [
+    ["gridVisible", "显示网格", "隐藏网格后仍可单独启用吸附。"],
+    ["gridSnap", "吸附到网格", "移动或调整卡片大小时对齐网格。"],
+    ["gridSize", "网格间距", "4 至 160 个画布像素。", [4, 160]],
+    ["zoomToPointer", "围绕指针缩放", "关闭后以画布视口中心为缩放中心。"],
+  ]],
+  ["辅助线与吸附", [
+    ["smartGuides", "显示智能辅助线", "拖动卡片时显示边缘和中心对齐线。"],
+    ["snapObjects", "吸附到其他对象", "靠近相邻对象时自动对齐。"],
+    ["guideTolerance", "对齐容差", "2 至 24 个屏幕像素。数值越大，越容易触发对齐。", [2, 24]],
+    ["snapPorts", "吸附到连接点", "拖动连线端点时自动靠近卡片上的连接点。"],
+  ]],
+  ["排列与分组", [
+    ["order", "排列顺序", "选择自动布局时使用的顺序。", {
+      visual: "按位置", layer: "按图层", reverse: "反向",
+    }],
+    ["gap", "对象间距", "排列对象时保留 0 至 512 个画布像素。", [0, 512]],
+    ["columns", "布局列数", "用于网格和瀑布流。0 表示自动，最多 100 列。", [0, 100]],
+    ["fit", "自动调整组框", "排列组内对象后，让组框适配内容。"],
+    ["padding", "组内边距", "组框与内容之间保留 0 至 512 个画布像素。", [0, 512]],
+  ]],
+];
+
+class CanvasSettings extends PluginSettingTab {
+  constructor(plugin) {
+    super(plugin.app, plugin);
+    this.plugin = plugin;
+    this.controls = new Map();
+    this.writes = Promise.resolve();
+  }
+
+  values() {
+    return normalizePreferences(this.plugin.preferences);
+  }
+
+  // 只传变动字段，按交互顺序提交；恢复默认值也不触碰未保存保护等其他选项。
+  commit(patch) {
+    const apply = async () => {
+      try {
+        await this.plugin.updatePreferences(patch);
+      } catch (error) {
+        new Notice("画布设置保存失败，" + (error?.message ?? String(error)));
+      }
+      const values = this.values();
+      for (const key of Object.keys(patch)) {
+        this.controls.get(key)?.setValue(typeof values[key] === "number" ? String(values[key]) : values[key]);
+      }
+      this.controls.get("saveDelay")?.setDisabled(values.saveMode !== "idle");
+    };
+    this.writes = this.writes.then(apply, apply);
+    return this.writes;
+  }
+
+  renderField(setting, [key, name, , options]) {
+    const values = this.values();
+    const save = (value) => this.commit({ [key]: value });
+    if (Array.isArray(options)) {
+      const [min, max] = options;
+      setting.addText((control) => {
+        const input = control.inputEl;
+        input.type = "number";
+        input.min = String(min);
+        input.max = String(max);
+        input.step = "1";
+        input.inputMode = "numeric";
+        input.setAttribute("aria-label", name);
+        input.classList?.add("rc-settings-number");
+        control.setValue(String(values[key]));
+        if (key === "saveDelay") control.setDisabled(values.saveMode !== "idle");
+        this.controls.set(key, control);
+        // 等用户完成输入再归一化，避免将 120 之类的数字逐位提交。
+        input.onchange = () => {
+          const n = Number(input.value);
+          if (!input.value.trim() || !Number.isFinite(n)) {
+            control.setValue(String(this.values()[key]));
+            return;
+          }
+          const value = Math.min(max, Math.max(min, Math.round(n)));
+          control.setValue(String(value));
+          return save(value);
+        };
+        input.onkeydown = (event) => {
+          if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.key === "Escape") control.setValue(String(this.values()[key]));
+          input.blur();
+        };
+      });
+    } else if (options) {
+      setting.addDropdown((control) => {
+        this.controls.set(key, control);
+        control.addOptions(options).setValue(values[key]).onChange(save);
+      });
+    } else {
+      setting.addToggle((control) => {
+        this.controls.set(key, control);
+        control.setValue(values[key]).onChange(save);
+      });
+    }
+  }
+
+  getSettingDefinitions() {
+    return [
+      {
+        name: "画布默认设置",
+        desc: "适用于本库的 Rune Canvas 画布。当前画板的临时设置优先。",
+        render: (row) => {
+          row.addButton((button) => button.setButtonText("恢复默认值").onClick(() => {
+            const patch = {};
+            for (const [, fields] of sections) {
+              for (const [key] of fields) patch[key] = defaults[key];
+            }
+            return this.commit(patch);
+          }));
+        },
+      },
+      ...sections.map(([heading, fields]) => ({
+        type: "group", heading,
+        items: fields.map((field) => ({
+          id: field[0], name: field[1], desc: field[2],
+          render: (row) => this.renderField(row, field),
+        })),
+      })),
+    ];
+  }
+
+  // 1.13 之前的版本通过 display() 构建界面。
+  display() {
+    this.containerEl.empty();
+    this.controls.clear();
+    const render = (item) => {
+      item.render(new Setting(this.containerEl).setName(item.name).setDesc(item.desc));
+    };
+    for (const entry of this.getSettingDefinitions()) {
+      if (entry.type === "group") {
+        new Setting(this.containerEl).setName(entry.heading).setHeading();
+        entry.items.forEach(render);
+      } else render(entry);
+    }
+  }
+}
+
+export function installSettings(plugin) {
+  plugin.addSettingTab(new CanvasSettings(plugin));
+}

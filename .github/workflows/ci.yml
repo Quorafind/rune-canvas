@@ -1,0 +1,85 @@
+name: Obsidian Plugin CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  obsidian-lint:
+    name: Obsidian ESLint & Manifest Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Validate manifest.json and versions.json consistency
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const versions = JSON.parse(fs.readFileSync("versions.json", "utf8"));
+            if (!manifest.id || !manifest.version || !manifest.minAppVersion) {
+              throw new Error("manifest.json 缺少必需字段");
+            }
+            if (versions[manifest.version] !== manifest.minAppVersion) {
+              throw new Error(`versions.json[${manifest.version}] 与 manifest.minAppVersion (${manifest.minAppVersion}) 不一致`);
+            }
+            console.log("Manifest validated:", manifest.id, manifest.version, ">=", manifest.minAppVersion);
+          '
+
+      - name: Run official Obsidian ESLint (eslint-plugin-obsidianmd)
+        run: npm run lint
+
+  unit-tests:
+    name: Plugin & Web Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run JS & Obsidian plugin tests
+        run: >
+          node --test --test-timeout=60000
+          tests/autosave.test.mjs
+          tests/diagrams.test.mjs
+          tests/edit-native-chart.test.mjs
+          tests/embedded-editor.test.mjs
+          tests/history.test.mjs
+          tests/image-atlas.test.mjs
+          tests/media-plan.test.mjs
+          tests/media.test.mjs
+          tests/mermaid-preview.test.mjs
+          tests/nested-transition.test.mjs
+          tests/note-embeds.test.mjs
+          tests/obsidian-bases.test.mjs
+          tests/obsidian-context.test.mjs
+          tests/obsidian-native-note.test.mjs
+          tests/obsidian-nested.test.mjs
+          tests/obsidian-settings.test.mjs
+          tests/quick-settings.test.mjs
+          tests/rune-frame.test.mjs
+          tests/tooltips.test.mjs
+          tests/viewport-plan.test.mjs
+          tests/zip.test.mjs
+          web/ui/context-menu.test.mjs
+          web/ui/placement.test.mjs

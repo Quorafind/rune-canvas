@@ -1,0 +1,9 @@
+[
+  {"t":0.50,"type":"tap","key":"hand"},
+  {"t":0.72,"type":"drag","x":480,"y":380,"dx":55,"dy":32,"dur":0.40},
+  {"t":1.20,"type":"magnify","x":650,"y":420,"delta":-0.55},
+  {"t":1.68,"type":"drag","x":480,"y":380,"dx":-110,"dy":-42,"dur":0.50},
+  {"t":2.28,"type":"magnify","x":650,"y":420,"delta":1.30},
+  {"t":2.68,"type":"tap","key":"fit"},
+  {"t":2.82,"type":"tap","key":"select"}
+]

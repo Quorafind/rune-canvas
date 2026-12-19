@@ -1,0 +1,547 @@
+use animation::{Point, Spring};
+use canvas_schema::NodeKind;
+use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerButton, Tx};
+
+use crate::state::{Action, Click, State, Tool};
+
+const CONTEXT_SLOP: f32 = 3.;
+
+impl State {
+    pub fn change_tool(&mut self, tool: Tool) {
+        self.context_menu = None;
+        self.input.last_click = None;
+        self.finish_edit();
+        self.cancel_drag();
+        if self.input.tool != tool {
+            (self.stroke_width, self.stroke_opacity) = match tool {
+                Tool::Pen => (4., 1.),
+                Tool::Pencil => (2., 0.82),
+                Tool::Highlighter => (20., 0.34),
+                Tool::Eraser => (24., 1.),
+                t if t.shape().is_some() => (2., 1.),
+                _ => (self.stroke_width, self.stroke_opacity),
+            };
+        }
+        self.input.tool = tool;
+        if tool.brush() || tool.shape().is_some() {
+            self.ink.clear_selection();
+            self.scene.clear_selection();
+        }
+    }
+
+    pub fn zoom(&mut self, at: Point, factor: f64) {
+        if self.dragging() {
+            return;
+        }
+        self.manual();
+        self.context_menu = None;
+        self.input.last_click = None;
+        self.camera.zoom_at(
+            if self.zoom_to_pointer {
+                at
+            } else {
+                self.viewport * 0.5
+            },
+            factor,
+        );
+    }
+
+    pub fn hover(&mut self, p: Point) -> bool {
+        self.input.pointer = Some(p);
+        let hit = self
+            .scene
+            .hit_at(self.camera.screen_to_world(p), self.camera.zoom());
+        if self.input.hovered == hit {
+            return false;
+        }
+        if let Some(i) = self.input.hovered
+            && let Some(track) = self.input.hover.get_mut(&i)
+        {
+            track.set_target(0.);
+        }
+        self.input.hovered = hit;
+        if let Some(i) = hit {
+            self.input
+                .hover
+                .entry(i)
+                .or_insert_with(|| Spring::new(0.))
+                .set_target(1.);
+        }
+        true
+    }
+
+    fn show_context(&mut self, screen: Point, tx: &mut Tx) {
+        if !self.ready
+            || self.exporting
+            || self.embed_editor.is_some()
+            || self.prompt.is_some()
+            || self.confirm_close
+            || self.dragging()
+        {
+            return;
+        }
+        self.finish_edit();
+        self.manual();
+        self.camera.stop();
+        self.input.pointer = Some(screen);
+        self.input.last_click = None;
+        self.help = false;
+        self.menu_open = false;
+        self.settings_open = false;
+        self.history_open = false;
+        self.arrange_open = false;
+        self.palette_open = false;
+        self.context_menu = Some(screen);
+        tx.blur();
+
+        let world = self.camera.screen_to_world(screen);
+        let zoom = self.camera.zoom();
+        // 端口、缩放手柄也属于当前选区。右击已选对象时保留混合多选。
+        if self.scene.control_at(world, zoom)
+            || crate::drawing::selection_screen(self)
+                .is_some_and(|r| screen.distance(Point::new(r.x + r.width, r.y + r.height)) <= 9.)
+        {
+            return;
+        }
+        if let Some(i) = self.ink.hit(world, 4. / zoom) {
+            if !self.ink.selected(i) {
+                self.scene.clear_selection();
+                self.ink.select(i, false);
+            }
+            return;
+        }
+        let node = self.scene.hit_at(world, zoom);
+        if node.is_none_or(|i| matches!(self.scene.canvas.nodes()[i].kind, NodeKind::Group { .. }))
+            && let Some(edge) = self.scene.hit_edge(world, zoom)
+        {
+            self.ink.clear_selection();
+            self.scene.select_edge(edge);
+        } else if let Some(i) = node {
+            if !self.scene.selected(i) {
+                self.ink.clear_selection();
+                self.scene.select(i);
+            }
+        } else {
+            self.scene.clear_selection();
+            self.ink.clear_selection();
+        }
+    }
+
+    fn drag(&mut self, d: &mut Drag, tx: &mut Tx) {
+        if !self.ready || self.exporting || self.embed_editor.is_some() {
+            return;
+        }
+        if d.phase == Phase::Up {
+            self.finish_navigation_motion();
+        }
+        let p = Point::new(d.x.into(), d.y.into());
+        let at = self.camera.screen_to_world(p);
+        let zoom = self.camera.zoom();
+        self.input.pointer = Some(p);
+        let secondary = tx.button() == PointerButton::Secondary;
+        // Rune 仍会把次键拖动传给祖先。在输入框内部保留编辑和选区，让原生文字菜单接收右击。
+        if secondary
+            && self.editing.index.is_some_and(|i| {
+                self.screen_rect(i)
+                    .contains(Point::new(d.start_x.into(), d.start_y.into()))
+            })
+        {
+            self.input.last_click = None;
+            return;
+        }
+        if d.phase == Phase::Down {
+            self.context_menu = None;
+            self.input.click_candidate = self.input.tool == Tool::Select
+                && tx.button() == PointerButton::Primary
+                && !self.input.space
+                && d.press_mods().is_empty()
+                && !self.scene.control_at(at, zoom);
+        } else if d.cancelled() || d.dx.hypot(d.dy) >= 3. {
+            // 曾经拖出点击范围后再回到原点，仍是一段拖动。
+            self.input.click_candidate = false;
+        }
+        if !self.input.click_candidate {
+            self.input.last_click = None;
+        }
+        if d.phase != Phase::Down {
+            self.scene.bypass_snap(tx.mods().alt);
+        }
+        if d.phase != Phase::Down {
+            if self.ink.dragging() {
+                let ink = crate::drawing::drag(self, at, d, tx);
+                self.commit(false, ink);
+                return;
+            }
+            if self.input.sketch.is_some() {
+                self.extend_shape(at, d.press_mods().shift);
+                if d.phase == Phase::Up {
+                    if !d.cancelled()
+                        && let Some(node) = self.draft_node()
+                    {
+                        self.scene.add(node);
+                        self.commit(true, false);
+                    }
+                    self.change_tool(Tool::Select);
+                }
+                return;
+            }
+        }
+        match d.phase {
+            Phase::Down => {
+                self.help = false;
+                self.arrange_open = false;
+                self.settings_open = false;
+                self.history_open = false;
+                self.menu_open = false;
+                self.finish_edit();
+                self.manual();
+                self.camera.stop();
+                if self.input.space
+                    || self.input.tool == Tool::Hand
+                    || tx.button() != PointerButton::Primary
+                {
+                    self.input.pan = Some((p, d.time()));
+                    self.camera.begin_pan();
+                } else {
+                    if crate::drawing::down(self, at, d, tx) {
+                        return;
+                    }
+                    if self.input.tool.shape().is_some() {
+                        self.input.sketch = Some((at, at));
+                        return;
+                    }
+                    crate::drawing::node_down(self, at, zoom, d.press_mods().shift);
+                }
+            }
+            Phase::Move | Phase::Up if self.input.pan.is_some() => {
+                // 与 Rune 的 click_slop 保持一致。达到阈值前不启动位移和惯性，
+                // 一旦超出，拖回原点也仍按平移处理。
+                if secondary && d.data == 0. {
+                    if d.dx.abs().max(d.dy.abs()) <= CONTEXT_SLOP {
+                        if d.phase == Phase::Up {
+                            self.input.pan = None;
+                            self.camera.stop();
+                        }
+                        return;
+                    }
+                    d.data = 1.;
+                }
+                let (pos, time) = self.input.pan.replace((p, d.time())).unwrap();
+                if p != pos {
+                    self.camera.pan_by(p - pos, d.time() - time);
+                }
+                if d.phase == Phase::Up {
+                    self.input.pan = None;
+                    if d.cancelled() || d.time() - time > 0.08 {
+                        self.camera.stop();
+                    } else {
+                        self.camera.end_pan();
+                    }
+                }
+            }
+            Phase::Move => self.scene.move_to(at, zoom),
+            Phase::Up if d.cancelled() => {
+                self.scene.cancel();
+                crate::drawing::finish_nodes(self, false);
+            }
+            Phase::Up => {
+                if !self.scene.dragging() {
+                    return;
+                }
+                if let Some(area) = self.scene.marquee() {
+                    self.ink.select_rect(area, d.press_mods().shift);
+                }
+                let moved = self.scene.up(at, zoom);
+                let carried = crate::drawing::finish_nodes(self, moved);
+                if moved {
+                    self.input.last_click = None;
+                    self.commit(true, carried);
+                } else if self.input.click_candidate && self.scene.selected_edge().is_none() {
+                    let node = self.scene.hit_at(at, zoom);
+                    if node.is_some_and(|i| self.scene.selected(i))
+                        || (node.is_none()
+                            && self.scene.selected_indices().next().is_none()
+                            && self.scene.hit_edge(at, zoom).is_none()
+                            && self.ink.hit(at, 4. / zoom).is_none())
+                    {
+                        self.clicked(node, p, at, d.time(), tx);
+                    } else {
+                        self.input.last_click = None;
+                    }
+                } else {
+                    self.input.last_click = None;
+                }
+            }
+        }
+        self.hover(p);
+    }
+
+    fn clicked(&mut self, target: Option<usize>, p: Point, world: Point, time: f64, tx: &mut Tx) {
+        let double = self.input.last_click.take().is_some_and(|last| {
+            last.node == target
+                && last.screen.distance(p) <= 5.
+                && (0.0..=0.42).contains(&(time - last.time))
+        });
+        if !double {
+            self.input.last_click = Some(Click {
+                node: target,
+                screen: p,
+                time,
+            });
+        }
+        let Some(i) = target else {
+            if double {
+                self.add_at(false, world, tx);
+            }
+            return;
+        };
+        let r = self.scene.rect(i);
+        let offset = world - Point::new(r.x, r.y);
+        let node = &self.scene.canvas.nodes()[i];
+        let mut line = 0;
+        if let Some(preview) = self.previews.get(&node.id) {
+            let mut y = if matches!(node.kind, NodeKind::File { .. }) {
+                49.
+            } else {
+                19.
+            };
+            for row in &preview.lines {
+                line = row.index;
+                y += crate::notes::line_height(row.kind, row.range.is_empty()) as f64;
+                if offset.y <= y {
+                    break;
+                }
+            }
+        }
+        if matches!(node.kind, NodeKind::Group { .. })
+            && (double || offset.x < 40. && offset.y < 42.)
+        {
+            self.input.last_click = None;
+            self.scene.toggle_group(i);
+        } else if double && let NodeKind::Link { url } = &node.kind {
+            if let Err(error) = tx.open_url_redacted(url) {
+                self.message = Some(error.to_string());
+            }
+        } else if double {
+            self.begin_edit(i, line, tx);
+        }
+    }
+
+    pub fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.context_menu.is_some() {
+            if e.key == Key::Escape {
+                self.context_menu = None;
+                return true;
+            }
+            return false;
+        }
+        if self.confirm_close
+            || self.exporting
+            || self.prompt.is_some()
+            || self.embed_editor.is_some()
+            || tx.focused() == Some("ink-hex")
+        {
+            return false;
+        }
+        let action = match &e.key {
+            Key::Command('s') if e.mods.shift => Action::SaveAsCanvas,
+            Key::Command('s') => Action::Save,
+            Key::Escape => {
+                if self.settings_open || self.arrange_open || self.history_open {
+                    self.settings_open = false;
+                    self.arrange_open = false;
+                    self.history_open = false;
+                } else if self.help {
+                    self.help = false;
+                } else if self.menu_open {
+                    self.menu_open = false;
+                } else if self.editing.index.is_some() {
+                    self.finish_edit();
+                    tx.blur();
+                } else if self.dragging() {
+                    self.cancel_drag();
+                } else if self.nesting.entering() {
+                    self.nesting.cancel_entry();
+                    self.message = None;
+                } else if self.nesting.animating() {
+                    if self.nesting.expanding() {
+                        self.leave_nested();
+                    } else {
+                        self.finish_navigation_motion();
+                    }
+                } else {
+                    self.palette_open = false;
+                    self.change_tool(Tool::Select);
+                    self.ink.clear_selection();
+                    self.scene.clear_selection();
+                    self.message = None;
+                }
+                return true;
+            }
+            _ if self.editing.index.is_some() => return false,
+            Key::Left if e.mods.alt && self.nesting.depth() > 0 => {
+                self.leave_nested();
+                return true;
+            }
+            Key::Command('g') if e.mods.shift => {
+                self.ungroup_selection();
+                return true;
+            }
+            Key::Command('l') if e.mods.shift => {
+                self.settings_open = false;
+                self.history_open = false;
+                self.menu_open = false;
+                self.palette_open = false;
+                self.arrange_open = !self.arrange_open;
+                return true;
+            }
+            Key::Left | Key::Right | Key::Up | Key::Down if e.mods.cmd && e.mods.shift => {
+                self.apply_arrangement(match e.key {
+                    Key::Left => arrange::Mode::Left,
+                    Key::Right => arrange::Mode::Right,
+                    Key::Up => arrange::Mode::Top,
+                    _ => arrange::Mode::Bottom,
+                });
+                return true;
+            }
+            Key::Text(ch)
+                if e.mods.alt && !e.mods.cmd && matches!(ch.as_str(), "h" | "H" | "v" | "V") =>
+            {
+                self.apply_arrangement(if ch.eq_ignore_ascii_case("h") {
+                    arrange::Mode::DistributeX
+                } else {
+                    arrange::Mode::DistributeY
+                });
+                return true;
+            }
+            Key::Command('o') => Action::Open,
+            Key::Command('n') => Action::New,
+            Key::Command('i') => Action::Import,
+            Key::Command('g') => Action::GroupSelection,
+            Key::Command('k') => Action::Link,
+            Key::Command('a') => Action::SelectAll,
+            Key::Command('c') => Action::Copy,
+            Key::Command('v') => Action::Paste,
+            Key::Command('d') => Action::Duplicate,
+            Key::Command('z') if !e.mods.shift => Action::Undo,
+            Key::Command('z' | 'y') => Action::Redo,
+            Key::Delete | Key::Backspace => Action::Delete,
+            Key::Enter => {
+                let first = self.scene.selected_indices().next();
+                if let Some(i) = first
+                    && matches!(self.scene.canvas.nodes()[i].kind, NodeKind::Group { .. })
+                {
+                    self.scene.toggle_group(i);
+                    return true;
+                }
+                Action::Edit
+            }
+            Key::Text(ch) if !e.mods.cmd && !e.mods.alt => match ch.to_ascii_lowercase().as_str() {
+                " " => {
+                    self.input.space = true;
+                    return true;
+                }
+                "v" => Action::Tool(Tool::Select),
+                "h" => Action::Tool(Tool::Hand),
+                "p" => Action::Tool(Tool::Pen),
+                "b" => Action::Tool(Tool::Pencil),
+                "m" => Action::Tool(Tool::Highlighter),
+                "e" => Action::Tool(Tool::Eraser),
+                "c" => Action::Palette,
+                "r" => Action::Tool(Tool::Rectangle),
+                "o" => Action::Tool(Tool::Ellipse),
+                "d" => Action::Tool(Tool::Diamond),
+                "l" => Action::Tool(Tool::Line),
+                "a" => Action::Tool(Tool::Arrow),
+                "t" => Action::Note,
+                "g" => Action::Group,
+                "f" => Action::Fit,
+                "=" | "+" => {
+                    self.zoom(self.viewport * 0.5, 1.25);
+                    return true;
+                }
+                "-" => {
+                    self.zoom(self.viewport * 0.5, 0.8);
+                    return true;
+                }
+                "?" => {
+                    self.help = !self.help;
+                    return true;
+                }
+                _ => return false,
+            },
+            _ => return false,
+        };
+        self.act(action, tx);
+        true
+    }
+}
+
+pub fn bind(view: El, state: &State) -> El {
+    let cursor = if state.input.pan.is_some() || state.scene.dragging() {
+        Cursor::Grabbing
+    } else if state.input.tool == Tool::Hand || state.input.space {
+        Cursor::Grab
+    } else if state.input.tool == Tool::Eraser {
+        Cursor::Hidden
+    } else if state.input.tool.brush() || state.input.tool.shape().is_some() {
+        Cursor::Crosshair
+    } else if state.input.hovered.is_some() {
+        Cursor::Move
+    } else {
+        Cursor::Default
+    };
+    view.cursor(cursor)
+        .pointer_buttons([PointerButton::Middle, PointerButton::Secondary])
+        .click_slop(CONTEXT_SLOP)
+        .on_secondary_press_local(|s: &mut State, event, tx| {
+            s.show_context(Point::new(event.x.into(), event.y.into()), tx);
+        })
+        .on_drag(State::drag)
+        .on_hover_change(|s: &mut State, active, _| {
+            if !active && !s.dragging() {
+                s.input.pointer = None;
+            }
+        })
+        .on_pointer_move_local(|s: &mut State, ev, tx| {
+            if !s.hover(Point::new(ev.x.into(), ev.y.into())) && !s.input.tool.brush() {
+                tx.live_only();
+            }
+        })
+        .on_layout_tx(|s: &mut State, [_, _, w, h], tx| {
+            s.resize(Point::new(w.into(), h.into()));
+            tx.request_poll();
+        })
+        .on_wheel(|s: &mut State, e, _| {
+            if s.dragging() {
+                return true;
+            }
+            s.input.last_click = None;
+            if e.touch || e.precise && !e.notch && !e.mods.ctrl || e.mods.shift {
+                // 触控板原生滚动已包含系统的惯性增量，避免重复叠加摩擦。
+                s.manual();
+                s.camera.pan_by(Point::new(e.dx.into(), e.dy.into()), 0.);
+                s.camera.end_pan();
+            } else {
+                let delta = e
+                    .ticks
+                    .map_or(f64::from(e.dy) * 0.003, |t| f64::from(t) * 0.17);
+                s.wheel_zoom(
+                    Point::new(e.x.into(), e.y.into()),
+                    delta.clamp(-2., 2.).exp(),
+                );
+            }
+            true
+        })
+        .on_magnify(|s: &mut State, e, _| {
+            s.wheel_zoom(Point::new(e.x.into(), e.y.into()), 1. + f64::from(e.delta));
+            true
+        })
+        .on_key_up(|s: &mut State, e, _| {
+            if matches!(&e.key, Key::Text(ch) if ch == " ") && s.input.space {
+                s.input.space = false;
+                return true;
+            }
+            false
+        })
+}

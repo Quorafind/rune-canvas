@@ -1,0 +1,241 @@
+import { defaults, normalizePreferences } from '../preferences.js'
+
+const glyphs = {
+  grid: 'M4 4H20V20H4Z M4 12H20 M12 4V20',
+  guides: 'M3 4V20 M7 6H17V10H7Z M7 14H21V18H7Z',
+  zoom: 'M17 10.5a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0Z M15 15L21 21 M8 10.5H13 M10.5 8V13',
+  save: 'M5 3H16L21 8V20H4V3Z M8 3V9H16V3 M8 20V14H16V20',
+  reset: 'M4 4V10H10 M4 10A8 8 0 1 1 5.5 17',
+  open: 'M6 18L18 6 M7 6H18V17',
+  close: 'M6 6L18 18 M18 6L6 18',
+  less: 'M5 12H19',
+  more: 'M5 12H19 M12 5V19',
+}
+
+function append(parent, cls, text, tag = 'div') {
+  const el = parent.ownerDocument.createElement(tag)
+  el.className = cls
+  if (text != null) el.textContent = text
+  parent.append(el)
+  return el
+}
+
+function glyph(parent, name, size = 16) {
+  const doc = parent.ownerDocument, ns = 'http://www.w3.org/2000/svg'
+  const svg = doc.createElementNS(ns, 'svg')
+  for (const [key, value] of Object.entries({
+    width:size, height:size, viewBox:'0 0 24 24', fill:'none', stroke:'currentColor',
+    'stroke-width':1.8, 'stroke-linecap':'round', 'stroke-linejoin':'round', 'aria-hidden':'true',
+  })) svg.setAttribute(key, String(value))
+  const path = doc.createElementNS(ns, 'path')
+  path.setAttribute('d', glyphs[name])
+  svg.append(path)
+  parent.append(svg)
+}
+
+function saveSummary(prefs) {
+  if (prefs.saveMode === 'idle') return '停止编辑 ' + prefs.saveDelay + ' 秒后保存'
+  if (prefs.saveMode === 'blur') return '切换标签或分栏时保存'
+  return '手动保存'
+}
+
+/** 当前画布的临时覆盖值由宿主管理。面板只提交改动项，避免写回未修改的全局偏好。 */
+export function quickSettings(root, {change, reset, global, close} = {}) {
+  const element = append(root, 'rc-chrome rc-quick-settings')
+  element.hidden = true
+  element.dataset.interactive = ''
+  element.tabIndex = -1
+  element.setAttribute('role', 'dialog')
+  element.setAttribute('aria-label', '画布快速设置')
+  const fields = new Map()
+  let prefs, summary, destroyed = false
+
+  function button(parent, key, label, cls, action) {
+    const el = append(parent, 'rc-qs-button ' + cls, null, 'button')
+    el.type = 'button'
+    el.dataset.action = 'settings-' + key
+    el.setAttribute('aria-label', label)
+    el.onclick = () => { if (!destroyed && !element.hidden && !el.disabled) action() }
+    return el
+  }
+
+  function update(value = defaults) {
+    if (destroyed) return
+    const next = normalizePreferences(value)
+    // 画布还会因平移和选择变化而刷新。相同参数不重写输入框，保留尚未提交的草稿。
+    for (const [key, show] of fields) {
+      if (key === 'autoSave') {
+        if (prefs?.saveMode !== next.saveMode) show(next.saveMode !== 'manual')
+      } else if (key === 'saveDelay') {
+        if (prefs?.saveDelay !== next.saveDelay || prefs?.saveMode !== next.saveMode) {
+          show(next.saveDelay, next.saveMode !== 'idle')
+        }
+      } else if (next[key] !== prefs?.[key]) show(next[key])
+    }
+    if (summary && (prefs?.saveMode !== next.saveMode || prefs?.saveDelay !== next.saveDelay)) {
+      summary.textContent = saveSummary(next)
+    }
+    prefs = next
+  }
+
+  function publish(key, value) {
+    if (destroyed || element.hidden) return
+    if (key === 'autoSave') {
+      const mode = value ? 'idle' : 'manual'
+      if (prefs.saveMode === mode) return
+      prefs = { ...prefs, saveMode: mode }
+      fields.get('autoSave')(mode !== 'manual')
+      fields.get('saveDelay')?.(prefs.saveDelay, mode !== 'idle')
+      if (summary) summary.textContent = saveSummary(prefs)
+      change?.({ saveMode: mode })
+      return
+    }
+    const previous = prefs[key]
+    const next = normalizePreferences({...prefs, [key]:value})[key]
+    if (key === 'saveDelay') fields.get(key)(next, prefs.saveMode !== 'idle')
+    else fields.get(key)(next)
+    if (previous === next) return
+    prefs[key] = next
+    if (key === 'saveDelay' && summary) summary.textContent = saveSummary(prefs)
+    change?.({[key]:next})
+  }
+
+  function section(icon, name) {
+    const group = append(body, 'rc-qs-group')
+    group.setAttribute('role', 'group')
+    group.setAttribute('aria-label', name)
+    const heading = append(group, 'rc-qs-label')
+    glyph(heading, icon)
+    append(heading, '', name, 'span')
+    return group
+  }
+
+  function toggle(group, key, label, tip) {
+    const row = button(group, key, label, 'rc-qs-toggle', () =>
+      publish(key, key === 'autoSave' ? prefs.saveMode === 'manual' : !prefs[key]))
+    row.setAttribute('role', 'switch')
+    row.dataset.pref = key
+    row.title = tip
+    append(row, '', label, 'span')
+    append(row, 'rc-qs-track', null, 'span').setAttribute('aria-hidden', 'true')
+    fields.set(key, value => row.setAttribute('aria-checked', String(value)))
+  }
+
+  function stepper(group, key, label, min, max, unit, shortUnit = 'px') {
+    const row = append(group, 'rc-qs-row')
+    append(row, '', label, 'span')
+    const box = append(row, 'rc-qs-stepper')
+    const less = button(box, key + '-less', '减小' + label, 'rc-qs-step', () => publish(key, prefs[key] - 1))
+    glyph(less, 'less', 14)
+    const input = append(box, 'rc-qs-input', null, 'input')
+    input.type = 'number'
+    input.inputMode = 'numeric'
+    input.min = min
+    input.max = max
+    input.step = 1
+    input.dataset.pref = key
+    input.dataset.action = 'settings-' + key
+    input.title = label + '，' + min + '–' + max + ' ' + unit
+    input.setAttribute('aria-label', label)
+    append(box, 'rc-qs-unit', shortUnit, 'span').setAttribute('aria-hidden', 'true')
+    const more = button(box, key + '-more', '增大' + label, 'rc-qs-step', () => publish(key, prefs[key] + 1))
+    glyph(more, 'more', 14)
+    fields.set(key, (value, disabled = false) => {
+      input.value = String(value)
+      input.setAttribute('aria-valuetext', value + ' ' + unit)
+      input.disabled = disabled
+      less.disabled = disabled || value <= min
+      more.disabled = disabled || value >= max
+    })
+    function commit(delta = 0) {
+      const value = input.value.trim() ? Number(input.value) : NaN
+      publish(key, (Number.isFinite(value) ? value : prefs[key]) + delta)
+    }
+    input.onblur = input.onchange = () => commit()
+    input.onkeydown = event => {
+      if (event.isComposing) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        commit()
+      } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault()
+        commit(event.key === 'ArrowUp' ? 1 : -1)
+      }
+    }
+  }
+
+  const head = append(element, 'rc-qs-header')
+  const heading = append(head, 'rc-qs-heading')
+  append(heading, 'rc-qs-title', '快速设置')
+  append(heading, 'rc-qs-subtitle', typeof global === 'function' ? '仅在当前画布打开期间生效' : '偏好自动保存在当前浏览器')
+  const dismiss = button(head, 'close', '关闭快速设置', 'rc-qs-close', () => close?.())
+  glyph(dismiss, 'close', 17)
+
+  const body = append(element, 'rc-qs-body')
+  const grid = section('grid', '网格')
+  toggle(grid, 'gridVisible', '显示网格', '显示或隐藏画布背景网格')
+  toggle(grid, 'gridSnap', '吸附到网格', '移动对象时吸附到最近的网格点')
+  stepper(grid, 'gridSize', '网格间距', 4, 160, '画布像素')
+  const guides = section('guides', '对齐与连线')
+  toggle(guides, 'smartGuides', '智能辅助线', '对齐对象时显示辅助线')
+  toggle(guides, 'snapObjects', '吸附到其他对象', '移动时对齐其他对象的边缘或中心')
+  stepper(guides, 'guideTolerance', '对齐容差', 2, 24, '屏幕像素')
+  toggle(guides, 'snapPorts', '连线吸附到端口', '创建或调整连线时吸附到附近的连接点')
+  const view = section('zoom', '视图')
+  toggle(view, 'zoomToPointer', '以指针为中心缩放', '关闭后以画布视口中心缩放')
+  const saving = section('save', '保存')
+  toggle(saving, 'autoSave', '自动保存', '停止编辑后按间隔自动保存当前画布')
+  stepper(saving, 'saveDelay', '保存间隔', 2, 120, '秒', '秒')
+
+  if (typeof global === 'function') {
+    const status = append(body, 'rc-qs-save')
+    glyph(status, 'save', 15)
+    append(status, '', '保存方式', 'span')
+    summary = append(status, 'rc-qs-save-mode', '', 'span')
+  }
+  const footer = append(element, 'rc-qs-footer')
+  const revert = button(footer, 'reset', '恢复默认值', 'rc-qs-reset', () => reset?.())
+  glyph(revert, 'reset', 15)
+  append(revert, '', '恢复默认值', 'span')
+  if (typeof global === 'function') {
+    const link = button(footer, 'global', '全局设置', 'rc-qs-global', global)
+    append(link, '', '全局设置', 'span')
+    glyph(link, 'open', 14)
+  }
+
+  function restoreInputs() {
+    for (const [key, show] of fields) {
+      if (key === 'saveDelay') show(prefs.saveDelay, prefs.saveMode !== 'idle')
+      else if (typeof prefs[key] === 'number') show(prefs[key])
+    }
+  }
+  element.onkeydown = event => {
+    event.stopPropagation()
+    if (event.key === 'Escape' && !event.isComposing && !destroyed) {
+      event.preventDefault()
+      restoreInputs()
+      close?.()
+    }
+  }
+  element.onkeyup = element.onkeypress = event => event.stopPropagation()
+
+  update()
+  return {
+    element,
+    update,
+    setOpen(open) {
+      if (destroyed || element.hidden === !open) return
+      element.hidden = !open
+      if (open) {
+        body.scrollTop = 0
+        element.focus({preventScroll:true})
+      } else restoreInputs()
+    },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      fields.clear()
+      element.remove()
+    },
+  }
+}

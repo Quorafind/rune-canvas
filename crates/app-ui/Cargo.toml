@@ -1,0 +1,28 @@
+[package]
+name = "app-ui"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[[bin]]
+name = "rune-canvas"
+path = "src/main.rs"
+
+[dependencies]
+arrange.workspace = true
+animation.workspace = true
+base64 = "0.22"
+canvas-schema.workspace = true
+editor.workspace = true
+exchange.workspace = true
+ink.workspace = true
+image = { version = "0.25", default-features = false, features = ["png","jpeg","webp","gif"] }
+media-engine.workspace = true
+pdf-engine.workspace = true
+recorder.workspace = true
+rune.workspace = true
+rune-kit-core.workspace = true
+rune-mermaid.workspace = true
+serde_json = "1"
+scene.workspace = true
+tempfile = "3"

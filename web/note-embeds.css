@@ -1,0 +1,26 @@
+/* 保留 Obsidian 标题、容器属性和原生小地图，Rune 预览可用后才切换。 */
+.internal-embed.rc-note-host {position:relative}
+.internal-embed.rc-note-ready > .canvas-minimap {display:none}
+.internal-embed.rc-note-host > .rc-note-frame {
+  display:block; position:absolute; visibility:hidden; inset:0 auto auto 0;
+  isolation:isolate; overflow:hidden; box-sizing:border-box;
+  width:var(--rc-note-width,100%); max-width:100%;
+  height:var(--rc-note-height,min(320px,var(--embed-canvas-max-height,400px)));
+  border:1px solid var(--background-modifier-border); border-radius:var(--radius-m,8px);
+  background:var(--background-primary); text-align:start; cursor:default;
+}
+.internal-embed.rc-note-host > .rc-note-frame.is-ready {
+  position:relative; visibility:visible;
+}
+.rc-note-frame > .rc-note-surface {
+  position:absolute; inset:0; overflow:hidden;
+}
+.rc-note-frame > button.rc-note-open {
+  position:absolute; inset:auto 10px 10px auto; z-index:2; max-width:calc(100% - 20px);
+  height:30px; padding:0 10px; border-radius:var(--radius-m,8px);
+  border:1px solid var(--background-modifier-border); background:var(--background-primary);
+  color:var(--text-normal); font:500 var(--font-smallest,12px)/1 var(--font-interface);
+  cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.rc-note-frame > button.rc-note-open:hover {background:var(--background-modifier-hover)}
+.rc-note-frame > button.rc-note-open:focus-visible {outline:2px solid var(--interactive-accent)}

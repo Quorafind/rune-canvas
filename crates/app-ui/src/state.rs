@@ -1,0 +1,1131 @@
+use std::{
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use animation::{Camera, Point, Rect, Spring};
+use canvas_schema::{Canvas, Node, NodeKind};
+use editor::{Preview, PreviewPool};
+use media_engine::{Demand, MediaKind};
+use rune::{TextEdit, Tx, Waker};
+use scene::Scene;
+
+pub use crate::actions::Action;
+use crate::{
+    actions::{Prompt, Timeline},
+    history::{HistoryEntry, HistorySource, HistoryStore},
+    media::Media,
+    storage::{Document, Event, Storage},
+};
+
+pub const SIZE: (f32, f32) = (1320., 840.);
+pub const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/Studio.canvas");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Tool {
+    #[default]
+    Select,
+    Hand,
+    Pen,
+    Pencil,
+    Highlighter,
+    Eraser,
+    Rectangle,
+    Ellipse,
+    Diamond,
+    Line,
+    Arrow,
+}
+
+#[derive(Default)]
+pub struct Input {
+    pub tool: Tool,
+    pub space: bool,
+    pub pan: Option<(Point, f64)>,
+    pub last_click: Option<Click>,
+    pub click_candidate: bool,
+    pub pointer: Option<Point>,
+    pub hovered: Option<usize>,
+    pub hover: HashMap<usize, Spring>,
+    pub sketch: Option<(Point, Point)>,
+}
+
+pub struct Click {
+    /// 空白面与各节点分开计数，避免跨目标的两次单击组成双击。
+    pub node: Option<usize>,
+    pub screen: Point,
+    pub time: f64,
+}
+
+#[derive(Default)]
+pub struct Editing {
+    before: Option<String>,
+    pub index: Option<usize>,
+    pub buffer: TextEdit,
+    pub line: Option<usize>,
+    pub emphasis: HashMap<usize, Spring>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct MediaView {
+    offset: Point,
+    zoom: f64,
+    size: Point,
+    scale: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+enum AutoSaveMark {
+    #[default]
+    Idle,
+    Pending,
+    Since(f64),
+}
+
+pub struct State {
+    pub title: String,
+    pub nesting: crate::nested::Nesting,
+    pub embed_editor: Option<crate::embed_editor::Editor>,
+    pub diagrams: crate::diagrams::Diagrams,
+    pub pages: crate::pages::Pages,
+    pub previewing: bool,
+    pub path: Option<PathBuf>,
+    pub dir: PathBuf,
+    pub asset_root: Option<PathBuf>,
+    pub pinned: bool,
+    pub main_window: Option<rune::WindowHandle>,
+    pub pins: crate::pin::Pins,
+    pub palette: crate::palette::Panel,
+    pub palette_open: bool,
+    pub settings_open: bool,
+    pub history_open: bool,
+    pub history_entries: Vec<HistoryEntry>,
+    pub(crate) history_store: HistoryStore,
+    pub grid_visible: bool,
+    pub zoom_to_pointer: bool,
+    pub auto_save: bool,
+    pub auto_save_delay: i64,
+    auto_save_mark: AutoSaveMark,
+    auto_save_paused: bool,
+    auto_saving: bool,
+    has_time: bool,
+    pub arrange_open: bool,
+    pub arrange_options: arrange::Options,
+    pub arranging: Option<crate::arrangement::Pending>,
+    pub menu_open: bool,
+    pub context_menu: Option<Point>,
+    pub stroke_width: f64,
+    pub stroke_opacity: f64,
+    pub stroke_color: String,
+    pub ink: ink::Ink,
+    pub ink_cache: crate::drawing::InkCache,
+    pub audio: recorder::Audio,
+    pub timeline: Timeline,
+    pub prompt: Option<Prompt>,
+    pub clipboard: Option<scene::Clipboard>,
+    pub copied_ink: Vec<ink::Stroke>,
+    pub exporting: bool,
+    pub imports: VecDeque<(Point, Vec<PathBuf>)>,
+    pub landing: Option<Point>,
+    pub scene: Scene,
+    pub camera: Camera,
+    pub viewport: Point,
+    pub input: Input,
+    pub editing: Editing,
+    pub previews: HashMap<String, Preview>,
+    pub media: Media,
+    media_view: Option<MediaView>,
+    pub grid: rune::Pixels,
+    pub ready: bool,
+    pub message: Option<String>,
+    pub help: bool,
+    pub confirm_close: bool,
+    pub saving: bool,
+    pub dirty: bool,
+    pub links: HashMap<String, PathBuf>,
+    pub(crate) markdown: HashMap<PathBuf, String>,
+    pub(crate) drawings: HashMap<PathBuf, Arc<crate::draw_file::Drawing>>,
+    parser: PreviewPool,
+    pending: HashMap<String, u64>,
+    pub(crate) storage: Storage,
+    pub(crate) opening: Option<(String, Storage)>,
+    pub(crate) last_time: f64,
+    pub(crate) save_then_quit: bool,
+    pub(crate) revision: u64,
+    requested: u64,
+    auto_fit: bool,
+}
+
+impl State {
+    pub fn init() -> Self {
+        let mut path = None;
+        let mut asset_root = None;
+        let args = rune::extra_args();
+        let mut i = 0;
+        while i < args.len() {
+            let arg = args[i].as_str();
+            if let Some(dir) = arg
+                .strip_prefix("--root=")
+                .or_else(|| arg.strip_prefix("--assets="))
+            {
+                if !dir.is_empty() {
+                    asset_root = Some(PathBuf::from(dir));
+                }
+            } else if matches!(arg, "--root" | "--assets") {
+                if let Some(next) = args.get(i + 1) {
+                    asset_root = Some(PathBuf::from(next));
+                    i += 1;
+                }
+            } else if path.is_none() {
+                path = Some(PathBuf::from(arg));
+            }
+            i += 1;
+        }
+        let path = path.unwrap_or_else(|| {
+            // 发布目录与程序同级带有 examples，开发态直接使用项目示例。
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_owned))
+                .filter(|dir| !dir.ends_with("debug") && !dir.ends_with("release"))
+                .map_or_else(
+                    || PathBuf::from(DEMO),
+                    |dir| dir.join("examples/Studio.canvas"),
+                )
+        });
+        Self::open_with_root(path, asset_root)
+    }
+
+    pub fn open(path: PathBuf) -> Self {
+        Self::open_with_root(path, None)
+    }
+
+    pub fn open_with_root(path: PathBuf, asset_root: Option<PathBuf>) -> Self {
+        let title = crate::storage::display_title(&path);
+        let validated_root = asset_root
+            .as_deref()
+            .and_then(|p| crate::storage::validate_asset_root(p).ok());
+        Self {
+            title,
+            nesting: Default::default(),
+            embed_editor: None,
+            diagrams: Default::default(),
+            pages: Default::default(),
+            previewing: false,
+            path: None,
+            dir: PathBuf::new(),
+            asset_root: validated_root.clone(),
+            pinned: false,
+            main_window: None,
+            pins: Default::default(),
+            palette: Default::default(),
+            palette_open: false,
+            settings_open: false,
+            history_open: false,
+            history_entries: Vec::new(),
+            history_store: HistoryStore::default(),
+            grid_visible: true,
+            zoom_to_pointer: true,
+            auto_save: false,
+            auto_save_delay: 5,
+            auto_save_mark: AutoSaveMark::Idle,
+            auto_save_paused: false,
+            auto_saving: false,
+            has_time: false,
+            arrange_open: false,
+            arrange_options: Default::default(),
+            arranging: None,
+            menu_open: false,
+            context_menu: None,
+            stroke_width: 4.,
+            stroke_opacity: 1.,
+            stroke_color: "#22675e".into(),
+            ink: Default::default(),
+            ink_cache: Default::default(),
+            audio: Default::default(),
+            timeline: Default::default(),
+            prompt: None,
+            clipboard: None,
+            copied_ink: Vec::new(),
+            exporting: false,
+            imports: VecDeque::new(),
+            landing: None,
+            scene: Scene::new(Canvas::default()),
+            viewport: Point::new(SIZE.0 as f64, SIZE.1 as f64),
+            camera: Camera::default(),
+            input: Input::default(),
+            editing: Editing::default(),
+            parser: PreviewPool::new(2),
+            pending: HashMap::new(),
+            previews: HashMap::new(),
+            links: HashMap::new(),
+            markdown: HashMap::new(),
+            drawings: HashMap::new(),
+            storage: Storage::open_with_root(path, asset_root),
+            opening: None,
+            media: Media::default(),
+            media_view: None,
+            grid: crate::paint::dot(),
+            last_time: 0.0,
+            ready: false,
+            message: None,
+            help: false,
+            dirty: false,
+            saving: false,
+            confirm_close: false,
+            save_then_quit: false,
+            revision: 0,
+            requested: 0,
+            auto_fit: true,
+        }
+    }
+
+    pub fn setup(&mut self, wake: Waker) {
+        self.nesting.setup(wake.clone());
+        self.pages.set_waker(wake.clone());
+        self.diagrams.set_waker(wake.clone());
+        self.audio.set_waker(wake.clone());
+        self.media.set_waker(wake.clone());
+        self.parser.set_waker(move || wake());
+    }
+
+    pub fn open_next(&mut self, path: &Path) {
+        self.context_menu = None;
+        if !self.can_switch() {
+            self.message = Some("请先结束拖动并保存当前画布，再拖入新文件".into());
+            return;
+        }
+        self.finish_edit();
+        let title = crate::storage::display_title(path);
+        self.opening = Some((title, Storage::open_with_root(path, self.asset_root.clone())));
+    }
+
+    pub fn set_asset_root(&mut self, root: Option<PathBuf>) {
+        let checked = match root {
+            Some(dir) => match crate::storage::validate_asset_root(&dir) {
+                Ok(valid) => Some(valid),
+                Err(err) => {
+                    self.message = Some(err);
+                    return;
+                }
+            },
+            None => None,
+        };
+        if self.asset_root == checked {
+            return;
+        }
+        self.asset_root = checked;
+        if let Some(path) = self.path.clone() {
+            if self.can_switch() {
+                self.finish_edit();
+                let title = crate::storage::display_title(&path);
+                self.opening = Some((title, Storage::open_with_root(path, self.asset_root.clone())));
+            } else {
+                self.message = Some("已设定附件查找目录，保存并重新打开画布后生效".into());
+            }
+        } else {
+            self.message = Some(match &self.asset_root {
+                Some(dir) => format!("附件查找目录：{}", dir.display()),
+                None => "已恢复默认（画布所在目录）".into(),
+            });
+        }
+    }
+
+    // 旧文档在新文件读取、校验完成前仍可用。若用户随后开始输入，保留正在编辑的版本。
+    fn switch_if_ready(&mut self) -> bool {
+        let Some((_, storage)) = self.opening.as_mut() else {
+            return false;
+        };
+        let Some(Event::Opened(result)) = storage.try_recv() else {
+            return false;
+        };
+        let Some((title, storage)) = self.opening.take() else {
+            return false;
+        };
+        match result {
+            Err(error) => self.message = Some(error),
+            Ok(_) if !self.can_switch() => {
+                self.message = Some("当前画布有新操作，已取消切换".into());
+            }
+            Ok(doc) => {
+                self.title = title;
+                self.storage = storage;
+                self.help = false;
+                self.nesting.reset();
+                self.loaded(*doc);
+            }
+        }
+        true
+    }
+
+    pub(crate) fn clear_document(&mut self) {
+        self.nesting.finish_animation();
+        self.nesting.clear_previews();
+        self.context_menu = None;
+        self.pages.update(Vec::new());
+        self.diagrams.update(Vec::new());
+        self.embed_editor = None;
+        self.pins.close_all();
+        self.audio.stop_playback();
+        self.timeline = Timeline::default();
+        self.clipboard = None;
+        self.copied_ink.clear();
+        self.prompt = None;
+        self.dirty = false;
+        self.auto_save_mark = AutoSaveMark::Idle;
+        self.auto_save_paused = false;
+        self.auto_saving = false;
+        self.pending.clear();
+        self.previews.clear();
+        self.input = Input::default();
+        self.editing = Editing::default();
+        self.ink_cache = Default::default();
+        self.media_view = None;
+        self.arranging = None;
+        self.arrange_open = false;
+        self.settings_open = false;
+        self.history_open = false;
+        self.history_entries.clear();
+        self.menu_open = false;
+        self.palette_open = false;
+    }
+
+    pub(crate) fn loaded(&mut self, doc: Document) {
+        self.clear_document();
+        self.path = doc.path;
+        self.dir = doc.dir;
+        self.asset_root = doc.asset_root;
+        if let Some(path) = &self.path {
+            self.title = crate::storage::display_title(path);
+        }
+        self.ink = doc.ink;
+        let snap = self.scene.snap;
+        self.scene = Scene::new(doc.canvas);
+        self.scene.snap = snap;
+        self.links = doc.attachments;
+        self.markdown = doc.markdown;
+        self.drawings = doc.drawings;
+        self.message = doc.warnings.first().cloned();
+        self.ready = true;
+        self.reload_history();
+        self.fit();
+        for index in 0..self.scene.canvas.nodes().len() {
+            self.parse(index);
+        }
+    }
+
+    pub fn resize(&mut self, size: Point) {
+        if size.x > 0. && size.y > 0. && size != self.viewport {
+            self.nesting.finish_animation();
+            self.context_menu = None;
+            self.viewport = size;
+            if self.auto_fit {
+                self.fit();
+            }
+        }
+    }
+
+    pub fn manual(&mut self) {
+        self.auto_fit = false;
+    }
+
+    pub(crate) fn finish_navigation_motion(&mut self) {
+        if self.nesting.animating() {
+            self.nesting.finish_animation();
+            self.media_view = None;
+        }
+    }
+
+    pub fn fit(&mut self) {
+        self.context_menu = None;
+        self.auto_fit = true;
+        let mut low = Point::new(f64::INFINITY, f64::INFINITY);
+        let mut high = -low;
+        for i in 0..self.scene.canvas.nodes().len() {
+            if self.scene.hidden(i) {
+                continue;
+            }
+            let r = self.scene.visual_bounds(i);
+            low.x = low.x.min(r.x);
+            low.y = low.y.min(r.y);
+            high.x = high.x.max(r.x + r.width);
+            high.y = high.y.max(r.y + r.height);
+        }
+        for stroke in self.ink.strokes() {
+            let r = stroke.bounds();
+            low.x = low.x.min(r.x);
+            low.y = low.y.min(r.y);
+            high.x = high.x.max(r.x + r.width);
+            high.y = high.y.max(r.y + r.height);
+        }
+        if !low.is_finite() {
+            self.camera = Camera::new(self.viewport * 0.5, 1.);
+            self.nesting.fit_zoom = 1.;
+            return;
+        }
+        let scale = ((self.viewport.x - 104.) / (high.x - low.x).max(1.))
+            .min((self.viewport.y - 220.) / (high.y - low.y).max(1.))
+            .clamp(Camera::MIN_ZOOM, 1.);
+        self.camera = Camera::new((self.viewport - (high + low) * scale) * 0.5, scale);
+        self.nesting.fit_zoom = scale;
+    }
+
+    pub fn screen_rect(&self, index: usize) -> Rect {
+        let r = self.scene.rect(index);
+        let p = self.camera.world_to_screen(Point::new(r.x, r.y));
+        let z = self.camera.zoom();
+        Rect::new(p.x, p.y, r.width * z, r.height * z)
+    }
+
+    fn world_viewport(&self) -> Rect {
+        let origin = self.camera.screen_to_world(Point::ZERO);
+        let span = self.viewport / self.camera.zoom();
+        Rect::new(origin.x, origin.y, span.x, span.y)
+    }
+
+    pub fn visible(&self, index: usize) -> bool {
+        !self.scene.hidden(index)
+            && self
+                .scene
+                .visual_bounds(index)
+                .intersects(self.world_viewport())
+    }
+
+    pub fn source(&self, index: usize) -> Option<&str> {
+        match &self.scene.canvas.nodes().get(index)?.kind {
+            NodeKind::Text { text } => Some(text),
+            NodeKind::File { file, .. } => {
+                let path = self.links.get(file)?;
+                // 笔迹源只用于原样保存，不能作为 Markdown 解析或写入。
+                if crate::storage::is_draw_file(path) {
+                    return None;
+                }
+                self.markdown.get(path).map(String::as_str)
+            }
+            _ => None,
+        }
+    }
+
+    fn attachment_name(node: &Node) -> Option<&str> {
+        match &node.kind {
+            NodeKind::File { file, .. }
+            | NodeKind::Group {
+                background: Some(file),
+                ..
+            } => Some(file),
+            _ => None,
+        }
+    }
+
+    pub fn attachment(&self, index: usize) -> Option<&Path> {
+        let file = Self::attachment_name(self.scene.canvas.nodes().get(index)?)?;
+        self.links.get(file).map(PathBuf::as_path)
+    }
+
+    fn visible_media(&self, scale: f32) -> impl Iterator<Item = (&Path, u32, u32)> {
+        let viewport = self.world_viewport();
+        let zoom = self.camera.zoom();
+        let pixels = move |n: f64| (n * zoom * f64::from(scale)).ceil().max(1.) as u32;
+        let nodes = self
+            .scene
+            .canvas
+            .nodes()
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, node)| {
+                let file = Self::attachment_name(node)?;
+                if self.scene.hidden(i) {
+                    return None;
+                }
+                // 旋转后的投影用于视口相交，纹理清晰度按旋转前的实际边长选择。
+                let visual = self.scene.visual_bounds(i);
+                if !visual.intersects(viewport) {
+                    return None;
+                }
+                let path = self.links.get(file)?.as_path();
+                MediaKind::of(path)?;
+                let rect = if node.extra.contains_key("excalidraw") {
+                    self.scene.rect(i)
+                } else {
+                    visual
+                };
+                Some((path, pixels(rect.width), pixels(rect.height)))
+            });
+        let retained = self
+            .pins
+            .demands()
+            .chain(self.nesting.demands.iter())
+            .chain(self.nesting.kept_media())
+            .map(|d| (d.path.as_path(), d.width, d.height));
+        nodes.chain(retained)
+    }
+
+    pub(crate) fn demands(&self, scale: f32) -> Vec<Demand> {
+        self.visible_media(scale)
+            .map(|(path, w, h)| Demand::new(path, w, h))
+            .collect()
+    }
+
+    pub(crate) fn update_media(&mut self, scale: f32, forced: bool) -> bool {
+        // 只有成员、尺寸档位或后端状态变化时才复制路径。切换画布的离场快照独立持有路径。
+        if !forced && self.media.matches(self.visible_media(scale)) {
+            self.media.receive()
+        } else {
+            self.media.update(self.demands(scale))
+        }
+    }
+
+    pub(crate) fn parse(&mut self, index: usize) {
+        if self
+            .scene
+            .canvas
+            .nodes()
+            .get(index)
+            .is_some_and(crate::embeds::special)
+        {
+            return;
+        }
+        let Some(source) = self.source(index) else {
+            return;
+        };
+        let id = self.scene.canvas.nodes()[index].id.clone();
+        let active = self
+            .editing
+            .index
+            .filter(|&i| i == index)
+            .and(self.editing.line);
+        let revision = self
+            .parser
+            .submit(id.clone(), Arc::<str>::from(source), active);
+        self.pending.insert(id, revision);
+    }
+
+    pub fn begin_edit(&mut self, index: usize, line: usize, tx: &mut Tx) {
+        self.finish_edit();
+        if self.nested_file(index).is_some() {
+            self.enter_nested(index);
+            return;
+        }
+        if let Some(spec) = self
+            .scene
+            .canvas
+            .nodes()
+            .get(index)
+            .and_then(exchange::embed)
+        {
+            crate::embed_editor::open(self, Some(index), spec, tx);
+            return;
+        }
+        let Some(source) = self.source(index) else {
+            return;
+        };
+        let mut buffer = TextEdit::new(source);
+        let caret = editor::line_range(source, line).map_or(source.len(), |r| r.end);
+        buffer.set_caret(caret);
+        self.editing.before =
+            matches!(self.scene.canvas.nodes()[index].kind, NodeKind::Text { .. })
+                .then(|| buffer.text.clone());
+        self.camera.stop();
+        self.scene.select(index);
+        self.editing.index = Some(index);
+        self.editing.line = Some(editor::line_at(&buffer.text, caret));
+        self.editing.buffer = buffer;
+        self.editing
+            .emphasis
+            .entry(index)
+            .or_insert_with(|| Spring::new(0.))
+            .set_target(1.);
+        self.parse(index);
+        tx.focus_when_shown("editor", false);
+    }
+
+    pub fn finish_edit(&mut self) {
+        if let Some(index) = self.editing.index.take() {
+            if let Some(before) = self.editing.before.take()
+                && self.scene.remember_text(index, before)
+            {
+                self.record(true, false);
+            }
+            self.editing.line = None;
+            if let Some(track) = self.editing.emphasis.get_mut(&index) {
+                track.set_target(0.);
+            }
+            self.parse(index);
+        }
+    }
+
+    pub fn sync_edit(&mut self) {
+        let Some(index) = self.editing.index else {
+            return;
+        };
+        let edit = &self.editing.buffer;
+        let line = editor::line_at(&edit.text, edit.focus);
+        let changed = self.source(index) != Some(edit.text.as_str());
+        if !changed && self.editing.line == Some(line) {
+            return;
+        }
+        self.editing.line = Some(line);
+        if changed {
+            self.write_source(index, self.editing.buffer.text.clone());
+        } else {
+            self.parse(index);
+        }
+    }
+
+    pub fn write_source(&mut self, index: usize, value: String) {
+        let file_path = self.attachment(index).map(Path::to_owned);
+        if let Some(path) = file_path {
+            if crate::storage::is_draw_file(&path) {
+                return;
+            }
+            if let Some(source) = self.markdown.get_mut(&path) {
+                *source = value;
+                // 同一附件的不同节点共用文稿，各自保留光标和展示状态。
+                for i in 0..self.scene.canvas.nodes().len() {
+                    if self.attachment(i) == Some(path.as_path()) {
+                        self.parse(i);
+                    }
+                }
+            } else {
+                return;
+            }
+        } else if let NodeKind::Text { text } = &mut self.scene.canvas.nodes_mut()[index].kind {
+            let old = std::mem::replace(text, value);
+            if self.editing.index != Some(index) && self.scene.remember_text(index, old) {
+                self.record(true, false);
+            }
+            self.parse(index);
+        } else {
+            return;
+        }
+        self.changed();
+    }
+
+    pub fn add(&mut self, group: bool, tx: &mut Tx) {
+        self.add_at(group, self.center(), tx);
+    }
+
+    /// 菜单可为避让窗口边缘而移动，插入位置始终来自最初的屏幕点击点。
+    pub fn menu_world(&self) -> Option<Point> {
+        self.context_menu.map(|p| self.camera.screen_to_world(p))
+    }
+
+    pub(crate) fn add_at(&mut self, group: bool, at: Point, tx: &mut Tx) {
+        if !self.ready || self.scene.dragging() {
+            return;
+        }
+        self.input.last_click = None;
+        self.finish_edit();
+        self.camera.stop();
+        let id = self.next_id();
+        let (width, height, kind) = if group {
+            (
+                420,
+                300,
+                NodeKind::Group {
+                    label: Some("新分组".into()),
+                    background: None,
+                    background_style: None,
+                },
+            )
+        } else {
+            (
+                288,
+                188,
+                NodeKind::Text {
+                    text: String::new(),
+                },
+            )
+        };
+        let node = Node::new(
+            id,
+            (at.x - width as f64 / 2.).round() as i64,
+            (at.y - height as f64 / 2.).round() as i64,
+            width,
+            height,
+            kind,
+        );
+        let index = if group {
+            self.input = Input::default();
+            self.editing.emphasis.clear();
+            self.scene.add_group(node)
+        } else {
+            self.scene.add(node)
+        };
+        self.commit(true, false);
+        if !group {
+            self.begin_edit(index, 0, tx);
+        }
+    }
+
+    pub fn changed(&mut self) {
+        self.media_view = None;
+        self.revision += 1;
+        self.dirty = true;
+        self.auto_save_mark = if self.has_time {
+            AutoSaveMark::Since(self.last_time)
+        } else {
+            AutoSaveMark::Pending
+        };
+        self.auto_save_paused = false;
+    }
+
+    pub fn toggle_auto_save(&mut self) {
+        self.auto_save = !self.auto_save;
+        self.auto_save_mark = AutoSaveMark::Idle;
+        self.auto_save_paused = false;
+    }
+
+    pub fn cancel_auto_save(&mut self) {
+        self.auto_save_mark = AutoSaveMark::Idle;
+        self.auto_save_paused = false;
+    }
+
+    #[cfg(test)]
+    pub fn set_history_dir(&mut self, dir: PathBuf) {
+        self.history_store = HistoryStore::new(dir, crate::history::MAX_HISTORY);
+        self.reload_history();
+    }
+
+    pub fn reload_history(&mut self) {
+        self.history_entries = match &self.path {
+            Some(path) => self.history_store.load(path),
+            None => Vec::new(),
+        };
+    }
+
+    pub fn toggle_history(&mut self) {
+        self.palette_open = false;
+        self.arrange_open = false;
+        self.menu_open = false;
+        self.settings_open = false;
+        self.help = false;
+        self.history_open = !self.history_open;
+        if self.history_open && self.path.is_some() {
+            self.reload_history();
+        }
+    }
+
+    pub fn record_history(&mut self, source: HistorySource) -> bool {
+        if !self.ready {
+            return false;
+        }
+        self.sync_edit();
+        if let Some(path) = self.path.clone() {
+            let (entries, added) = self.history_store.record(
+                &path,
+                &self.scene.canvas,
+                self.ink.strokes(),
+                source,
+            );
+            self.history_entries = entries;
+            added
+        } else {
+            self.history_store.push_memory(
+                &mut self.history_entries,
+                &self.scene.canvas,
+                self.ink.strokes(),
+                source,
+            )
+        }
+    }
+
+    pub fn restore_history(&mut self, id: &str) -> bool {
+        if !self.ready || self.saving || self.exporting || self.dragging() || self.audio.active() {
+            return false;
+        }
+        let Some(entry) = self
+            .history_entries
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+        else {
+            return false;
+        };
+        self.finish_edit();
+        self.record_history(HistorySource::Backup);
+        let moved_scene = self.scene.replace_canvas(entry.canvas);
+        let moved_ink = self.ink.replace_strokes(entry.strokes);
+        if !(moved_scene || moved_ink) {
+            self.message = Some("当前画布已与所选版本一致".into());
+            return false;
+        }
+        self.ink_cache = Default::default();
+        self.pending.clear();
+        self.previews.clear();
+        for index in 0..self.scene.canvas.nodes().len() {
+            self.parse(index);
+        }
+        self.commit(moved_scene, moved_ink);
+        self.message = Some("已回档至所选版本（可 Ctrl+Z 撤销）".into());
+        true
+    }
+
+    pub fn delete_history(&mut self, id: &str) {
+        if let Some(path) = self.path.clone() {
+            self.history_entries = self.history_store.remove(&path, id);
+        } else {
+            self.history_entries.retain(|item| item.id != id);
+        }
+    }
+
+    pub fn clear_history(&mut self) {
+        if let Some(path) = self.path.clone() {
+            self.history_store.clear(&path);
+        }
+        self.history_entries.clear();
+        self.message = Some("已清空当前画布的历史记录".into());
+    }
+
+    pub fn save(&mut self, quit: bool) {
+        self.save_internal(quit, false);
+    }
+
+    fn save_internal(&mut self, quit: bool, automatic: bool) {
+        if !self.ready || self.saving || self.scene.dragging() {
+            return;
+        }
+        if automatic && self.path.is_none() {
+            return;
+        }
+        self.sync_edit();
+        self.message = None;
+        match self.storage.save_with_ink(
+            self.scene.canvas.clone(),
+            self.markdown.clone(),
+            self.ink.strokes().to_vec(),
+        ) {
+            Ok(()) => {
+                self.requested = self.revision;
+                self.saving = true;
+                self.auto_saving = automatic;
+                self.auto_save_mark = AutoSaveMark::Idle;
+                self.auto_save_paused = false;
+                self.save_then_quit = quit;
+                self.confirm_close = false;
+            }
+            Err(error) => {
+                if automatic {
+                    self.auto_save_paused = true;
+                }
+                self.message = Some(error);
+            }
+        }
+    }
+
+    fn poll_io(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = self.switch_if_ready();
+        while let Some(ev) = self.storage.try_recv() {
+            changed = true;
+            match ev {
+                Event::Opened(Ok(doc)) => self.loaded(*doc),
+                Event::Opened(Err(error)) => self.message = Some(error),
+                Event::Attached(result) => {
+                    let at = self.landing.take().unwrap_or_else(|| self.center());
+                    match result {
+                        Ok(files) => self.insert_files(at, files),
+                        Err(error) => self.message = Some(error),
+                    }
+                }
+                Event::SavedAs(result) => {
+                    self.saving = false;
+                    self.exporting = false;
+                    match result {
+                        Ok(doc) => {
+                            self.loaded(*doc);
+                            self.record_history(HistorySource::Manual);
+                            if self.save_then_quit {
+                                tx.quit();
+                            }
+                        }
+                        Err(error) => self.message = Some(error),
+                    }
+                    self.save_then_quit = false;
+                }
+                Event::Saved(result) => {
+                    let was_auto = self.auto_saving;
+                    self.saving = false;
+                    self.auto_saving = false;
+                    match result {
+                        Ok(()) => {
+                            // 保存期间仍可编辑。只有文件快照与当前版本一致才能清除未保存状态。
+                            self.dirty = self.requested != self.revision;
+                            self.auto_save_paused = false;
+                            self.record_history(if was_auto {
+                                HistorySource::Auto
+                            } else {
+                                HistorySource::Manual
+                            });
+                            if self.dirty && matches!(self.auto_save_mark, AutoSaveMark::Idle) {
+                                self.auto_save_mark = if self.has_time {
+                                    AutoSaveMark::Since(self.last_time)
+                                } else {
+                                    AutoSaveMark::Pending
+                                };
+                            }
+                            if self.save_then_quit && !self.dirty {
+                                tx.quit();
+                            }
+                        }
+                        Err(error) => {
+                            if was_auto {
+                                self.auto_save_paused = true;
+                            }
+                            self.message = Some(error);
+                        }
+                    }
+                    self.save_then_quit = false;
+                }
+            }
+        }
+        while let Some(preview) = self.parser.try_recv() {
+            if self.pending.get(&preview.id) == Some(&preview.revision) {
+                self.pending.remove(&preview.id);
+                self.previews.insert(preview.id.clone(), preview);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let mut update = self.poll_io(tx);
+        update |= self.poll_entry(now, tx);
+        if self.auto_save
+            && self.dirty
+            && self.path.is_some()
+            && !self.auto_save_paused
+            && self.ready
+            && !self.saving
+            && !self.exporting
+            && !self.dragging()
+            && !self.audio.active()
+            && self.imports.is_empty()
+            && self.landing.is_none()
+            && self.editing.index.is_none()
+        {
+            let delay = self.auto_save_delay.clamp(2, 120) as f64;
+            match self.auto_save_mark {
+                AutoSaveMark::Idle => {}
+                AutoSaveMark::Pending => {
+                    self.auto_save_mark = AutoSaveMark::Since(now);
+                    tx.wake_after(Duration::from_secs_f64(delay.min(1.0)));
+                }
+                AutoSaveMark::Since(edited_at) => {
+                    let elapsed = (now - edited_at).max(0.);
+                    if elapsed >= delay {
+                        self.auto_save_mark = AutoSaveMark::Idle;
+                        self.save_internal(false, true);
+                        update = true;
+                    } else {
+                        tx.wake_after(Duration::from_secs_f64((delay - elapsed).clamp(0.05, 1.0)));
+                    }
+                }
+            }
+        }
+        if self.arranging.is_some() {
+            update |= self.poll_arrangement();
+            if self.arranging.is_some() {
+                tx.wake_after(Duration::from_millis(12));
+            }
+        }
+        if let Some(result) = self.audio.poll() {
+            match result {
+                Ok(clip) => self.imports.push_back((self.center(), vec![clip.path])),
+                Err(err) => self.message = Some(err),
+            }
+            update = true;
+        }
+        if !self.storage.busy()
+            && self.ready
+            && let Some((at, files)) = self.imports.pop_front()
+        {
+            match self.storage.attach(files) {
+                Ok(()) => self.landing = Some(at),
+                Err(err) => self.message = Some(err),
+            }
+            update = true;
+        }
+        if self.audio.busy() {
+            tx.wake_after(Duration::from_millis(33));
+            update = true;
+        }
+        let changing = self.scene.is_animating() || self.scene.dragging();
+        // Rune 在输入后可能用相同的帧时间再次 poll，不重复积分。
+        let dt = (now - self.last_time).clamp(0., 0.1);
+        self.last_time = now;
+        self.has_time = true;
+        let moving = self.camera.is_animating()
+            || self.scene.is_animating()
+            || self
+                .input
+                .hover
+                .values()
+                .chain(self.editing.emphasis.values())
+                .any(Spring::is_animating);
+        if dt > 0. && moving {
+            self.camera.tick(dt);
+            self.scene.tick(dt);
+            if let Some(p) = self.input.pointer {
+                self.hover(p);
+            }
+            for tracks in [&mut self.input.hover, &mut self.editing.emphasis] {
+                tracks.retain(|_, track| track.tick(dt) || track.value() > 0.);
+            }
+            update = true;
+        }
+        if moving {
+            tx.wake_after(Duration::ZERO);
+        }
+        let view = MediaView {
+            offset: self.camera.offset(),
+            zoom: self.camera.zoom(),
+            size: self.viewport,
+            scale: tx.scale(),
+        };
+        let mut replan = self.pins.take_dirty() || changing || self.media_view != Some(view);
+        if self.poll_children(replan, view.scale, tx) {
+            replan = true;
+            update = true;
+        }
+        if replan
+            || self.previewing
+            || self.embed_editor.is_some()
+            || self.pages.busy()
+            || self.diagrams.busy()
+        {
+            update |= self.update_embeds(view.scale);
+        }
+        let forced = self.media.needs_plan();
+        if replan || forced {
+            self.media_view = (!changing).then_some(view);
+            self.media.set_zoom(view.zoom);
+            update |= self.update_media(view.scale, forced);
+        } else {
+            update |= self.media.receive();
+        }
+        if self.nesting.animating() {
+            let warming = !self.pending.is_empty()
+                || self.pages.busy()
+                || self.diagrams.busy()
+                || self.media.busy();
+            self.nesting.advance(now, warming);
+            if !self.nesting.animating() {
+                self.media_view = None;
+            }
+            tx.wake_after(Duration::ZERO);
+            update = true;
+        }
+        if self.opening.is_some()
+            || self.pages.busy()
+            || self.diagrams.busy()
+            || self.storage.busy()
+            || self.media.busy()
+            || self.parser.is_busy()
+        {
+            tx.wake_after(Duration::from_millis(24));
+        }
+        update
+    }
+}

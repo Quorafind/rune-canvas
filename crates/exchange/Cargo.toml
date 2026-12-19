@@ -1,0 +1,11 @@
+[package]
+name = "exchange"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+base64 = "0.22"
+canvas-schema.workspace = true
+ink.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }

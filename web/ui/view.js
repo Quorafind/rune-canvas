@@ -1,0 +1,638 @@
+import {append,svg,icon} from './chrome.js'
+import {anchor,curve,arrow,sides,contains,bounds,clamp,colorOf,gridStep,visualBounds} from './geometry.js'
+import {createNote} from '../notes.js'
+import {createMedia,mediaKind} from '../media.js'
+import {renderShape,isShape,hitShape} from '../shapes.js'
+import {createInk} from '../ink.js'
+import {createEmbed,specOf} from '../embedded.js'
+import {clearPdfCache} from '../pdf.js'
+import {isCanvas} from '../nested.js'
+import {runeSurface} from './rune-surface.js'
+import {createImageAtlas} from './image-atlas.js'
+import {planMedia} from './media-plan.js'
+import {createVideoPool} from '../video-share.js'
+import {isDrawing,drawFile} from './drawing-file.js'
+import {
+  VIRTUALIZE_THRESHOLD,KEEP_SELECTED_LIMIT,viewportMargins,lodKindOf,
+  shouldMountNode,cameraNeedsSync,edgeInViewport
+} from './viewport-plan.js'
+export const isBase=node=>node?.type==='file'&&/\.base$/i.test(node.file)
+
+export const markdown = node => node.type==='file' && /\.(?:md|markdown)$/i.test(node.file) && !/\.excalidraw\.md$/i.test(node.file)
+const layer = (parent,name) => {
+  const el = svg(parent.ownerDocument,'svg',{class:name,width:1,height:1,overflow:'visible'})
+  parent.appendChild(el)
+  return el
+}
+const rectAttrs = (r,pad=0) => ({x:r.x-pad,y:r.y-pad,width:r.width+2*pad,height:r.height+2*pad})
+
+// 保留每个媒体节点的 DOM 和解码器，移动、选择、缩放仅更新几何信息。
+export function createView(root,s,host,core,actions) {
+  const doc=root.ownerDocument
+  const stage=append(root,'rc-stage')
+  stage.tabIndex=0
+  stage.setAttribute('aria-label','无限画布')
+  const world=append(stage,'rc-world')
+  const wires=layer(world,'rc-wires')
+  const nodes=append(world,'rc-nodes')
+  const inkLayer=layer(world,'rc-ink-layer')
+  const ink=createInk(inkLayer,core)
+  const floating=layer(world,'rc-floating')
+  const entries=new Map(), sourceRequests=new Map()
+  const byId = new Map(), mediaEntries=new Map()
+  const surface=runeSurface(stage,s,{getCurve,resolve},actions.repaint)
+  const lodHelpers={isShape,isMarkdown:markdown,specOf}
+  let atlas,disabled=false,batch=null,layout,layoutNodes,layoutFolds,indexedNodes
+  let syncCam=null,syncRune=false,syncPending=false
+  let wireCam=null,wiresStale=false
+  const videoPool=createVideoPool(doc)
+  function syncById(){
+    if(indexedNodes===s.nodes)return
+    indexedNodes=s.nodes
+    byId.clear()
+    for(const n of s.nodes)byId.set(n.id,n)
+  }
+  function isKeepAlive(entry,node){
+    if(!entry)return false
+    if(entry.base)return true
+    if(entry.kind==='video'||entry.kind==='audio')return true
+    if(isCanvas(node)&&entry.embed)return true
+    return false
+  }
+  function shouldVirtualize(){
+    return s.w>0&&s.h>0&&(s.nodes.length-(batch?.size||0))>VIRTUALIZE_THRESHOLD
+  }
+  function clearBatch(){
+    atlas?.destroy()
+    atlas=null;batch=null;currentDrag=null
+    s.imagesBatched=false;s.imageBatchSize=0;s.surfaceNodes=null;s.mediaOnly=false
+  }
+  // 选择或播放器状态变化不会改变图片几何。只有模型或折叠关系变化才重新分批。
+  function syncImages(){
+    if(layout&&layoutNodes===s.nodes&&layoutFolds===s.foldVersion)return
+    const threshold=disabled||!doc.defaultView?.HTMLCanvasElement?Infinity:atlas?128:256
+    const plan=planMedia(s.nodes,s.hidden,threshold)
+    layout=plan;layoutNodes=s.nodes;layoutFolds=s.foldVersion
+    const items=plan.pictures
+    if(!items.length){
+      if(atlas)clearBatch()
+      return
+    }
+    if(!atlas){
+      atlas=createImageAtlas(stage,host,{
+        invalidate:()=>actions.repaint(false),
+        error:(message,fatal)=>{
+          if(fatal){
+            disabled=true
+            const old=atlas
+            queueMicrotask(()=>{
+              if(atlas===old){clearBatch();layout=null;actions.repaint()}
+            })
+          }else actions.error(message)
+        }
+      })
+      if(!atlas){disabled=true;return}
+      stage.insertBefore(atlas.canvas,world)
+      s.imagesBatched=true
+      currentDrag=null
+    }
+    if(!batch||items.length!==batch.size||items.some(n=>!batch.has(n.id)))currentDrag=null
+    batch=new Set(items.map(n=>n.id))
+    s.imageBatchSize=batch.size
+    s.surfaceNodes=plan.others
+    s.mediaOnly=plan.mediaOnly
+    atlas.sync(items)
+  }
+  let generation=0, lastScale=0, currentDrag=null
+  function remove(entry) {
+    entry.dead=true
+    mediaEntries.delete(entry.el.dataset.key)
+    entry.note?.destroy()
+    entry.media?.destroy()
+    entry.base?.destroy()
+    entry.embed?.destroy()
+    entry.el.remove()
+  }
+  function reset() {
+    clearBatch()
+    layout=layoutNodes=indexedNodes=undefined
+    syncCam=wireCam=null;syncPending=wiresStale=false
+    disabled=false
+    generation++
+    currentDrag=null
+    for(const entry of entries.values()) remove(entry)
+    clearPdfCache(host)
+    entries.clear(); sourceRequests.clear(); byId.clear()
+    ink.cancel()
+  }
+  function source(node) {
+    if(markdown(node))return s.drafts.get(node.file) ?? s.originals.get(node.file)
+    return node.text
+  }
+  function edit(id,event) {
+    let entry=entries.get(id)
+    if(!entry){
+      syncById()
+      const node=byId.get(id)
+      if(!node||batch?.has(id))return false
+      s.active=id
+      arrange()
+      entry=entries.get(id)
+    }
+    if(!entry?.note) {
+      if(s.active===id)s.active=null
+      return false
+    }
+    s.active=id
+    entry.el.classList.add('rc-editing')
+    entry.note.edit(event)
+    return true
+  }
+  function blur() {
+    if(s.active!=null) entries.get(s.active)?.note?.blur()
+    s.active=null
+  }
+  function renderNote(entry,node,body) {
+    const parent=append(body,'rc-annotation')
+    const install=()=>{
+      if(entry.dead)return
+      parent.replaceChildren()
+      const hooks={
+        core,
+        onChange:value=>actions.editText(node.id,value),
+        onBlur() {
+          entry.el.classList.remove('rc-editing')
+          if(s.active===node.id) { s.active=null; actions.leftEdit() }
+        }
+      }
+      const initial=source(node)||''
+      entry.note=host.mountNote?.(parent,node,initial,hooks) || createNote(parent,initial,hooks)
+    }
+    if(!markdown(node) || source(node)!=null) return install()
+    const wait=append(parent,'rc-file-message','读取中…')
+    if(!sourceRequests.has(node.file)) {
+      const rev=generation
+      sourceRequests.set(node.file,Promise.resolve().then(()=>host.readText(node.file)).then(raw=>{
+        if(typeof raw!=='string') throw new Error('无法读取笔记')
+        if(/(?:```|~~~)/.test(raw)&&core.isExcalidrawMarkdown(raw))throw new Error('该笔记是 Excalidraw 画布，请单独打开')
+        if(generation===rev) s.originals.set(node.file,raw)
+      }))
+    }
+    sourceRequests.get(node.file).then(install).catch(err=>{wait.textContent=String(err.message||err)})
+  }
+  async function renderFile(entry,node,body,group=false) {
+    const file=group?node.background:node.file
+    const kind=mediaKind(file)
+    if(!kind){if(!group)append(body,'rc-file-message',file);return}
+    try{
+      const url=await host.resolve(file)
+      if(entry.dead)return
+      if(!url)throw new Error('未找到附件')
+      entry.media=createMedia(body,url,file,{
+        backgroundStyle:group?(node.backgroundStyle||'cover'):undefined,
+        videoPool:!group&&kind==='video'&&layout?.repeated.has(file)?videoPool:null,
+        onError:message=>{if(!entry.dead)actions.error(message)}
+      })
+      mediaEntries.set(node.id,entry)
+      entry.kind=kind
+      if (node.excalidraw?.type==='image') {
+        const raw=node.excalidraw, img=body.querySelector('img')
+        if(img) {
+          img.style.transform='scale('+(raw.scale?.[0]===-1?-1:1)+','+(raw.scale?.[1]===-1?-1:1)+')'
+          img.style.opacity=String(clamp((raw.opacity??100)/100,0,1))
+        }
+      }
+      actions.repaint(false)
+    }catch(err){if(!entry.dead)append(body,'rc-file-message',file+'\n'+(err.message||'附件不可用'))}
+  }
+  function makeEntry(node,signature,spec) {
+    const el=append(nodes,'rc-node rc-'+(spec||isCanvas(node)||isBase(node)?'embed':isShape(node)?'shape':node.type))
+    el.dataset.key=node.id
+    const body=append(el,'rc-node-body')
+    const entry={el,body,signature}
+    if(isDrawing(node)){
+      el.classList.add('rc-draw-node')
+      Promise.resolve().then(()=>host.readText(node.file)).then(raw=>{
+        if(!entry.dead)body.append(drawFile(doc,raw))
+      }).catch(e=>{if(!entry.dead)append(body,'rc-file-message',e.message)})
+    }else if(isCanvas(node)&&actions.child){
+      entry.embed=actions.child(body,node)
+      mediaEntries.set(node.id,entry)
+    }else if(isBase(node)){
+      const header=append(body,'rc-base-title')
+      header.append(icon(doc,'file',16))
+      append(header,'','Bases · '+node.file.split('/').pop()+(node.subpath||''),'span')
+      const button=append(header,'rc-base-open',host.openBase?'打开 ↗':'编辑源码','button')
+      button.type='button'
+      button.dataset.interactive=''
+      button.onclick=()=>Promise.resolve(actions.openBase(node)).catch(actions.error)
+      const region=append(body,'rc-base-content')
+      if(host.mountBase){
+        region.dataset.interactive=''
+        entry.base=host.mountBase(region,node)
+      }else{
+        const pre=append(region,'rc-source-yaml','读取中…','pre')
+        entry.baseSource=pre
+        actions.baseSource(node).then(text=>{if(!entry.dead)pre.textContent=text}).catch(e=>{pre.textContent=e.message})
+      }
+    }else if(spec){
+      entry.embed=createEmbed(body,host)
+      mediaEntries.set(node.id,entry)
+    }
+    else if(node.type==='group') {
+      if(node.background) {el.classList.add('rc-has-bg'); void renderFile(entry,node,body,true)}
+      const bar=append(el,'rc-fold')
+      entry.flip=append(bar,'rc-fold-toggle')
+      entry.flip.dataset.fold=node.id
+      entry.title=append(bar,'',node.label||'分组','span')
+    } else if(node.type==='link') {
+      const area=append(body,'rc-link-card')
+      append(area,'rc-ico').append(icon(doc,'link',22))
+      const content=append(area,'')
+      let hostName='网页链接'
+      try{hostName=new URL(node.url).host||hostName}catch{ /* 无效 URL 时保留默认标签 */ }
+      append(content,'',hostName,'strong')
+      append(content,'',node.url,'span')
+    } else if(!isShape(node) && (node.type==='text'||markdown(node))) {
+      if(markdown(node)) {
+        const name=append(body,'rc-md-header')
+        name.append(icon(doc,'file',15))
+        append(name,'',node.file+(node.subpath||''),'span')
+      } else entry.stripe=append(body,'rc-text-accent')
+      renderNote(entry,node,body)
+    } else if(node.type==='file') void renderFile(entry,node,body)
+    return entry
+  }
+  function placeNode(el,r){
+    el.style.left=r.x+'px'; el.style.top=r.y+'px'
+    el.style.width=Math.max(1,r.width)+'px'
+    el.style.height=Math.max(1,r.height)+'px'
+  }
+  function syncShape(entry,node,r){
+    const stamp=JSON.stringify([r.width,r.height,node.color,node.text,node.excalidraw,node.excalidrawBoundText])
+    if(stamp!==entry.stamp){entry.stamp=stamp;renderShape(entry.body,node,core)}
+  }
+  function updateEntry(entry,node,r){
+    const {el}=entry, group=node.type==='group', spec=specOf(node)
+    el.hidden=s.hidden.has(node.id)
+    placeNode(el,r)
+    el.classList.toggle('rc-selected',s.selected.has(node.id))
+    if(entry.baseSource){
+      const src=s.drafts.get(node.file)??s.originals.get(node.file)
+      if(src!=null&&entry.baseSource.textContent!==src)entry.baseSource.textContent=src
+    }
+    if(spec)entry.embed.set(spec)
+    else if(!isCanvas(node)&&!isBase(node)&&!isDrawing(node)&&isShape(node)){
+      syncShape(entry,node,r)
+      return
+    }
+    const color=colorOf(node.color,group?'#478881':'#dadfdb')
+    el.style.setProperty('--outline','color-mix(in srgb,'+color+' 52%,var(--rc-line))')
+    el.style.backgroundColor=isDrawing(node)?'transparent':group ? 'color-mix(in srgb,'+color+' 8%,transparent)' :
+      node.color ? 'color-mix(in srgb,'+color+' 5%,white)' : 'white'
+    if(entry.title) {
+      entry.title.textContent=node.label||'分组'
+      const folded=s.collapsed.has(node.id)
+      if(folded!==entry.folded) {
+        entry.folded=folded
+        entry.flip.replaceChildren(icon(doc,folded?'right':'down',16))
+      }
+    }
+    if(entry.stripe){entry.stripe.hidden=!node.color;entry.stripe.style.backgroundColor=color}
+    if(entry.note && s.active!==node.id)entry.note.setText(source(node)||'')
+    if(node.excalidraw?.type==='image' && Number.isFinite(node.excalidraw.angle)) el.style.transform='rotate('+node.excalidraw.angle+'rad)'
+  }
+  function arrange(viewportOnly=false) {
+    syncImages()
+    const drag=s.gesture?.geometry
+    // 首帧同步选择状态，此后的拖动不会改变图层顺序，只写选区几何。
+    if(!viewportOnly&&drag&&currentDrag===drag){
+      indexedNodes=s.nodes
+      for(const i of drag.nodes){
+        const node=s.nodes[i],entry=entries.get(node.id),r=s.display(node)
+        byId.set(node.id,node)
+        if(!entry)continue
+        placeNode(entry.el,r)
+        if(s.gesture.kind==='resize'&&!entry.embed&&isShape(node))syncShape(entry,node,r)
+      }
+      return
+    }
+    syncById()
+    if(!viewportOnly)currentDrag=drag
+    const virtualize=shouldVirtualize()
+    const runeActive=Boolean(surface?.active?.())
+    const margins=virtualize?viewportMargins(s.w,s.h):null
+    const keepSelected=s.selected.size<=KEEP_SELECTED_LIMIT
+    const dragIds=drag?.nodes?.length&&drag.nodes.length<=KEEP_SELECTED_LIMIT
+      ? new Set(drag.nodes.map(i=>s.nodes[i]?.id).filter(Boolean)) : null
+    const ctx=virtualize?{
+      w:s.w,h:s.h,camera:s.camera,runeActive,activeId:s.active,keepSelected,margins,
+      rect:null,mounted:false,hidden:false,selected:false,dragging:false,keepAlive:false,lodKind:null
+    }:null
+    for(const [id,e] of entries){
+      const node=byId.get(id)
+      if(!node||batch?.has(id)){remove(e);entries.delete(id);continue}
+      if(!virtualize)continue
+      ctx.rect=s.display(node)
+      ctx.mounted=true
+      ctx.hidden=s.hidden.has(id)
+      ctx.selected=s.selected.has(id)
+      ctx.dragging=Boolean(dragIds?.has(id))
+      ctx.keepAlive=isKeepAlive(e,node)
+      ctx.lodKind=lodKindOf(node,lodHelpers)
+      if(!shouldMountNode(node,ctx)){remove(e);entries.delete(id)}
+    }
+    let previous=null
+    for(const node of s.nodes){
+      if(batch?.has(node.id))continue
+      let entry=entries.get(node.id)
+      if(virtualize&&!entry){
+        ctx.rect=s.display(node)
+        ctx.mounted=false
+        ctx.hidden=s.hidden.has(node.id)
+        ctx.selected=s.selected.has(node.id)
+        ctx.dragging=Boolean(dragIds?.has(node.id))
+        ctx.keepAlive=false
+        ctx.lodKind=lodKindOf(node,lodHelpers)
+        if(!shouldMountNode(node,ctx))continue
+      }
+      const fresh=!entry
+      if(viewportOnly&&!fresh){
+        previous=entry.el
+        continue
+      }
+      const spec=specOf(node)
+      const signature=JSON.stringify([node.type,node.file,node.url,spec?spec.type:node.subpath,node.background,node.backgroundStyle,!spec&&isShape(node)])
+      if(entry && entry.signature!==signature) {remove(entry);entries.delete(node.id);entry=null}
+      if(!entry){entry=makeEntry(node,signature,spec);entries.set(node.id,entry)}
+      const {el}=entry
+      const pred=previous ? previous.nextElementSibling : nodes.firstElementChild
+      // 不重复挂载 video，层级变更时才挪动已有元素。
+      if(pred!==el) (nodes.insertBefore ? nodes.insertBefore(el,pred) : nodes.appendChild(el))
+      previous=el
+      updateEntry(entry,node,s.display(node))
+    }
+    syncCam={x:s.camera.x,y:s.camera.y,z:s.camera.z,w:s.w,h:s.h}
+    syncRune=runeActive
+    syncPending=false
+  }
+  function resolve(id) {return byId.get(s.hidden.get(id)??id)}
+  function getCurve(edge) {
+    const a=resolve(edge.fromNode), b=resolve(edge.toNode)
+    if(!a||!b||a.id===b.id)return null
+    return curve(s.display(a),s.display(b),a.id===edge.fromNode?edge.fromSide:null,b.id===edge.toNode?edge.toSide:null)
+  }
+  function drawWire(layer,b,edge,active=false,visual=true) {
+    const tint=active?'#22675e':colorOf(edge.color,'#899d99')
+    const scale=clamp(Math.sqrt(s.camera.z),.55,2)/s.camera.z
+    if(edge.id!=null){
+      const hit=svg(doc,'path',{d:b.path,class:'rc-link-hit',fill:'none',stroke:'transparent','stroke-width':14/s.camera.z})
+      hit.dataset.edge=edge.id
+      layer.append(hit)
+    }
+    if(visual){
+      layer.append(svg(doc,'path',{d:b.path,stroke:tint,'stroke-width':scale*(active?2.8:1.85),fill:'none','stroke-linecap':'round'}))
+      for(const [p,side,on] of [[b.p,b.start,edge.fromEnd==='arrow'],[b.q,b.end,edge.toEnd!=='none']]) {
+        if(on) layer.append(svg(doc,'polygon',{points:arrow(p,side,10*scale),fill:tint}))
+      }
+    }
+    if(edge.label){
+      const w=18+Array.from(edge.label).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)
+      const g=svg(doc,'g',{transform:'translate('+b.mid.x+' '+b.mid.y+')','pointer-events':'all',cursor:'pointer'})
+      if(edge.id!=null)g.dataset.edge=edge.id
+      g.append(svg(doc,'rect',{x:-w/2,y:-11,width:w,height:22,rx:8,fill:'#f6f7f4',stroke:tint,'stroke-opacity':.35}))
+      const label=svg(doc,'text',{'text-anchor':'middle',y:4,fill:tint,'font-size':12,'font-weight':600})
+      label.textContent=edge.label
+      g.append(label)
+      layer.append(g)
+    }
+  }
+  function resize(layer,x,y,id,isInk=false){
+    const n=10/s.camera.z
+    const r=svg(doc,'rect',{x:x-n/2,y:y-n/2,width:n,height:n,rx:n/5,fill:'#22675e',class:'rc-resize'})
+    if(isInk)r.dataset.inkResize=''
+    else r.dataset.resize=id
+    layer.append(r)
+  }
+  function knob(layer,p,id,side,focus=false,edge=null,end=''){
+    const unit=1/s.camera.z
+    const c=svg(doc,'circle',{cx:p.x,cy:p.y,r:(focus?8:5)*unit,fill:focus?'#22675e':'white',stroke:'#22675e','stroke-width':1.8*unit,class:'rc-knob'})
+    c.dataset.port=id; c.dataset.side=side
+    if(edge){c.dataset.rewire=edge.id;c.dataset.end=end}
+    layer.append(c)
+  }
+  function drawGuides(layer,guides,unit){
+    const {box}=guides
+    const group=svg(doc,'g',{class:'rc-guides','pointer-events':'none'})
+    const badges=[]
+    const accent='#22675e',tint='#8545a7'
+    const line=(x1,y1,x2,y2,stroke,dashed=false)=>{
+      const el=svg(doc,'line',{x1,y1,x2,y2,stroke,'stroke-width':unit})
+      if(dashed)el.setAttribute('stroke-dasharray',4*unit+' '+3*unit)
+      group.append(el)
+    }
+    // 线和端点使用世界坐标，标签保持恒定的屏幕字号和留白。
+    function badge(text,x,y,color,kind){
+      const width=text.length*7+14
+      const screen=s.camera.screen({x,y})
+      const point=s.camera.world({
+        x:clamp(screen.x,width/2+4,s.w-width/2-4),y:clamp(screen.y,14,s.h-14)
+      })
+      const tag=svg(doc,'g',{class:'rc-guide-'+kind,transform:'translate('+point.x+' '+point.y+') scale('+unit+')'})
+      const label=svg(doc,'text',{'text-anchor':'middle','font-size':11.5,'font-weight':600,fill:'white',y:4})
+      label.textContent=text
+      tag.append(svg(doc,'rect',{x:-width/2,y:-10,width,height:20,rx:6,fill:color}),label)
+      badges.push(tag)
+    }
+    for(const axis of ['x','y']){
+      const guide=guides[axis]
+      if(!guide)continue
+      const vertical=axis==='x'
+      const cross=vertical?'y':'x',size=vertical?'height':'width'
+      const {at,refs}=guide
+      const from=box[cross],to=from+box[size]
+      let low=from,high=to
+      for(const other of refs){
+        const a=other[cross],b=a+other[size]
+        low=Math.min(low,a);high=Math.max(high,b)
+        const start=Math.min(to,b),end=Math.max(from,a)
+        if(end-start<.5)continue
+        const mid=(start+end)/2
+        const label=String(Math.round((end-start)*10)/10)
+        if(vertical)badge(label,at+24*unit,mid,tint,'gap')
+        else badge(label,mid,at-14*unit,tint,'gap')
+        for(const k of [start,end]){
+          if(vertical)line(at-4*unit,k,at+4*unit,k,tint)
+          else line(k,at-4*unit,k,at+4*unit,tint)
+        }
+      }
+      const stroke=refs.length?tint:accent
+      if(vertical)line(at,low-12*unit,at,high+12*unit,stroke,true)
+      else line(low-12*unit,at,high+12*unit,at,stroke,true)
+    }
+    const below=box.y+box.height+22*unit
+    const y=s.camera.screen({x:0,y:below}).y<s.h-14?below:box.y-22*unit
+    badge(Math.round(box.width)+' × '+Math.round(box.height),box.x+box.width/2,y,accent,'size')
+    group.append(...badges)
+    layer.append(group)
+  }
+  function drawEdges(full=true,moving=false) {
+    const lines=doc.createDocumentFragment(), controls=doc.createDocumentFragment()
+    const unit=1/s.camera.z
+    const g=s.gesture
+    const runeActive=Boolean(surface?.active?.())
+    const wireReuse=g?.kind==='wire'&&g.moved&&g.wiresDrawn&&lastScale===s.camera.z
+    // Rune 激活且缩放/平移进行中时，视觉连线由 WebGPU 实时绘制，停稳后再刷新 SVG 命中层。
+    const skipWires=wireReuse||(!full&&moving&&runeActive&&g?.kind!=='wire')
+    if(!skipWires){
+      for(const edge of s.edges){
+        if(edge===g?.edge&&g.moved)continue
+        const b=getCurve(edge)
+        if(!b)continue
+        const selected=edge.id===s.edge
+        if(!selected&&!edgeInViewport(b,s.camera,s.w,s.h))continue
+        drawWire(lines,b,edge,selected,!runeActive)
+        if(selected){
+          knob(controls,b.p,edge.fromNode,b.start,false,edge,'from')
+          knob(controls,b.q,edge.toNode,b.end,false,edge,'to')
+        }
+      }
+      wireCam={x:s.camera.x,y:s.camera.y,z:s.camera.z,w:s.w,h:s.h}
+      wiresStale=false
+    }else if(!wireReuse){
+      if(s.edge!=null){
+        const edge=s.edges.find(e=>e.id===s.edge)
+        const b=edge&&getCurve(edge)
+        if(b){
+          knob(controls,b.p,edge.fromNode,b.start,false,edge,'from')
+          knob(controls,b.q,edge.toNode,b.end,false,edge,'to')
+        }
+      }
+      wiresStale=true
+    }
+    if(g?.kind==='wire'&&!g.suppressPreview){
+      const fixed=s.display(byId.get(g.fixed))
+      const free=g.magnet?s.display(byId.get(g.magnet.id)):{...g.to,width:0,height:0}
+      const b=g.end==='from'?curve(free,fixed,g.magnet?.side,g.side):curve(fixed,free,g.side,g.magnet?.side)
+      if(b)drawWire(controls,b,{fromEnd:g.edge?.fromEnd,toEnd:g.edge?.toEnd},true,true)
+    }
+    const controlsFor=g?.kind==='wire'?(g.nearby??[g.fixed]):s.selected
+    for(const id of controlsFor){
+      const n=byId.get(id)
+      if(!n||s.hidden.has(id)||s.active===id)continue
+      const r=s.display(n)
+      if(batch?.has(id))controls.append(svg(doc,'rect',{...rectAttrs(r,unit),fill:'none',stroke:'#22675e','stroke-width':2*unit}))
+      for(const side of sides)knob(controls,anchor(r,side),id,side,g?.magnet?.id===id&&g.magnet.side===side)
+      if(s.selected.has(id)&&!s.collapsed.has(id))resize(controls,r.x+r.width,r.y+r.height,id)
+    }
+    const inkBox=s.selectedInk.size&&bounds(s.strokes.filter(stroke=>s.selectedInk.has(stroke.id)).map(ink.bounds))
+    if(inkBox) {
+      controls.append(svg(doc,'rect',{...rectAttrs(inkBox,4*unit),fill:'none',stroke:'#22675e','stroke-width':unit}))
+      resize(controls,inkBox.x+inkBox.width+4*unit,inkBox.y+inkBox.height+4*unit,'',true)
+    }
+    if(g?.marquee)controls.append(svg(doc,'rect',{...rectAttrs(g.marquee),fill:'#22675e','fill-opacity':.1,stroke:'#22675e','stroke-width':unit}))
+    if(g?.guides&&s.preferences?.smartGuides!==false)drawGuides(controls,g.guides,unit)
+    if(!skipWires)wires.replaceChildren(lines)
+    if(g?.kind==='wire'&&g.moved)g.wiresDrawn=true
+    floating.replaceChildren(controls)
+  }
+  let previousX,previousY,previousGrid,gridOn
+  const mediaUpdates=[]
+  function camera(moving) {
+    const {x,y,z}=s.camera
+    const moved=x!==previousX||y!==previousY||z!==lastScale
+    if(moved)world.style.transform='translate('+x+'px,'+y+'px) scale('+z+')'
+    if(z!==lastScale){
+      world.style.setProperty('--rc-unit',1/z+'px')
+      if(s.active!=null)entries.get(s.active)?.note?.onZoom?.(z)
+    }
+    const step=gridStep(s.preferences,z)
+    const enabled=s.preferences?.gridVisible!==false
+    if(gridOn!==enabled)stage.style.backgroundImage=enabled?'':'none'
+    if(step!==previousGrid)stage.style.backgroundSize=step+'px '+step+'px'
+    if(moved||step!==previousGrid)stage.style.backgroundPosition=(x-step*.5)+'px '+(y-step*.5)+'px'
+    previousX=x;previousY=y;previousGrid=step;gridOn=enabled
+    mediaUpdates.length=0
+    let videoCount=0
+    for(const [id,e] of mediaEntries){
+      const n=s.display(byId.get(id))
+      const r=visualBounds(n)
+      const visible=!e.el.hidden && r.x*z+x<s.w && r.y*z+y<s.h &&
+        (r.x+r.width)*z+x>=0 && (r.y+r.height)*z+y>=0
+      if(e.embed){e.embed.update(visible,Math.max(n.width,n.height)*z);continue}
+      if(visible && e.kind==='video')videoCount++
+      const update=e.update??={}
+      if(e.kind!=='video'&&update.visible===visible)continue
+      update.visible=visible;update.width=n.width*z;update.height=n.height*z
+      update.zoom=z;update.moving=moving
+      mediaUpdates.push(e)
+    }
+    for(const entry of mediaUpdates){
+      entry.update.videoCount=videoCount
+      entry.media.update(entry.update)
+    }
+    mediaUpdates.length=0
+  }
+  function hit(p,preferNodes=false) {
+    let group
+    for(let i=s.nodes.length-1;i>=0;i--){
+      const n=s.nodes[i]
+      if(s.hidden.has(n.id))continue
+      if(!specOf(n)&&isShape(n)?hitShape(n,p,6/s.camera.z):contains(s.display(n),p)){
+        if(preferNodes&&n.type==='group')group??=n
+        else return n
+      }
+    }
+    return group
+  }
+  function cursor() {
+    stage.classList.toggle('rc-hand',s.space||s.tool==='hand')
+    stage.classList.toggle('rc-panning',s.gesture?.kind==='pan')
+    stage.classList.toggle('rc-drawing',!['select','hand'].includes(s.tool))
+  }
+  function draw(full=true,animating=false) {
+    const shifted=previousX!==undefined&&(s.camera.x!==previousX||s.camera.y!==previousY||lastScale!==s.camera.z)
+    const moving=animating||shifted||!!s.gesture?.moved
+    if(full) {
+      const drag=s.gesture?.geometry
+      const redrawInk=!drag||currentDrag!==drag||drag.strokes.length
+      arrange(false)
+      if(redrawInk)ink.render(s.strokes,s.selectedInk)
+    }else if(shouldVirtualize()){
+      const margins=viewportMargins(s.w,s.h)
+      const runeNow=Boolean(surface?.active?.())
+      if(shifted)syncPending=true
+      if(runeNow!==syncRune||cameraNeedsSync(syncCam,s.camera,s.w,s.h,margins)||(!moving&&syncPending)){
+        arrange(true)
+      }
+    }
+    if(shifted&&!animating&&!s.gesture)actions.repaint?.(false)
+    stage.classList.toggle('rc-navigating',moving)
+    camera(moving)
+    surface?.draw(full)
+    atlas?.draw(s.camera,s.w,s.h,doc.defaultView.devicePixelRatio||1,moving)
+    const edgesShifted=s.edges.length>0&&s.w>0&&s.h>0&&
+      cameraNeedsSync(wireCam,s.camera,s.w,s.h,viewportMargins(s.w,s.h))
+    // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏或连线端点变化时重建 SVG。
+    if(full||s.gesture?.kind==='wire'||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
+       (s.edges.length||s.selected.size||s.selectedInk.size||s.gesture?.guides)))drawEdges(full,moving)
+    lastScale=s.camera.z
+    cursor()
+  }
+  return {stage,world,ink,reset,draw,edit,blur,resolve,hit,getCurve,cursor,
+    destroy(){surface?.destroy();reset();videoPool.destroy()},
+    enter(id){
+      let entry=entries.get(id)
+      if(!entry){
+        syncById()
+        const node=byId.get(id)
+        if(node&&isCanvas(node)){
+          const prevActive=s.active
+          s.active=id;arrange();s.active=prevActive
+          entry=entries.get(id)
+        }
+      }
+      return entry?.embed?.enter?.()
+    },
+    updateChildren:prefs=>{for(const item of mediaEntries.values())item.embed?.updatePreferences?.(prefs)}}
+}

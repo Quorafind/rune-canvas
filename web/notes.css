@@ -1,0 +1,338 @@
+.rc-studio .rc-note {
+  position:relative;
+  width:100%;
+  height:100%;
+  min-height:0;
+  padding:18px;
+  overflow:hidden;
+  outline:none;
+  background:transparent;
+  color:#213130;
+  font:inherit;
+  font-size:15.5px;
+  line-height:1.6;
+  font-kerning:normal;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  tab-size:2;
+  text-align:start;
+  scrollbar-width:thin;
+  scrollbar-color:#b9c9c4 transparent;
+}
+.rc-studio .rc-note[contenteditable] {
+  cursor:text;
+  user-select:text;
+  -webkit-user-select:text;
+  caret-color:var(--rc-accent,#22675e);
+  overscroll-behavior:contain;
+  overflow-y:auto;
+}
+.rc-studio .rc-note[contenteditable] *::selection {
+  background:rgba(36,124,109,.18);
+}
+.rc-studio .rc-note.rc-md-empty::before {
+  position:absolute;
+  content:"输入 Markdown…";
+  pointer-events:none;
+  color:#83908d;
+}
+.rc-studio .rc-note .rc-md-line {
+  min-height:1.6em;
+  position:relative;
+  border-radius:4px;
+  transition:background-color .14s ease;
+}
+.rc-studio .rc-note:not([contenteditable]) .rc-md-line.rc-md-blank {
+  min-height:.75em;
+  line-height:.75em;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=heading] {
+  font-weight:650;
+  font-size:17px;
+  line-height:1.38;
+  min-height:1.38em;
+  margin-bottom:6px;
+  letter-spacing:-.018em;
+}
+.rc-studio .rc-note .rc-md-line[data-level="1"] {font-size:26px;font-weight:700}
+.rc-studio .rc-note .rc-md-line[data-level="2"] {font-size:22px;font-weight:670}
+.rc-studio .rc-note .rc-md-line[data-level="3"] {font-size:19px;font-weight:640}
+.rc-studio .rc-note .rc-md-line[data-level="4"] {font-size:17px;font-weight:620}
+.rc-studio .rc-note .rc-md-line[data-level="5"] {font-size:15.5px;font-weight:600}
+.rc-studio .rc-note .rc-md-line[data-level="6"] {font-size:14.5px;font-weight:600;color:#6c7976}
+.rc-studio .rc-note .rc-md-line[data-kind=quote] {
+  color:#526965;
+  border-inline-start:3px solid #8eb4aa;
+  padding-inline-start:10px;
+  background:#22675e06;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=quote][data-depth="2"] {margin-inline-start:12px}
+.rc-studio .rc-note .rc-md-line[data-kind=quote][data-depth="3"] {margin-inline-start:24px}
+.rc-studio .rc-note .rc-md-line[data-kind=list] {
+  padding-inline-start:1.1em;
+  text-indent:-1.1em;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=list][data-depth="1"],
+.rc-studio .rc-note .rc-md-line[data-kind=task][data-depth="1"] {
+  box-shadow:inset 1px 0 0 #dce5e2;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=list][data-depth="2"],
+.rc-studio .rc-note .rc-md-line[data-kind=task][data-depth="2"] {
+  box-shadow:inset 1px 0 0 #dce5e2,inset 16px 0 0 transparent,inset 17px 0 0 #dce5e2;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=task] {
+  line-height:1.85;
+  padding-inline-start:24px;
+  text-indent:-24px;
+}
+/* Obsidian 全量 Callout 配色体系（13 类内置标注块） */
+.rc-studio .rc-note .rc-md-line:is([data-kind=callout-header],[data-kind=callout-body]) {
+  --rc-co:#086ddd;
+  border-inline-start:3.5px solid var(--rc-co);
+  padding:4px 12px;
+  border-radius:0;
+  background:color-mix(in srgb,var(--rc-co) 7%,transparent);
+}
+.rc-studio .rc-note .rc-md-line[data-kind=callout-header] {
+  font-weight:650;
+  color:var(--rc-co);
+  padding-top:7px;
+  border-radius:6px 6px 0 0;
+  background:color-mix(in srgb,var(--rc-co) 13%,transparent);
+}
+.rc-studio .rc-note .rc-md-line[data-kind=callout-body] {color:#2f3e3d}
+.rc-studio .rc-note .rc-md-line:is([data-callout=abstract],[data-callout=tip]) {--rc-co:#00bfbc}
+.rc-studio .rc-note .rc-md-line[data-callout=success] {--rc-co:#08b94e}
+.rc-studio .rc-note .rc-md-line:is([data-callout=question],[data-callout=warning]) {--rc-co:#ec7500}
+.rc-studio .rc-note .rc-md-line:is([data-callout=failure],[data-callout=danger],[data-callout=bug]) {--rc-co:#e93147}
+.rc-studio .rc-note .rc-md-line[data-callout=example] {--rc-co:#7852ee}
+.rc-studio .rc-note .rc-md-line[data-callout=quote] {--rc-co:#7f8885}
+
+/* Obsidian Properties (Frontmatter)、GFM 表格、数学块与脚注 */
+.rc-studio .rc-note .rc-md-line[data-kind=frontmatter-fence]:not(.rc-md-source),
+.rc-studio .rc-note .rc-md-line[data-kind=table-delimiter]:not(.rc-md-source) {
+  min-height:0;line-height:0;height:0;overflow:hidden;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=frontmatter-prop] {
+  font-size:13px;
+  line-height:1.55;
+  padding:2px 10px;
+  background:#f2f5f3;
+  border-inline-start:2.5px solid #9fb3ae;
+  border-radius:0;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=table-header] {
+  font-size:14px;
+  font-weight:640;
+  padding:5px 10px;
+  background:#edf2f0;
+  border:1px solid #d4deda;
+  border-radius:6px 6px 0 0;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=table-row] {
+  font-size:14px;
+  padding:4px 10px;
+  border-inline:1px solid #d4deda;
+  border-bottom:1px solid #e2eae7;
+  border-radius:0;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=math-block] {
+  text-align:center;
+  padding:6px 10px;
+  background:#f2f6fa;
+  border-radius:6px;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=footnote-def] {
+  font-size:13.5px;
+  color:#4f615e;
+  padding-inline-start:8px;
+}
+
+.rc-studio .rc-note .rc-md-bold {font-weight:650}
+.rc-studio .rc-note .rc-md-italic {font-style:italic}
+.rc-studio .rc-note .rc-md-strike {text-decoration:line-through;color:#71857e}
+.rc-studio .rc-note .rc-md-highlight {
+  background:#ffe875a8;
+  color:#213130;
+  padding:.05em .18em;
+  border-radius:3px;
+}
+.rc-studio .rc-note .rc-md-link {
+  color:var(--rc-accent,#22675e);
+  text-decoration:underline;
+  text-underline-offset:.19em;
+}
+.rc-studio .rc-note .rc-md-wikilink {
+  color:#6246ea;
+  text-decoration:underline;
+  text-decoration-color:#6246ea88;
+  text-underline-offset:.19em;
+}
+.rc-studio .rc-note .rc-md-tag {
+  display:inline-block;
+  font-size:12.5px;
+  font-weight:520;
+  line-height:1.35;
+  color:#1e665c;
+  background:#e3f1ed;
+  padding:1px 7px;
+  border-radius:999px;
+}
+.rc-studio .rc-note .rc-md-math {
+  font:italic 14.5px/1.5 "Cascadia Code","Cambria Math",Consolas,monospace;
+  color:#284b63;
+  background:#edf2f7;
+  padding:.06em .24em;
+  border-radius:4px;
+}
+.rc-studio .rc-note .rc-md-footnote {
+  font-size:11.5px;
+  font-weight:600;
+  color:var(--rc-accent,#22675e);
+  vertical-align:super;
+  line-height:1;
+}
+.rc-studio .rc-note .rc-md-muted {color:#6c7976}
+.rc-studio .rc-note .rc-md-mono,
+.rc-studio .rc-note .rc-md-line[data-kind=code],
+.rc-studio .rc-note .rc-md-line[data-kind=fence] {
+  font:14px/1.6 "Cascadia Code","SFMono-Regular",Consolas,monospace;
+  color:#1f6257;
+  background:#eaf2ef;
+  padding:.09em .26em;
+  border-radius:4px;
+  box-decoration-break:clone;
+  -webkit-box-decoration-break:clone;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=code] {
+  padding:0 10px;
+  border-radius:0;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=fence] {
+  font-size:12px;
+  color:#637e76;
+  padding:0 10px;
+  min-height:10px;
+  line-height:1.25;
+}
+.rc-studio .rc-note :is([data-kind=code],[data-kind=fence]) .rc-md-mono {
+  background:none;
+  color:inherit;
+  padding:0;
+  font:inherit;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=rule] {
+  color:#b7c9c3;
+  overflow:hidden;
+}
+.rc-studio .rc-note .rc-md-mark {display:none}
+.rc-studio .rc-note .rc-md-alt::before {content:attr(data-value)}
+.rc-studio .rc-note .rc-md-box {
+  appearance:none;
+  display:inline-block;
+  position:relative;
+  padding:0;
+  margin:0 8px 0 0;
+  width:16px;
+  height:16px;
+  min-width:0;
+  min-height:0;
+  vertical-align:-2px;
+  border:1.5px solid #9caeaa;
+  border-radius:4px;
+  box-shadow:none;
+  background:#fff;
+  text-indent:0;
+  cursor:pointer;
+  transition:background .15s ease,border-color .15s ease,transform .15s ease;
+}
+.rc-studio .rc-note .rc-md-box[aria-checked=true] {
+  background:var(--rc-accent,#22675e);
+  border-color:var(--rc-accent,#22675e);
+}
+.rc-studio .rc-note .rc-md-box[aria-checked=true]::before {
+  content:"";
+  display:block;
+  position:absolute;
+  inset:2px auto auto 4px;
+  width:4px;
+  height:7px;
+  border:solid #fff;
+  border-width:0 2px 2px 0;
+  transform:rotate(43deg);
+}
+.rc-studio .rc-note .rc-md-box[data-status="-"] {background:#95a5a1;border-color:#95a5a1}
+.rc-studio .rc-note .rc-md-box[data-status="-"]::before {
+  content:"";display:block;position:absolute;inset:6px 3px auto;height:2px;width:auto;
+  border:0;background:#fff;transform:none;
+}
+.rc-studio .rc-note .rc-md-box[data-status="/"] {background:linear-gradient(135deg,#22675e 50%,#fff 50%);border-color:#22675e}
+.rc-studio .rc-note .rc-md-box[data-status=">"] {background:#e8f0fe;border-color:#086ddd}
+.rc-studio .rc-note .rc-md-box[data-status="!"] {background:#fff1e0;border-color:#ec7500}
+.rc-studio .rc-note .rc-md-box[data-status="?"] {background:#f3eeff;border-color:#7852ee}
+.rc-studio .rc-note .rc-md-line[data-kind=rule]:not(.rc-md-source) {
+  display:flex;align-items:center;min-height:18px;
+}
+.rc-studio .rc-note .rc-md-line[data-kind=rule]:not(.rc-md-source) .rc-md-alt {
+  display:block;width:100%;height:1.5px;background:#d4deda;font-size:0;overflow:hidden;
+}
+/* Obsidian 无 iframe 原生 Live Preview 挂载容器适配 */
+.rc-studio .rc-native-note {
+  position:relative;
+  width:100%;
+  height:100%;
+  border:0 !important;
+  margin:0 !important;
+  padding:0 !important;
+  background:transparent !important;
+  overflow:hidden;
+  text-align:start;
+}
+.rc-studio .rc-native-note .markdown-embed-content {
+  width:100%;
+  height:100%;
+  max-height:none !important;
+  overflow:hidden;
+  padding:16px 18px;
+}
+.rc-studio .rc-native-note.rc-native-editing {
+  cursor:text;
+  user-select:text;
+  -webkit-user-select:text;
+}
+.rc-studio .rc-native-note.rc-native-editing .markdown-embed-content {
+  overflow:auto;
+  overscroll-behavior:contain;
+}
+.rc-studio .rc-native-note .markdown-preview-view,
+.rc-studio .rc-native-note .markdown-source-view,
+.rc-studio .rc-native-note .cm-editor {
+  height:100%;
+  background:transparent;
+}
+.rc-studio .rc-native-note .markdown-preview-sizer,
+.rc-studio .rc-native-note .cm-sizer {
+  min-height:0 !important;
+  padding-bottom:0 !important;
+}
+.rc-studio .rc-note .rc-md-box:enabled:hover {border-color:#22675e;transform:scale(1.08)}
+.rc-studio .rc-note .rc-md-box:enabled:active {transform:scale(.92)}
+.rc-studio .rc-note .rc-md-box:disabled {cursor:inherit;opacity:1}
+.rc-studio .rc-note .rc-md-box:focus-visible {outline:2px solid #72a49d;outline-offset:2px}
+
+/* 切换光标行只改变显示规则，不移除包含选区或输入法候选的文本节点。 */
+.rc-studio .rc-note .rc-md-line.rc-md-source {
+  padding-inline:0;
+  border:none;
+  text-indent:0;
+  background:#22675e0a;
+}
+.rc-studio .rc-note .rc-md-source .rc-md-mark {display:inline;color:#587970}
+.rc-studio .rc-note .rc-md-source .rc-md-alt,
+.rc-studio .rc-note .rc-md-source .rc-md-box {display:none}
+.rc-studio .rc-note .rc-md-source .rc-md-strike {text-decoration:none;color:inherit}
+.rc-studio .rc-note .rc-md-source .rc-md-mono {padding:0}
+@media (prefers-reduced-motion: reduce) {
+  .rc-studio .rc-note .rc-md-line,
+  .rc-studio .rc-note .rc-md-box {transition:none}
+}

@@ -1,0 +1,26 @@
+{
+  "name": "rune-canvas-bundles",
+  "version": "0.3.0",
+  "private": true,
+  "scripts": {
+    "build": "bun tools/build.mjs",
+    "build:core": "bun tools/build-core.mjs",
+    "build:surface": "bun tools/build-surface.mjs",
+    "lint": "eslint --max-warnings 0 .",
+    "test": "node --test --test-timeout=60000 tests/*.test.mjs web/ui/*.test.mjs crates/web-core/core.test.mjs crates/rune-surface/surface.test.mjs"
+  },
+  "dependencies": {
+    "katex": "0.19.1",
+    "mermaid": "13.0.0",
+    "pdfjs-dist": "6.5.438"
+  },
+  "peerDependencies": {
+    "@codemirror/state": ">=6.0.0",
+    "@codemirror/view": ">=6.18.0"
+  },
+  "devDependencies": {
+    "eslint": "^9.39.5",
+    "eslint-plugin-obsidianmd": "^0.6.0",
+    "obsidian": "^1.16.0"
+  }
+}

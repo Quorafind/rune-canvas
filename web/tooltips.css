@@ -1,0 +1,67 @@
+/* 提示独立于各工具条的滚动区域，也不参与画布点击和命中测试。 */
+.rc-studio .rc-tooltip,
+.rc-studio .rc-tooltip * {
+  pointer-events:none !important;
+  user-select:none;
+  -webkit-user-select:none;
+}
+.rc-studio .rc-tooltip {
+  --rc-tip-bg:#213532;
+  position:absolute;
+  z-index:90;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex-wrap:wrap;
+  gap:5px 8px;
+  width:max-content;
+  max-width:min(300px,calc(100% - 14px));
+  min-width:0;
+  margin:0;
+  padding:7px 10px;
+  border-radius:9px;
+  background:var(--rc-tip-bg);
+  box-shadow:0 3px 10px #0b211d22,0 1px 3px #0b211d20,inset 0 0 0 1px #ffffff10;
+  color:#f9fffc;
+  font:500 12.5px/1.45 Inter,"Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;
+  letter-spacing:0;
+  white-space:normal;
+  text-align:center;
+  overflow-wrap:anywhere;
+}
+.rc-studio .rc-tooltip[hidden],
+.rc-studio .rc-tooltip kbd[hidden] {display:none}
+.rc-studio .rc-tooltip::after {
+  content:"";
+  position:absolute;
+  left:var(--rc-tip-arrow,50%);
+  width:8px;
+  height:8px;
+  border-radius:1.5px;
+  transform:translateX(-50%) rotate(45deg);
+  background:var(--rc-tip-bg);
+}
+.rc-studio .rc-tooltip[data-side=top]::after {bottom:-3px}
+.rc-studio .rc-tooltip[data-side=bottom]::after {top:-3px}
+.rc-studio .rc-tooltip .rc-tooltip-label {min-width:0}
+.rc-studio .rc-tooltip kbd {
+  display:inline-block;
+  max-width:100%;
+  padding:1px 5px;
+  margin:0;
+  color:#d6eee8;
+  background:#ffffff12;
+  border:1px solid #ffffff2b;
+  border-radius:5px;
+  box-shadow:none;
+  font:500 11px/1.45 "Cascadia Mono",Consolas,"SFMono-Regular",monospace;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+.rc-studio :is(.rc-chrome,.rc-ee-dialog,.rc-popup,.rc-context-menu,.rc-recorder,.rc-media-controls) button:disabled {
+  pointer-events:auto;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .rc-studio .rc-tooltip {animation:rc-tooltip-appear .11s ease-out}
+  @keyframes rc-tooltip-appear {from {opacity:0}to {opacity:1}}
+}

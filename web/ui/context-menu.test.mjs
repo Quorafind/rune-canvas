@@ -1,0 +1,163 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { contextPosition, showContextMenu } from './context-menu.js'
+
+class Element extends EventTarget {
+  children=[]
+  dataset={}
+  attrs={}
+  style={}
+  scrollTop=0
+  constructor(doc,name){
+    super()
+    this.ownerDocument=doc
+    this.tagName=name
+  }
+  get childElementCount(){return this.children.length}
+  get clientWidth(){return this.tagName==='root'?500:226}
+  get clientHeight(){return this.tagName==='root'?340:120}
+  get offsetWidth(){return this.clientWidth}
+  get offsetHeight(){return this.tagName==='button'?32:this.clientHeight}
+  get offsetTop(){return this.parent.children.indexOf(this)*32}
+  append(...nodes){for(const n of nodes)this.appendChild(n)}
+  appendChild(node){node.parent=this;this.children.push(node)}
+  setAttribute(name,value){this.attrs[name]=String(value)}
+  contains(node){return this===node || this.children.some(child=>child.contains(node))}
+  remove(){
+    if(!this.parent)return
+    this.parent.children=this.parent.children.filter(item=>item!==this)
+    this.parent=null
+  }
+  getBoundingClientRect(){return {left:70,top:40,width:1000,height:680}}
+  focus(){this.ownerDocument.activeElement=this}
+  click(){if(!this.disabled)this.onclick?.({stopPropagation(){}})}
+}
+function setup(){
+  const doc=Object.assign(new EventTarget(),{defaultView:Object.assign(new EventTarget(),{AbortController})})
+  doc.createElement=name=>new Element(doc,name)
+  doc.createElementNS=(_,name)=>doc.createElement(name)
+  const root=doc.createElement('root')
+  const actions=[],events=[]
+  const action=(title,icon,extra)=>({title,icon,run:()=>actions.push(title),...extra})
+  const event={clientX:1000,clientY:680,preventDefault(){events.push('prevented')}}
+  const items=[null,action('编辑','pencil'),null,null,action('粘贴','clipboard-paste',{disabled:true}),
+    action('复制','copy'),action('组合','group'),action('删除','trash-2',{danger:true}),null]
+  function open(signal){
+    root.focus()
+    const close=showContextMenu(root,event,items,signal)
+    const menu=root.children.at(-1)
+    const key=(key,opts={})=>menu.onkeydown({key,stopPropagation(){},preventDefault(){},...opts})
+    return {close,menu,key}
+  }
+  return {root,doc,action,event,items,actions,events,open}
+}
+
+test('Windows 右键松开后的原生菜单事件不能立即关闭刚打开的菜单',()=>{
+  const {root,doc}=setup()
+  const click={button:2,clientX:253,clientY:127,timeStamp:0}
+  const show=showContextMenu(root,click,[{title:'新建卡片',run(){}}])
+  const fired=new Event('contextmenu',{cancelable:true})
+  Object.defineProperties(fired,{clientX:{value:253},clientY:{value:127},timeStamp:{value:77}})
+  doc.dispatchEvent(fired)
+  assert.ok(fired.defaultPrevented)
+  assert.equal(root.children.length,1)
+  doc.dispatchEvent(new Event('pointerdown'))
+  assert.equal(root.children.length,0)
+  show()
+})
+
+test('右键菜单按画布内的缩放和偏移计算局部坐标，贴边时向左或向上展开',()=>{
+  const {menu,close}=setup().open()
+  assert.equal(menu.style.left,'236px')
+  assert.equal(menu.style.top,'197px')
+  assert.deepEqual(contextPosition({x:20,y:56},{width:600,height:400},{width:226,height:120}),{x:23,y:59})
+  assert.deepEqual(contextPosition({x:80,y:65},{width:130,height:140},{width:114,height:124}),{x:8,y:8})
+  close()
+})
+
+test('保留连续分区、中文标题和图标，跳过禁用项，方向键循环，Enter 与空格只触发一次',()=>{
+  const {doc,root,events,actions,open}=setup()
+  const {menu,key}=open()
+  assert.deepEqual(events,['prevented'])
+  assert.equal(menu.attrs.role,'menu')
+  assert.equal(menu.children.filter(row=>row.attrs.role==='separator').length,1)
+  const rows=menu.children.filter(row=>row.attrs.role==='menuitem')
+  assert.equal(rows[1].disabled,true)
+  assert.equal(rows.at(-1).dataset.danger,'true')
+  assert.equal(rows[0].children[1].textContent,'编辑')
+  assert.equal(doc.activeElement,rows[0])
+  key('ArrowDown')
+  assert.equal(doc.activeElement,rows[2])
+  key('ArrowUp')
+  key('ArrowUp')
+  assert.equal(doc.activeElement,rows.at(-1))
+  assert.ok(menu.scrollTop>0)
+  key('Home')
+  assert.equal(menu.scrollTop,0)
+  key('End')
+  key('Enter',{repeat:true})
+  assert.equal(actions.length,0)
+  key('Enter')
+  assert.deepEqual(actions,['删除'])
+  assert.equal(root.children.length,0)
+  assert.equal(doc.activeElement,root)
+  rows.at(-1).click()
+  assert.equal(actions.length,1)
+  open().key(' ')
+  assert.deepEqual(actions,['删除','编辑'])
+})
+
+test('Esc、外部事件、宿主切换、视图销毁和重复关闭均清理菜单',()=>{
+  const {events,root,doc,actions,open}=setup()
+  open().key('Escape')
+  assert.equal(root.children.length,0)
+  for(const kind of ['pointerdown','click','contextmenu','focusin','wheel']){
+    open()
+    doc.dispatchEvent(new Event(kind))
+    assert.equal(root.children.length,0)
+  }
+  for(const kind of ['blur','resize','pagehide']){
+    open()
+    doc.defaultView.dispatchEvent(new Event(kind))
+    assert.equal(root.children.length,0)
+  }
+  const inside=open()
+  const pointer=new Event('pointerdown')
+  pointer.composedPath=()=>[inside.menu.children[0],inside.menu,root]
+  doc.dispatchEvent(pointer)
+  assert.equal(root.children[0],inside.menu)
+  doc.hidden=true
+  doc.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(root.children.length,0)
+  doc.hidden=false
+  const previous=open()
+  const lifecycle=new AbortController()
+  const current=open(lifecycle.signal)
+  assert.equal(root.children.length,1)
+  previous.close()
+  previous.close.hide()
+  assert.equal(root.children[0],current.menu)
+  lifecycle.abort()
+  assert.equal(root.children.length,0)
+  const closed=open(lifecycle.signal)
+  closed.close.hide()
+  assert.equal(root.children.length,0)
+  assert.equal(events.length,13)
+  assert.equal(actions.length,0)
+})
+
+test('所有约定图标均落为 SVG 路径，外部文字不解析成 HTML，空菜单不拦截后续操作',()=>{
+  const {root,action,event}=setup()
+  const keys=['file-plus-2','square-dashed','link','image','sigma','workflow','file-text','clipboard-paste','scan',
+    'maximize','settings','pencil','copy','copy-plus','group','ungroup','layout-grid','list-checks','palette',
+    'bring-to-front','send-to-back','trash-2','arrow-left','arrow-right']
+  const raw='<b>标题</b>'
+  const close=showContextMenu(root,event,keys.map(icon=>action(raw,icon)))
+  for(const button of root.children[0].children){
+    assert.ok(button.children[0].children[0].attrs.d.length>0)
+    assert.equal(button.children[1].textContent,raw)
+  }
+  close.hide()
+  showContextMenu(root,event,[null])
+  assert.equal(root.children.length,0)
+})

@@ -1,0 +1,116 @@
+import { colorOf, visualBounds } from './geometry.js'
+import { isShape } from '../shapes.js'
+import { mediaKind } from '../media.js'
+import {isDrawing} from './drawing-file.js'
+
+// 与 Rune 侧按相同顺序读取。RGB24 与标志按整数值存放，均可由 f32 精确表示。
+const NODE=8, EDGE=10, EMPTY=new Float32Array(0)
+const GROUP=1, SELECTED=2, HOVER=4, OUTLINE=8, ACCENT=16, EDIT=32
+const START_ARROW=1, END_ARROW=2, EDGE_SELECTED=4
+const CARD_BORDER=0xdadfdb, GROUP_COLOR=0x478881, WIRE_COLOR=0x899d99
+const SHADOW=40, ARROW=24
+const colors=new Map()
+
+// Worker 转移的是完整 ArrayBuffer。稀疏场景只保留有数据的部分，
+// 避免少数可见对象连带传输画布中全部屏外对象的预留容量。
+function compact(data, used) {
+  return used===data.length ? data : data.slice(0,used)
+}
+
+function tint(value) {
+  if (!value) return null
+  const found=colors.get(value)
+  if (found) return found
+  const hex=colorOf(value,null)
+  if (!hex) return null
+  const short=hex.length<6
+  const digits=short ? hex.slice(1).replace(/./g,'$&$&') : hex.slice(1)
+  const rgb=Number.parseInt(digits.slice(0,6),16)
+  const alpha=digits.length===8 ? Number.parseInt(digits.slice(6),16)/255 : 1
+  const mix=v=>Math.round(255+(v-255)*.05*alpha)
+  const fill=(mix(rgb>>16)<<16)|(mix((rgb>>8)&255)<<8)|mix(rgb&255)
+  const result={rgb,fill,alpha}
+  // 跨帧复用调色板，又不因长时间打开不同文档而保留所有自定义色。
+  if (colors.size>=256) colors.clear()
+  colors.set(value,result)
+  return result
+}
+
+function packNodes(s) {
+  const {x:ox,y:oy,z}=s.camera
+  // 图集节点由图集与选区层处理。混合场景中仅投影剩下的卡片。
+  const items=s.surfaceNodes??s.nodes
+  const margin=Math.max(2,SHADOW*z)
+  let data=EMPTY, used=0
+  for(let i=0;i<items.length;i++){
+    const node=items[i]
+    if (s.hidden.has(node.id)) continue
+    const selected=s.selected.has(node.id)
+    const rect=visualBounds(s.display(node))
+    const x=rect.x*z+ox, y=rect.y*z+oy
+    const width=Math.max(1,rect.width)*z, height=Math.max(1,rect.height)*z
+    if (x>s.w+margin || y>s.h+margin || x+width < -margin || y+height < -margin ||
+        !Number.isFinite(x+y+width+height)) continue
+    if (!s.surfaceNodes && s.imagesBatched && !selected && node.type==='file' && mediaKind(node.file)==='image') continue
+    const group=node.type==='group'
+    const embed=node.runeEmbed?.type
+    const text=node.type==='text' && embed!=='latex' && embed!=='mermaid'
+    // Excalidraw 形状与笔迹仍由独立矢量层绘制，只为已选形状提交透明选框。
+    const outline=isDrawing(node)||text && isShape(node)
+    if (outline && !selected) continue
+    const paint=tint(node.color)
+    const color=paint?.rgb ?? (group?GROUP_COLOR:CARD_BORDER)
+    const flags=(group?GROUP:0) | (selected?SELECTED:0) |
+      (node.id===s.hovered?HOVER:0) | (outline?OUTLINE:0) |
+      (text && paint && !outline?ACCENT:0) | (node.id===s.active?EDIT:0)
+    if (used===0) data=new Float32Array(items.length*NODE)
+    data[used++]=x
+    data[used++]=y
+    data[used++]=width
+    data[used++]=height
+    data[used++]=color
+    data[used++]=group ? color : paint?.fill ?? 0xffffff
+    data[used++]=flags
+    data[used++]=outline ? 0 : group ? .08*(paint?.alpha??1) : 1
+  }
+  return compact(data,used)
+}
+
+function packEdges(s,view) {
+  const {x:ox,y:oy,z}=s.camera
+  const items=s.edges
+  const moving=s.gesture?.kind==='wire' && s.gesture.moved ? s.gesture.edge : null
+  let data=EMPTY,used=0
+  for(let i=0;i<items.length;i++){
+    const edge=items[i]
+    if (edge===moving || edge.fromNode===edge.toNode) continue
+    // 复用视图解析后的真实曲线，折叠组的代理端口与 SVG 拾取区保持一致。
+    const path=view.getCurve(edge)
+    if (!path) continue
+    const {p,c,d,q}=path
+    const x0=p.x*z+ox,y0=p.y*z+oy,cx0=c.x*z+ox,cy0=c.y*z+oy
+    const x1=q.x*z+ox,y1=q.y*z+oy,cx1=d.x*z+ox,cy1=d.y*z+oy
+    // 贝塞尔曲线始终落在控制点凸包中。仅检查端点会丢失从视口外折回来的连线。
+    if (Math.min(x0,x1,cx0,cx1)>s.w+ARROW || Math.max(x0,x1,cx0,cx1) < -ARROW ||
+        Math.min(y0,y1,cy0,cy1)>s.h+ARROW || Math.max(y0,y1,cy0,cy1) < -ARROW ||
+        !Number.isFinite(x0+y0+x1+y1+cx0+cy0+cx1+cy1)) continue
+    if (used===0) data=new Float32Array(items.length*EDGE)
+    data[used++]=x0
+    data[used++]=y0
+    data[used++]=cx0
+    data[used++]=cy0
+    data[used++]=cx1
+    data[used++]=cy1
+    data[used++]=x1
+    data[used++]=y1
+    data[used++]=tint(edge.color)?.rgb ?? WIRE_COLOR
+    data[used++]=(edge.fromEnd==='arrow'?START_ARROW:0) | (edge.toEnd!=='none'?END_ARROW:0) |
+      (s.edge===edge.id?EDGE_SELECTED:0)
+  }
+  return compact(data,used)
+}
+
+/** 输入使用世界坐标，输出使用视口 CSS 像素。设备缩放由 Rune 后端统一处理。 */
+export function createRuneFrame(s,view) {
+  return {nodes:packNodes(s),edges:packEdges(s,view)}
+}

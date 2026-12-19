@@ -1,0 +1,22 @@
+[package]
+name = "web-core"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+arrange.workspace = true
+animation.workspace = true
+base64 = "0.22"
+canvas-schema.workspace = true
+editor.workspace = true
+exchange.workspace = true
+ink.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# CLI 与生成元数据必须使用同一版本，构建脚本会在运行时检查。
+wasm-bindgen = "=0.2.127"

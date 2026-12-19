@@ -1,0 +1,866 @@
+import { FuzzySuggestModal, ItemView, Modal, Notice, Plugin, Scope } from "obsidian";
+import { mount } from "../web/studio.js";
+import { createCore } from "../web/core.js";
+import { createPreviewBridge } from "./mermaid-preview.js";
+import { editNativeChart } from "./edit-native-chart.js";
+import { installSettings } from "./settings.js";
+import { normalizePreferences } from "../web/preferences.js";
+import { delayCall, hostGlobal, stopDelay } from "../web/timers.js";
+import { autosave } from "./autosave.js";
+import { createVaultHistory } from "./history.js";
+import { nestedHost } from "./nested.js";
+import { mountBase, openBase } from "./bases.js";
+import { mountNativeNote } from "./native-note.js";
+import { installCanvasMenus, showCanvasMenu } from "./context-menu.js";
+import { installNoteEmbeds } from "./note-embeds.js";
+import { renderNoteCanvas } from "./note-preview.js";
+import { DRAWING_MD, VaultDocument, boardStem, canInsert, isBoard, isPdf, newPath, safePath, vaultLink } from "./vault.js";
+
+const VIEW = "rune-canvas";
+const ICON = "layout-dashboard";
+const EXCALIDRAW = "excalidraw";
+const LABELS = {
+  canvas: "JSON Canvas",
+  excalidraw: "Excalidraw JSON",
+  [DRAWING_MD]: "Excalidraw Markdown",
+};
+const notice = (message) => new Notice(String(message), 6000);
+const report = (error) => notice(error instanceof Error ? error.message : error);
+const run = (callback) => () => Promise.resolve().then(callback).catch(report);
+
+function choose(app, title, items) {
+  if (!items.length) {
+    notice("库内没有符合条件的文件");
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    class Picker extends FuzzySuggestModal {
+      getItems() { return items; }
+      getItemText(item) { return item.path; }
+      onChooseItem(item) { resolve(item); }
+      onClose() {
+        super.onClose();
+        // 某些版本先关闭候选框，再将选择交给 onChooseItem。
+        queueMicrotask(() => resolve(null));
+      }
+    }
+    const picker = new Picker(app);
+    picker.setPlaceholder(title);
+    picker.open();
+  });
+}
+
+function chooseBoard(app) {
+  return choose(app, "打开 .canvas、.excalidraw 或 .excalidraw.md",
+    app.vault.getFiles().filter((file) => isBoard(file, app)));
+}
+
+function askPath(app, document, format) {
+  const source = document.source?.path;
+  const folder = app.fileManager.getNewFileParent(app.workspace.getActiveFile()?.path ?? "").path;
+  const prefix = !folder || folder === "/" ? "" : folder + "/";
+  const stem = source ? boardStem(source) : prefix + "未命名";
+  let name = `${stem}.${format}`;
+  for (let suffix = 1; app.vault.getAbstractFileByPath(name); suffix++) {
+    name = `${stem} ${suffix}.${format}`;
+  }
+  return new Promise((resolve) => {
+    const modal = new Modal(app);
+    modal.titleEl.setText("另存为 " + LABELS[format]);
+    const form = modal.contentEl.createEl("form");
+    form.createEl("p", { text: "输入库内相对路径。请选择已有文件夹和新文件名。" });
+    const input = form.createEl("input", { type: "text", cls: "rc-ask-path-input", attr: { "aria-label": "新文件路径" } });
+    input.value = name;
+    const note = format === EXCALIDRAW
+      ? "本地图片会嵌入新文件。"
+      : "内嵌媒体将保存为库内独立附件。";
+    form.createEl("p", { text: note + "编辑过的关联笔记仍会保存到原文件。" });
+    const buttons = form.createDiv({ cls: "modal-button-container" });
+    buttons.createEl("button", { text: "取消", type: "button" }).onclick = () => modal.close();
+    buttons.createEl("button", { text: "创建并保存", type: "submit", cls: "mod-cta" });
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      try {
+        resolve(newPath(app.vault, input.value, format));
+        modal.close();
+      } catch (error) {
+        report(error);
+        input.focus();
+      }
+    };
+    modal.onClose = () => resolve(null);
+    modal.open();
+    input.focus();
+    input.setSelectionRange(name.lastIndexOf("/") + 1, name.lastIndexOf("."));
+  });
+}
+
+function eligible(app, file) {
+  return (canInsert(file, app) || isBoard(file, app)) &&
+    typeof file.getRealPath !== "function" && app.vault.getFileByPath(safePath(file.path)) === file;
+}
+
+// app:// 媒体地址含机器本地路径。仅以路径后缀查询库索引，且须与 Vault 发出的完整 URL 一致。
+// 忽略缓存时间戳，不信任 HTML 的 alt、标题或不同库中的同名文件。
+function resourceFile(app, uri) {
+  const key = (url) => url.host + decodeURIComponent(url.pathname);
+  const path = decodeURIComponent(uri.pathname).split("/");
+  for (let i = 1; i < path.length; i++) {
+    const relative = path.slice(i).join("/");
+    if (/[:\\]/.test(relative)) continue;
+    const file = app.vault.getFileByPath(relative);
+    if (!file || !eligible(app, file)) continue;
+    const expected = new URL(app.vault.getResourcePath(file));
+    if (expected.protocol === "app:" && key(expected) === key(uri)) return file;
+  }
+  return null;
+}
+
+function fromLink(app, raw, source) {
+  let ref = raw.trim();
+  if (!ref || ref.startsWith("#")) return null;
+  if (/^(?:app|obsidian):\/\//i.test(ref)) {
+    const uri = new URL(ref);
+    if (uri.username || uri.password) return null;
+    if (uri.protocol === "app:") {
+      if (uri.host !== "obsidian.md") return resourceFile(app, uri);
+      ref = decodeURIComponent(uri.pathname.slice(1));
+    } else {
+      const params = uri.searchParams;
+      if (uri.host !== "open" || (params.has("vault") && params.get("vault") !== app.vault.getName())) return null;
+      ref = params.get("file");
+    }
+  } else {
+    const wiki = /^!?\[\[(.+?)\]\]$/.exec(ref);
+    const md = /^!?\[.*\]\((.+)\)$/.exec(ref);
+    if (wiki) ref = wiki[1].split("|")[0];
+    if (md) ref = decodeURIComponent(md[1]);
+  }
+  return ref ? vaultLink(app, ref.split("#")[0], source) : null;
+}
+
+// 仅采纳能解析为同一 TFile 的 PDF 片段。PDF 坐标顺序为左、下、右、上。
+function droppedAttachment(app, file, source, transfer, origin) {
+  const item = { file: file.path };
+  const base = file.extension.toLowerCase()==="base";
+  if (!isPdf(file) && !base) return item;
+  const html = transfer?.getData("text/html") ?? "";
+  const refs = [origin, transfer?.getData("text/uri-list"), transfer?.getData("text/plain"),
+    html.match(/\sdata-href=["']([^"']+)["']/i)?.[1]?.replaceAll("&amp;", "&")];
+  for (const raw of refs.filter(Boolean)) {
+    for (const line of raw.split(/\r?\n/)) {
+      try {
+        if (fromLink(app, line, source) !== file) continue;
+        // Wiki 别名常含字面量 100%，不能把孤立的百分号当作 URI 转义。
+        const decoded = decodeURIComponent(line.replace(/%(?![0-9a-f]{2})/ig, "%25"));
+        const fragment = decoded.split("#")[1]?.split(/[|\])]/)[0].trim();
+        if (!fragment) continue;
+        if (base) return {...item,subpath:"#"+fragment};
+        const params = new URLSearchParams(fragment);
+        if (!params.has("page") && !params.has("rect")) continue;
+        const page = Number(params.get("page") ?? 1);
+        if (!Number.isInteger(page) || page < 1 || page > 0xffffffff) continue;
+        const fields = params.get("rect")?.split(",");
+        const rect = fields?.map(Number);
+        if (rect && (rect.length !== 4 || fields.some((s) => !s.trim()) || !rect.every(Number.isFinite) ||
+            rect[0] >= rect[2] || rect[1] >= rect[3])) continue;
+        return { ...item, page, rect: rect ?? null };
+      } catch {
+        // 含无效转义的链接不改变已验证的文件身份。
+      }
+    }
+  }
+  return item;
+}
+
+// 与原版 Excalidraw 相同的内部拖放兼容通道。dragManager 未列入 Obsidian 公开接口，
+// 只读取当前拖动对象并核对库内身份，宿主没有该字段时使用标准 DragEvent 数据。
+function internalFiles(app) {
+  const drag = app.dragManager?.draggable;
+  const files = drag?.type === "files" ? drag.files
+    : ["link", "file"].includes(drag?.type) ? [drag.file] : [];
+  return (files ?? []).filter((file) => eligible(app, file));
+}
+
+function droppedFiles(app, transfer, source) {
+  if (!transfer) return [];
+  try {
+    const internal = internalFiles(app);
+    const uri = transfer.getData("text/uri-list")?.trim();
+    const text = transfer.getData("text/plain")?.trim();
+    const html = transfer.getData("text/html") ?? "";
+    const address = html.match(/<(?:a|img)\b[^>]*?\s(?:href|src)=["']([^"']+)["']/i)?.[1];
+    const lines = uri || (/^\w+:\/\//.test(text) ? text : address);
+    if (lines) {
+      const checked = lines.split(/\r?\n/).map((line) => fromLink(app, line, source))
+        .filter((file) => eligible(app, file));
+      if (internal.length > 1 && checked.length && checked.every((file) => internal.includes(file))) {
+        return internal;
+      }
+      return [...new Set(checked)];
+    }
+    if (internal.length) return internal;
+    if (!text || transfer.files?.length) return [];
+    return text.split(/\r?\n/).map((line) => fromLink(app, line, source)).filter((file) => eligible(app, file));
+  } catch {
+    return [];
+  }
+}
+
+// Chromium 快速跨分栏释放时可能只发 dragenter 和 dragend。缺少 drop 时只提供确认，
+// 按钮独立于绘图层，钢笔、荧光笔或抓手模式也能点击。
+function quickDrop(view, root, surface) {
+  let entry, origin, originalItem, blocked = false, prompt, timer;
+  const listen = (type, handler) => view.registerDomEvent(surface, type, handler, true);
+  function dismiss() {
+    stopDelay(root.ownerDocument, timer);
+    prompt?.remove();
+    prompt = null;
+  }
+  function cancel() {
+    entry = origin = originalItem = null;
+    blocked = true;
+    dismiss();
+  }
+  listen("dragstart", (event) => {
+    cancel();
+    blocked = false;
+    if (!event.isTrusted) return;
+    const el = event.target?.closest?.("a[href],img[src],video[src]");
+    const uri = el?.getAttribute("href") || el?.getAttribute("src");
+    if (!uri?.startsWith("app://")) return;
+    try {
+      const source = view.app.workspace.getActiveFile()?.path ?? "";
+      origin = fromLink(view.app, uri, source);
+      if (!origin) blocked = true;
+      else originalItem = droppedAttachment(view.app, origin, source, event.dataTransfer,
+        el.getAttribute("data-href") || uri);
+    } catch {
+      blocked = true;
+    }
+  });
+  listen("dragend", (event) => {
+    const held = entry;
+    entry = origin = originalItem = null;
+    blocked = false;
+    if (!event.isTrusted || !held || event.dataTransfer?.dropEffect !== "none" ||
+        view.closed || view.document !== held.doc) return;
+    const { clientX: x, clientY: y } = event;
+    if (!Number.isFinite(x) || !Number.isFinite(y) ||
+        !root.contains(root.ownerDocument.elementFromPoint(x, y))) return;
+    const { file, path, doc, source } = held;
+    dismiss();
+    const box = prompt = root.createDiv({ cls: "rune-drop-confirm" });
+    box.setAttribute("data-interactive", "");
+    const confirm = box.createEl("button", { type: "button", text: "插入 " + file.name, cls: "rune-drop-confirm-ok", attr: { title: path } });
+    const close = box.createEl("button", { type: "button", text: "×", cls: "rune-drop-confirm-close", attr: { "aria-label": "取消插入" } });
+    const rect = root.getBoundingClientRect();
+    box.setCssStyles({
+      left: Math.max(8, Math.min(x - rect.left + 12, rect.width - box.offsetWidth - 8)) + "px",
+      top: Math.max(8, Math.min(y - rect.top + 12, rect.height - box.offsetHeight - 8)) + "px",
+    });
+    box.onpointerdown = (e) => e.stopPropagation();
+    close.onclick = dismiss;
+    confirm.onclick = () => {
+      if (prompt !== box) return;
+      dismiss();
+      if (view.closed || !view.studio || view.document !== doc || doc.source?.path !== source ||
+          view.app.vault.getFileByPath(path) !== file || !canInsert(file, view.app)) return;
+      view.app.workspace.setActiveLeaf(view.leaf, { focus: true });
+      view.studio.insertFiles([held.item], x, y);
+    };
+    timer = delayCall(root.ownerDocument, dismiss, 20_000);
+  });
+  listen("pointerdown", (event) => {
+    if (prompt && !prompt.contains(event.target)) dismiss();
+  });
+  listen("keydown", (event) => { if (event.key === "Escape") cancel(); });
+  listen("blur", (event) => { if (event.target === surface) cancel(); });
+  view.registerEvent(view.app.workspace.on("active-leaf-change", (leaf) => {
+    if (prompt && leaf !== view.leaf) dismiss();
+  }));
+  return {
+    enter(event) {
+      if (blocked || !event.isTrusted || !view.studio) return;
+      try {
+        const files = internalFiles(view.app);
+        const file = files[0] ?? origin;
+        if (files.length > 1 || (origin && file !== origin) || !eligible(view.app, file) ||
+            !canInsert(file, view.app)) return;
+        const item = originalItem ?? { file: file.path };
+        entry = { file, item, path: file.path, doc: view.document, source: view.document.source?.path };
+      } catch {
+        cancel();
+      }
+    },
+    disarm() { if (entry) cancel(); },
+    cancel,
+  };
+}
+
+class CanvasView extends ItemView {
+  constructor(leaf, plugin) {
+    super(leaf);
+    this.plugin = plugin;
+    this.auto = autosave(this);
+    this.unsavedHistoryKey = "unsaved:" + Math.random().toString(36).slice(2);
+    this.pending = plugin.openRequests.get(leaf);
+    this.mounted = new Promise((resolve) => { this.signalMount = resolve; });
+    this.loadedDocument = false;
+    this.navigation = true;
+    this.revision = 0;
+    this.scope = new Scope(this.app.scope);
+    for (const [modifiers, action] of [[["Mod"], "save"], [["Mod", "Shift"], "save-as"]]) {
+      this.scope.register(modifiers, "s", (event) => {
+        if (event.defaultPrevented) return;
+        event.stopPropagation();
+        if (!this.isReady()) return false;
+        run(() => this.studio.action(action))();
+        return false;
+      });
+    }
+  }
+
+  getViewType() { return VIEW; }
+  getDisplayText() { return this.document?.info.title ?? "Rune Canvas"; }
+  getIcon() { return ICON; }
+
+  isReady() {
+    return !!this.studio && this.loadedDocument && !this.loading && !this.closed;
+  }
+
+  // 供命令、状态显示及其他插件查询，返回值不含可写文档或界面句柄。
+  getActivity() {
+    if (!this.isReady()) return null;
+    const { nodes, edges, runeInk } = this.studio.serialize();
+    return Object.freeze({
+      path: this.document.source?.path ?? null,
+      format: this.document.format,
+      dirty: this.studio.isDirty(),
+      recording: this.studio.isRecording(),
+      busy: !!this.busy,
+      nodes: nodes?.length ?? 0,
+      edges: edges?.length ?? 0,
+      strokes: runeInk?.length ?? 0,
+    });
+  }
+
+  getState() {
+    if (!this.loadedDocument || this.loading) return this.pending ?? {};
+    return { path: this.document.source?.path, format: this.document.format };
+  }
+
+  async setState(state, result) {
+    this.pending = this.plugin.openRequests.get(this.leaf) ?? state ?? {};
+    await super.setState(state, result);
+    if (this.studio) await this.restore(this.pending);
+  }
+
+  // Obsidian 有时先返回已揭示的 leaf，稍后才结束 setState。合并同一请求，
+  // 打开期间让整个编辑区域 inert，避免用户在临时空画布上编辑或保存。
+  async restore(state = {}) {
+    const key = state.path || state.format || "canvas";
+    if (this.loading?.key === key) return this.loading.done;
+    if (this.loading) await this.loading.done;
+    if (!this.studio || this.closed || this.studio.isDirty() || this.busy) return;
+    if (this.loadedDocument && (!state.path || state.path === this.document.source?.path)) return;
+    const task = { key };
+    this.loading = task;
+    this.contentEl.inert = true;
+    this.problem?.remove();
+    this.problem = null;
+    if (this.root) this.root.hidden = false;
+    task.done = this.loadState(state).finally(() => {
+      if (this.loading === task) {
+        this.loading = null;
+        this.contentEl.inert = false;
+        if (!this.closed && !this.loadedDocument && this.loadError) this.showLoadError(state);
+      }
+    });
+    return task.done;
+  }
+
+  showLoadError(state) {
+    // 错误时隐藏尚未绑定文档的临时编辑器，留下始终可点的重试入口。
+    if (this.root) this.root.hidden = true;
+    const panel = this.contentEl.createDiv({ cls: "rc-load-error" });
+    this.problem = panel;
+    panel.setAttribute("role", "alert");
+    panel.createEl("h3", { text: "暂时无法打开画布" });
+    panel.createEl("p", { text: this.loadError?.message || "请检查画布文件。" });
+    panel.createEl("p", { text: "文件未被改动。可以修复内容后再次读取。" });
+    const retry = panel.createEl("button", { text: "重新读取", cls: "mod-cta" });
+    retry.onclick = run(() => this.restore(state));
+  }
+
+  async loadState(state) {
+    try {
+      const file = state?.path ? this.app.vault.getFileByPath(safePath(state.path)) : null;
+      if (state?.path && !isBoard(file, this.app)) throw new Error(`无法打开 ${state.path}`);
+      const data = await this.switchDocument(file, state?.format);
+      this.studio?.load(data.board, data.title, data.format);
+      this.loadedDocument = true;
+      this.loadError = null;
+    } catch (error) {
+      this.loadError = error;
+      if (!this.plugin.openRequests.has(this.leaf) && !this.closed) report(error);
+    }
+  }
+
+  async whenReady(state) {
+    await this.mounted;
+    if (this.loading) await this.loading.done;
+    if (this.loadError) throw this.loadError;
+    if (!this.loadedDocument && !this.closed) await this.restore(state);
+    if (this.loadError) throw this.loadError;
+    if (!this.isReady() || (state.path && state.path !== this.document.source?.path)) {
+      throw new Error("画布已关闭或切换，未完成打开操作");
+    }
+  }
+
+  async switchDocument(file = null, format = this.plugin.preferences.newFormat) {
+    if (this.busy) throw new Error("请等待当前文件操作完成");
+    if (this.studio?.isRecording()) throw new Error("请先结束录音");
+    const revision = ++this.revision;
+    const next = new VaultDocument(this.app, this.core, format);
+    const data = file ? await next.read(file) : { ...next.info, board: { nodes: [], edges: [] } };
+    if (revision !== this.revision || !this.studio || this.studio.isRecording() || this.busy) {
+      throw new Error("当前画布已发生变化，已取消切换");
+    }
+    this.quickDrop?.cancel();
+    this.auto.reset();
+    this.document = next;
+    return data;
+  }
+
+  async refresh(force = false) {
+    const doc = this.document;
+    const source = doc?.source;
+    if (!source || !this.isReady()) return;
+    if (this.busy || this.studio.isDirty() || this.studio.isRecording()) {
+      if (force) throw new Error("请先结束录音并保存本地更改，再重新读取文件");
+      return;
+    }
+    const revision = this.revision;
+    if (!force && await this.app.vault.read(source.file) === source.raw) return;
+    if (revision !== this.revision || doc !== this.document || this.closed) return;
+    const data = await this.switchDocument(source.file);
+    this.studio?.load(data.board, data.title, data.format);
+  }
+
+  onFileChanged(file) {
+    const doc = this.contentEl?.ownerDocument;
+    if (!this.closed && !this.loadedDocument && this.pending?.path === file.path) {
+      stopDelay(doc, this.reloadTimer);
+      this.reloadTimer = delayCall(doc, run(async () => {
+        if (this.loading) await this.loading.done;
+        if (this.closed || this.pending?.path !== file.path) return;
+        if (!this.loadedDocument) await this.restore(this.pending);
+        else if (this.document.source?.file === file) await this.refresh();
+      }), 150);
+      return;
+    }
+    if (file !== this.document?.source?.file || this.busy || this.closed) return;
+    stopDelay(doc, this.reloadTimer);
+    this.reloadTimer = delayCall(doc, run(() => this.refresh()), 150);
+  }
+
+  async openInExcalidraw() {
+    const docEl = this.contentEl?.ownerDocument;
+    const ea = docEl?.defaultView?.ExcalidrawAutomate ?? hostGlobal().ExcalidrawAutomate;
+    if (!ea?.isExcalidrawFile) throw new Error("请先启用 Obsidian 的 Excalidraw 插件");
+    const doc = this.document;
+    if (!doc?.source || doc.format === "canvas") throw new Error("请先另存为 Excalidraw Markdown");
+    if (!this.studio || this.busy || this.studio.isDirty() || this.studio.isRecording()) {
+      throw new Error("请先结束录音并保存当前画布，再用 Excalidraw 打开");
+    }
+    const { file, path } = doc.source;
+    await doc.check(doc.source);
+    // 新建后的 YAML 索引异步更新，等待原版确认文件可识别。
+    for (let i = 0; i < 20 && !ea.isExcalidrawFile(file); i++) {
+      await new Promise((resolve) => delayCall(docEl, resolve, 50));
+    }
+    if (!ea.isExcalidrawFile(file)) throw new Error("原版 Excalidraw 尚未识别该文件，请检查文件属性");
+    if (doc !== this.document || !this.studio || this.busy || this.studio.isDirty() || this.studio.isRecording()) {
+      throw new Error("当前画布已变化，已取消切换");
+    }
+    const { workspace } = this.app;
+    const existing = workspace.getLeavesOfType(EXCALIDRAW).find((leaf) =>
+      leaf.getViewState().state?.file === path
+    );
+    const leaf = existing ?? workspace.getLeaf("tab");
+    if (!existing) await leaf.setViewState({ type: EXCALIDRAW, active: true, state: { file: path } });
+    await workspace.revealLeaf(leaf);
+    if (![EXCALIDRAW, "excalidraw-loading"].includes(leaf.view.getViewType())) {
+      throw new Error("原版 Excalidraw 未能打开此画布，Rune 标签页仍保留");
+    }
+    this.plugin.charts?.schedule(leaf);
+  }
+
+  async save(board, format, as, drafts) {
+    if (!this.isReady()) throw new Error("画布未完成加载，无法保存");
+    if (this.busy) throw new Error("文件操作进行中，请稍后再试");
+    this.busy = true;
+    try {
+      const doc = this.document;
+      const copy = as || !doc.source || format !== doc.format;
+      const target = copy ? await askPath(this.app, doc, format) : null;
+      if (!this.studio || (copy && !target)) return false;
+      const result = await doc.save(board, format, target, drafts);
+      this.app.workspace.requestSaveLayout();
+      return result;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async pickVaultFile(baseOnly=false) {
+    const doc=this.document;
+    const item = await choose(this.app, baseOnly?"插入 Bases 数据库":"插入白板、Bases、笔记、PDF、图片或音视频",
+      this.app.vault.getFiles().filter((file) => canInsert(file, this.app) && file!==doc.source?.file &&
+        (!baseOnly||file.extension.toLowerCase()==="base")));
+    if(item&&this.document===doc&&this.isReady()&&this.app.vault.getFileByPath(item.path)===item)return item.path;
+    return null;
+  }
+
+  async insert() {
+    const path=await this.pickVaultFile();
+    if (path) this.studio?.insertFiles([{file:path}]);
+  }
+
+  onPaneMenu(menu, source) {
+    super.onPaneMenu?.(menu,source);
+    if(!this.isReady())return;
+    for(const [title,icon,command] of [
+      ["新建卡片","file-plus-2","note"],["插入库内文件","paperclip","vault-file"],
+      ["插入 Bases 数据库","database","base"],["适合窗口","maximize","fit"],
+      ["历史记录","history","history"],["画板快捷设置","settings","settings"],["保存画布","save","save"],
+    ])menu.addItem(item=>item.setTitle(title).setIcon(icon).onClick(run(()=>this.studio?.action(command))));
+    menu.addItem(item=>item.setTitle("Rune Canvas 全局设置").setIcon("sliders-horizontal").onClick(()=>this.plugin.openSettings()));
+  }
+
+  host() {
+    const host={
+      ...this.document.info,
+      pickVaultFile: (baseOnly) => this.pickVaultFile(baseOnly),
+      openBase: node=>openBase(this,node),
+      mountBase: (parent,node)=>mountBase(this,parent,node),
+      mountNote: (parent,node,initial,hooks)=>mountNativeNote(this,parent,node,initial,hooks),
+      contextMenu:(event,items)=>showCanvasMenu(this.app,event,items),
+      preferences: this.plugin.preferences,
+      openSettings: () => this.plugin.openSettings(),
+      onManualSave: () => this.auto.reset(),
+      onPreferencesChange: (next, prev) => {
+        if (!prev || next.saveMode !== prev.saveMode || next.saveDelay !== prev.saveDelay) this.auto.reset();
+      },
+      history: {
+        list: () => {
+          const path = this.document?.source?.path;
+          return this.plugin.history.list(path || this.unsavedHistoryKey, !!path);
+        },
+        record: (board, source) => {
+          const path = this.document?.source?.path;
+          return this.plugin.history.record(path || this.unsavedHistoryKey, board, source, !!path);
+        },
+        remove: (id) => {
+          const path = this.document?.source?.path;
+          return this.plugin.history.remove(path || this.unsavedHistoryKey, id, !!path);
+        },
+        clear: () => {
+          const path = this.document?.source?.path;
+          return this.plugin.history.clear(path || this.unsavedHistoryKey, !!path);
+        },
+      },
+      saveWithNotes: true,
+      open: async () => {
+        const file = await chooseBoard(this.app);
+        if (!file) return null;
+        const data = await this.switchDocument(file);
+        this.app.workspace.requestSaveLayout();
+        return data;
+      },
+      new: async () => {
+        const data = await this.switchDocument();
+        this.app.workspace.requestSaveLayout();
+        return data;
+      },
+      save: (...args) => this.save(...args),
+      resolve: (file) => this.document.resolve(file),
+      pdfPath: (ref) => this.document.pdfResource(ref).path,
+      readBinary: (file) => this.document.readBinary(file),
+      pickPdf: async () => {
+        const doc = this.document;
+        const file = await choose(this.app, "选择库内 PDF 文件", this.app.vault.getFiles().filter(isPdf));
+        if (!file || !this.isReady() || this.document !== doc) return null;
+        if (!eligible(this.app, file) || !isPdf(file)) throw new Error("选中的 PDF 已移动或删除");
+        return file.path;
+      },
+      readText: (file) => this.document.readText(file),
+      writeText: (file, text) => this.document.writeText(file, text),
+      importFiles: async (files) => {
+        if (!this.isReady()) throw new Error("请等待画布加载完成");
+        return this.document.importFiles(files, report);
+      },
+      pin: async (pinned) => {
+        this.leaf.setPinned(pinned);
+        return pinned;
+      },
+      onChange: () => { this.revision++; this.auto.changed(); },
+      notice,
+    };
+    host.openNested=nestedHost(this,host);
+    return host;
+  }
+
+  async onOpen() {
+    this.contentEl.inert = true;
+    try {
+      await this.mountEditor();
+      if (this.pending && this.studio) await this.restore(this.pending);
+    } catch (error) {
+      this.loadError = error;
+      if (!this.plugin.openRequests.has(this.leaf)) report(error);
+    } finally {
+      this.signalMount();
+    }
+  }
+
+  async mountEditor() {
+    this.core = await createCore();
+    if (this.closed) {
+      this.core.dispose();
+      return;
+    }
+    this.document = new VaultDocument(this.app, this.core);
+    this.contentEl.empty();
+    this.contentEl.addClass("rc-obsidian-content");
+    const root = this.contentEl.createDiv({ cls: "rc-obsidian-root" });
+    this.root = root;
+    this.studio = mount(root, this.host(), this.core);
+    // 在宿主工作区接收事件之前声明目标，只接管当前画布内的拖放。
+    const surface = root.ownerDocument?.defaultView ?? root;
+    const inside = (event) => this.isReady() && !event.target?.closest?.(".rc-base-content") &&
+      (surface === root || event.composedPath().includes(root));
+    this.quickDrop = quickDrop(this, root, surface);
+    const accept = (event) => {
+      if (event.type === "dragover") this.quickDrop.disarm();
+      if (!inside(event) || !event.dataTransfer) return;
+      if (event.type === "dragenter") this.quickDrop.enter(event);
+      const transfer = event.dataTransfer;
+      const types = Array.from(transfer.types);
+      const internal = types.includes("obsidian/drag-id") || !!this.app.dragManager?.draggable;
+      if (!internal && !types.some((type) => ["text/plain", "text/uri-list", "text/html", "Files"].includes(type))) return;
+      event.preventDefault();
+      transfer.dropEffect = "copy";
+      if (internal || !types.includes("Files")) event.stopImmediatePropagation();
+    };
+    this.registerDomEvent(surface, "dragenter", accept, true);
+    this.registerDomEvent(surface, "dragover", accept, true);
+    this.registerDomEvent(surface, "drop", (event) => {
+      this.quickDrop.disarm();
+      if (!inside(event)) return;
+      const items = droppedFiles(this.app, event.dataTransfer, this.document.source?.path ?? "");
+      if (!items.length && !event.dataTransfer?.types?.includes("obsidian/drag-id")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!items.length) return;
+      const board = items.find((file) => isBoard(file, this.app) && file.extension.toLowerCase()!=="canvas");
+      if (board) run(() => this.plugin.openTab(board))();
+      else {
+        const source = this.document.source?.path ?? "";
+        const attachments = [...new Set(items)].map((file) =>
+          droppedAttachment(this.app, file, source, event.dataTransfer));
+        this.app.workspace.setActiveLeaf(this.leaf, { focus: true });
+        this.studio.insertFiles(attachments, event.clientX, event.clientY);
+      }
+    }, true);
+    this.addAction("paperclip", "插入库内文件", run(() => this.insert()));
+    this.addAction("pencil-ruler", "用原版 Excalidraw 打开", run(() => this.openInExcalidraw()));
+  }
+
+  async onClose() {
+    this.closed = true;
+    this.auto.destroy();
+    this.plugin.history?.dropMemory(this.unsavedHistoryKey);
+    this.signalMount();
+    this.quickDrop?.cancel();
+    stopDelay(this.contentEl?.ownerDocument, this.reloadTimer);
+    try {
+      if (this.studio?.isRecording()) notice("未结束的录音已取消");
+      if (this.studio?.isOwnDirty?.() ?? this.studio?.isDirty()) {
+        this.plugin.drafts.push({
+          document: this.document,
+          board: this.studio.serialize(),
+          notes: this.studio.drafts(),
+        });
+        notice("画布尚未保存。退出或禁用插件前，可通过“恢复未保存的画布”找回本次编辑。");
+      }
+    } finally {
+      this.studio?.destroy();
+      this.studio = null;
+      this.core?.dispose();
+      this.contentEl.empty();
+    }
+  }
+}
+
+export default class RuneCanvasPlugin extends Plugin {
+  openSettings() {
+    const page = this.app.setting;
+    if (page?.open && page.openTabById) {
+      page.open();
+      page.openTabById(this.manifest.id);
+    } else notice("请从 Obsidian 设置打开 Rune Canvas");
+  }
+
+  async updatePreferences(patch) {
+    const next = normalizePreferences({ ...this.preferences, ...patch });
+    const data = { ...this.savedData, preferences: next };
+    await this.saveData(data);
+    this.savedData = data;
+    const reschedule = next.saveMode !== this.preferences.saveMode || next.saveDelay !== this.preferences.saveDelay;
+    this.preferences = next;
+    for (const { view } of this.app.workspace.getLeavesOfType(VIEW)) {
+      if (!(view instanceof CanvasView)) continue;
+      if (reschedule) view.auto.reset();
+      view.studio?.updatePreferences?.(next);
+    }
+  }
+
+  onunload() {
+    for (const {view} of this.app.workspace.getLeavesOfType(VIEW)) view.auto?.destroy();
+    this.nativeEditor?.abort();
+    this.charts?.cancel();
+    this.charts = null;
+  }
+
+  getActivity() {
+    return this.app.workspace.getActiveViewOfType(CanvasView)?.getActivity() ?? null;
+  }
+
+  async openTab(file = null, format = this.preferences.newFormat) {
+    const { workspace } = this.app;
+    const existing = file && workspace.getLeavesOfType(VIEW).find((leaf) =>
+      leaf.getViewState().state?.path === file.path
+    );
+    const leaf = existing || workspace.getLeaf("tab");
+    const state = { path: file?.path, format };
+    if (!existing) this.openRequests.set(leaf, state);
+    try {
+      if (!existing) await leaf.setViewState({ type: VIEW, active: true, state });
+      await workspace.revealLeaf(leaf);
+      if (!(leaf.view instanceof CanvasView)) throw new Error("无法创建 Rune Canvas 标签页");
+      const view = leaf.view;
+      await view.whenReady(state);
+      if (existing) await view.refresh();
+      return view;
+    } finally {
+      if (!existing) this.openRequests.delete(leaf);
+    }
+  }
+
+  async recover() {
+    const draft = this.drafts.pop();
+    if (!draft) return;
+    try {
+      const view = await this.openTab();
+      view.document = draft.document;
+      view.document.core = view.core;
+      const { title, format } = view.document.info;
+      view.studio.load(draft.board, title, format, draft.notes, true);
+      this.app.workspace.requestSaveLayout();
+    } catch (error) {
+      this.drafts.push(draft);
+      throw error;
+    }
+  }
+
+  async onload() {
+    this.savedData = await this.loadData() ?? {};
+    this.preferences = normalizePreferences(this.savedData.preferences);
+    this.history = createVaultHistory(this);
+    installSettings(this);
+    this.drafts = [];
+    this.charts = createPreviewBridge();
+    this.openRequests = new WeakMap();
+    this.registerView(VIEW, (leaf) => new CanvasView(leaf, this));
+    const { workspace } = this.app;
+    let previous = workspace.activeLeaf;
+    this.registerEvent(workspace.on("active-leaf-change", (leaf) => {
+      if (previous !== leaf && previous?.view instanceof CanvasView) previous.view.auto.leave();
+      previous = leaf;
+      if (this.nativeEditor && leaf !== this.editLeaf) this.nativeEditor.abort();
+      this.charts?.schedule(leaf);
+    }));
+    this.registerEvent(workspace.on("file-open", () => this.charts.schedule(workspace.activeLeaf)));
+    workspace.onLayoutReady?.(() => this.charts?.schedule(workspace.activeLeaf));
+    const activeView = () => {
+      const view = workspace.getActiveViewOfType(CanvasView);
+      return view?.isReady() ? view : null;
+    };
+    const activeFile = () => {
+      const view = activeView();
+      return view ? view.document?.source?.file : workspace.getActiveFile();
+    };
+    this.addRibbonIcon(ICON, "用 Rune Canvas 打开当前画布或新建画布", run(() => {
+      const file = activeFile();
+      return this.openTab(isBoard(file, this.app) ? file : null);
+    }));
+    this.registerEvent(this.app.vault.on("modify", (file) => {
+      if (workspace.activeLeaf?.view?.file === file) this.charts.schedule(workspace.activeLeaf);
+      for (const leaf of workspace.getLeavesOfType(VIEW)) {
+        if (leaf.view instanceof CanvasView) leaf.view.onFileChanged(file);
+      }
+    }));
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      if (isBoard(file, this.app)) void this.history.rename(oldPath, file.path);
+    }));
+    installCanvasMenus(this);
+    installNoteEmbeds(this,(container,file,signal)=>renderNoteCanvas(this,container,file,signal));
+
+    this.addCommand({ id: "new-canvas", name: "新建画布", callback: run(() => this.openTab()) });
+    this.addCommand({ id: "preferences", name: "打开全局设置", callback: () => this.openSettings() });
+    this.addCommand({ id: "new-excalidraw", name: "新建 Excalidraw", callback: run(() => this.openTab(null, "excalidraw")) });
+    this.addCommand({ id: "new-excalidraw-md", name: "新建 Excalidraw Markdown", callback: run(() => this.openTab(null, DRAWING_MD)) });
+    this.addCommand({ id: "open", name: "从库中打开画布", callback: run(async () => {
+      const file = await chooseBoard(this.app);
+      if (file) await this.openTab(file);
+    }) });
+    const contextual = (id, name, current, action) => this.addCommand({
+      id, name, checkCallback: (checking) => {
+        const target = current();
+        if (!target) return false;
+        if (!checking) run(() => action(target))();
+        return true;
+      },
+    });
+    contextual("open-active", "打开当前画布文件", () => isBoard(activeFile(), this.app) && activeFile(), (file) => this.openTab(file));
+    contextual("open-in-excalidraw", "用原版 Excalidraw 打开当前画布", activeView, (view) => view.openInExcalidraw());
+    contextual("edit-native-mermaid", "编辑原版 Excalidraw 中选中的 Mermaid 图表",
+      () => !this.nativeEditor && workspace.activeLeaf?.view?.getViewType?.() === EXCALIDRAW && workspace.activeLeaf,
+      async (leaf) => {
+        this.editLeaf = leaf;
+        this.nativeEditor = new AbortController();
+        try {
+          if (await editNativeChart(leaf.view, this.nativeEditor.signal) && workspace.activeLeaf === leaf)
+            this.charts?.schedule(leaf);
+        } finally {
+          this.editLeaf = this.nativeEditor = null;
+        }
+      });
+    contextual("reload", "重新读取当前画布", () => activeView()?.document?.source && activeView(), (view) => view.refresh(true));
+    contextual("save-excalidraw-md", "另存为 Excalidraw Markdown", activeView, (view) => view.studio.action("save-" + DRAWING_MD));
+    contextual("recover", "恢复未保存的画布", () => this.drafts.length, () => this.recover());
+    contextual("insert-vault-file", "插入库内文件", activeView, (view) => view.insert());
+    for (const [id, name] of [
+      ["save", "保存画布"], ["save-as", "另存画布"],
+      ["save-canvas", "另存为 JSON Canvas"], ["save-excalidraw", "另存为 Excalidraw"],
+      ["formula", "插入 LaTeX 公式"], ["mermaid", "插入 Mermaid 图表"], ["pdf", "插入 PDF 页面"],
+      ["record", "开始或结束录音"], ["fit", "适合窗口"], ["arrange", "排列组内或选中对象"], ["base", "插入 Bases 数据库"],
+      ["ungroup", "取消分组并保留内容"], ["select-contents", "选择组内对象"],
+      ["history", "查看画布历史记录"], ["settings", "打开画板快捷设置"],
+    ]) {
+      contextual(id, name, activeView, (view) => view.studio.action(id));
+    }
+  }
+}

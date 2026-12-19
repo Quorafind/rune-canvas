@@ -1,0 +1,8 @@
+[package]
+name = "recorder"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rune.workspace = true
+tempfile = "3"

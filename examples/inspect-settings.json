@@ -1,0 +1,12 @@
+[
+  {"t":0.38,"type":"magnify","x":38,"y":420,"delta":-0.21},
+  {"t":1.05,"type":"tap","key":"settings"},
+  {"t":1.31,"type":"tap","key":"settings-grid-size-plus"},
+  {"t":1.47,"type":"tap","key":"settings-grid-size-plus"},
+  {"t":1.65,"type":"tap","key":"settings-guide-tolerance-plus"},
+  {"t":1.85,"type":"tap","key":"settings-snap-objects"},
+  {"t":2.02,"type":"move","x":978,"y":548},
+  {"t":2.93,"type":"tap","key":"settings-grid-visible"},
+  {"t":3.6,"type":"tap","key":"settings-reset"},
+  {"t":4.15,"type":"tap","key":"settings-close"}
+]

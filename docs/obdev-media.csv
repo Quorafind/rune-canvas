@@ -1,0 +1,7 @@
+fixture,nodes,unique_png,videos,width_css,height_css,first_open_ms,all_textures_ms,frame_intervals,mean_fps,p50_ms,p95_ms,max_ms,min_drawn_images
+media-500.canvas,500,500,0,1576,954,46,249,93,60,16.7,16.8,17.0,500
+media-2000.canvas,2000,2000,0,1576,954,59,476,93,60,16.7,16.8,16.8,2000
+media-5000.canvas,5000,5000,0,1576,954,93,1219,93,60,16.7,16.8,17.0,5000
+media-5000-shared.canvas,5000,1,0,1576,954,75,175,93,60,16.7,16.8,16.8,5000
+media-mixed.canvas,5004,5000,4,1576,954,132,2012,178,30,33.3,33.4,33.5,5000
+media-5000.canvas,5000,5000,0,1576,954,75,1131,93,60,16.7,16.8,16.8,5000

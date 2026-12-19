@@ -1,0 +1,14 @@
+[
+  {"t":0.38,"type":"magnify","x":1240,"y":420,"delta":-0.27},
+  {"t":1.08,"type":"tap","x":520,"y":224},
+  {"t":1.37,"type":"tap","key":"selection-arrange"},
+  {"t":1.63,"type":"tap","key":"arrange-columns-plus"},
+  {"t":1.79,"type":"tap","key":"arrange-columns-plus"},
+  {"t":1.95,"type":"tap","key":"arrange-columns-plus"},
+  {"t":2.14,"type":"tap","key":"arrange-order-layer"},
+  {"t":2.31,"type":"tap","key":"arrange-gap-plus"},
+  {"t":2.47,"type":"tap","key":"arrange-gap-plus"},
+  {"t":2.62,"type":"move","x":400,"y":676},
+  {"t":3.55,"type":"tap","key":"arrange-grid"},
+  {"t":4.4,"type":"tap","key":"undo"}
+]

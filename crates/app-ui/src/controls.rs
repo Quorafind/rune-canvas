@@ -1,0 +1,1320 @@
+use crate::{
+    icons,
+    paint::{accent, ink, muted, outline, tint},
+    state::{Action, State, Tool},
+};
+use canvas_schema::{End, NodeKind};
+use rune::{Color, Cursor, El, Icon, TextStyle, Tx, col, el, icon, row, text, tok::motion};
+
+#[path = "arrange_panel.rs"]
+mod arrange_panel;
+#[path = "history_panel.rs"]
+mod history_panel;
+#[path = "quick_settings.rs"]
+mod quick_settings;
+#[path = "selection_placement.rs"]
+mod selection_placement;
+
+// 工具栏按逻辑点布局。缩小时先压缩按钮和间距，再给缩放条留出独立的点击区。
+#[derive(Clone, Copy)]
+struct Layout {
+    side: f32,
+    gap: f32,
+    margin: f32,
+}
+
+impl Layout {
+    fn new(w: f32) -> Self {
+        let (side, gap, margin) = if w < 715. {
+            (26., 2., 10.)
+        } else if w < 1080. {
+            (30., 2., 14.)
+        } else {
+            (36., 4., 22.)
+        };
+        Self { side, gap, margin }
+    }
+
+    fn height(self) -> f32 {
+        self.side + 10.
+    }
+
+    fn width(self, buttons: usize, dividers: usize) -> f32 {
+        10. + self.side * buttons as f32
+            + 5. * dividers as f32
+            + (buttons + dividers - 1) as f32 * self.gap
+    }
+
+    fn rail(self, key: &'static str, label: &'static str) -> El {
+        row()
+            .key(key)
+            .role("toolbar")
+            .label(label)
+            .hit()
+            .items_center()
+            .gap(self.gap)
+            .padding(5.)
+            .h(self.height())
+            .radius(15.)
+            .fill(Color::WHITE)
+            .border(1., outline())
+            .shadow(4., 14., ink().alpha(0.11))
+    }
+
+    fn cell(self, key: &'static str, name: &'static str, on: Option<bool>) -> El {
+        let active = on == Some(true);
+        let e = el()
+            .key(key)
+            .role("button")
+            .label(name)
+            .help(name)
+            .focusable(true)
+            .size(self.side, self.side)
+            .radius(self.side * 0.28)
+            .center()
+            .motion(motion::SNAPPY)
+            .press_scale(0.91)
+            .fill(if active { accent() } else { Color::TRANSPARENT })
+            .hover(if active {
+                Color::srgb(0x1a544e)
+            } else {
+                Color::srgb(0xe9f0ed)
+            })
+            .cursor(Cursor::Pointer);
+        if let Some(checked) = on {
+            e.checked(checked)
+        } else {
+            e
+        }
+    }
+
+    fn button(
+        self,
+        key: &'static str,
+        name: &'static str,
+        glyph: &'static Icon,
+        on: Option<bool>,
+        action: Action,
+    ) -> El {
+        self.cell(key, name, on)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.act(action, tx))
+            .child(icon(glyph, self.side.min(19.)).color(if on == Some(true) {
+                Color::WHITE
+            } else {
+                ink()
+            }))
+    }
+
+    fn palette(self, s: &State, key: &'static str, color: Color) -> El {
+        self.cell(key, "颜色与笔触  C", Some(s.palette_open))
+            .on_press(|s: &mut State, tx: &mut Tx| s.act(Action::Palette, tx))
+            .child(
+                el().size(20., 20.)
+                    .radius(10.)
+                    .fill(Color::WHITE)
+                    .border(1., outline())
+                    .center()
+                    .child(
+                        el().size(15., 15.)
+                            .radius(7.5)
+                            .fill(color)
+                            .border(0.6, ink().alpha(0.15)),
+                    ),
+            )
+    }
+
+    fn zoom_width(self) -> f32 {
+        self.width(4, 1) - self.side + 48.
+    }
+
+    fn title_limit(self, w: f32) -> f32 {
+        (0.5 * (w - self.width(7, 0)) - self.margin - if w < 900. { 116. } else { 182. })
+            .clamp(68., 255.)
+    }
+
+    fn save_width(self, w: f32) -> f32 {
+        if w < 770. { self.height() } else { 85. }
+    }
+
+    fn actions_width(self, w: f32) -> f32 {
+        self.width(5, 0) + 10. + self.save_width(w)
+    }
+}
+
+/// 返回底部工具栏颜色按钮中心 X 与工具栏顶边 Y，供颜色浮层精准锚定在其正上方。
+pub(crate) fn palette_anchor(w: f32, h: f32) -> (f32, f32) {
+    let ui = Layout::new(w);
+    let width = ui.width(15, 4);
+    let bar_x = ((w - width) * 0.5)
+        .min(w - ui.margin - ui.zoom_width() - 10. - width)
+        .max(ui.margin);
+    let bar_top = h - ui.margin - ui.height();
+    // 顺序：select, hand, divider, pen, eraser, palette
+    let center_x = bar_x + 5. + 4. * ui.side + 5. + 5. * ui.gap + ui.side * 0.5;
+    (center_x, bar_top)
+}
+
+fn stepper(
+    key: &'static str,
+    title: &'static str,
+    hint: &'static str,
+    value: String,
+    height: f32,
+    adjust: impl Fn(&mut State, i64, &mut Tx) + Copy + 'static,
+) -> El {
+    let step = |plus: bool| {
+        let (name, glyph, dir) = if plus {
+            ("增加", &icons::PLUS, 1)
+        } else {
+            ("减少", &icons::MINUS, -1)
+        };
+        let label = format!("{name}{title}");
+        el().key(format!("{key}-{}", if plus { "plus" } else { "minus" }))
+            .role("button")
+            .help(format!("{label}  ·  {hint}"))
+            .label(label)
+            .focusable(true)
+            .size(28., height - 2.)
+            .center()
+            .radius(7.)
+            .cursor(Cursor::Pointer)
+            .hover(Color::srgb(0xe3eeea))
+            .press_scale(0.9)
+            .on_press(move |s: &mut State, tx: &mut Tx| adjust(s, dir, tx))
+            .child(icon(glyph, 15.).color(ink()))
+    };
+    row()
+        .key(key)
+        .w_full()
+        .h(height)
+        .items_center()
+        .radius(8.)
+        .border(1., outline())
+        .child(step(false))
+        .child(
+            el().grow(1.)
+                .center()
+                .child(text(value).font(TextStyle::new(13., 560.)).color(ink())),
+        )
+        .child(step(true))
+}
+
+fn divider() -> El {
+    el().size(1., 18.).fill(outline()).ml(2.).mr(2.)
+}
+
+fn stroke_color(s: &State) -> Color {
+    let hex = s.stroke_color.trim_start_matches('#');
+    u32::from_str_radix(hex, 16).map_or_else(|_| ink(), Color::srgb)
+}
+
+fn toolbar(s: &State, w: f32, h: f32, ui: Layout) -> El {
+    let tool = if s.input.space {
+        Tool::Hand
+    } else {
+        s.input.tool
+    };
+    let pen = match tool {
+        Tool::Pencil => (&icons::PENCIL, "铅笔  B", Tool::Pencil),
+        Tool::Highlighter => (&icons::MARKER, "荧光笔  M", Tool::Highlighter),
+        _ => (&icons::PEN, "钢笔  P", Tool::Pen),
+    };
+    let choice = |key, label, glyph, kind| {
+        ui.button(key, label, glyph, Some(tool == kind), Action::Tool(kind))
+    };
+    let width = ui.width(15, 4);
+    let x = ((w - width) * 0.5)
+        .min(w - ui.margin - ui.zoom_width() - 10. - width)
+        .max(ui.margin);
+    ui.rail("tools", "绘图工具")
+        .absolute(x, h - ui.margin - ui.height())
+        .child(choice(
+            "select",
+            "选择与框选  V",
+            &icons::SELECT,
+            Tool::Select,
+        ))
+        .child(choice("hand", "平移  H", &icons::HAND, Tool::Hand))
+        .child(divider())
+        .child(choice("pen", pen.1, pen.0, pen.2))
+        .child(choice("eraser", "橡皮  E", &icons::ERASER, Tool::Eraser))
+        .child(ui.palette(s, "palette", stroke_color(s)))
+        .child(divider())
+        .child(choice(
+            "rectangle",
+            "矩形  R",
+            &icons::RECTANGLE,
+            Tool::Rectangle,
+        ))
+        .child(choice("ellipse", "椭圆  O", &icons::ELLIPSE, Tool::Ellipse))
+        .child(choice("diamond", "菱形  D", &icons::DIAMOND, Tool::Diamond))
+        .child(choice("arrow", "箭头  A", &icons::ARROW, Tool::Arrow))
+        .child(choice("line", "直线  L", &icons::LINE, Tool::Line))
+        .child(divider())
+        .child(ui.button("note", "添加文本  T", &icons::TYPE, None, Action::Note))
+        .child(ui.button("group", "新建分组  G", &icons::GROUP, None, Action::Group))
+        .child(divider())
+        .child(ui.button("undo", "撤销  Ctrl+Z", &icons::UNDO, None, Action::Undo))
+        .child(ui.button(
+            "redo",
+            "重做  Ctrl+Shift+Z",
+            &icons::REDO,
+            None,
+            Action::Redo,
+        ))
+        .child(
+            ui.cell("help", "操作指南  ?", None)
+                .on_press(|s: &mut State| {
+                    s.palette_open = false;
+                    s.help = true;
+                })
+                .child(icon(&icons::HELP, 19.).color(ink())),
+        )
+}
+
+fn zoom(s: &State, w: f32, h: f32, ui: Layout) -> El {
+    ui.rail("zoom", "缩放")
+        .absolute(w - ui.zoom_width() - ui.margin, h - ui.height() - ui.margin)
+        .child(
+            ui.cell("zoom-out", "缩小  -", None)
+                .on_press(|s: &mut State| s.zoom(s.viewport * 0.5, 0.8))
+                .child(icon(&icons::MINUS, 18.).color(ink())),
+        )
+        .child(
+            ui.cell("one-to-one", "回到 100%", None)
+                .w(48.)
+                .on_press(|s: &mut State| {
+                    s.camera.stop();
+                    s.zoom(s.viewport * 0.5, 1. / s.camera.zoom());
+                })
+                .child(
+                    text(format!("{:.0}%", s.camera.zoom() * 100.))
+                        .font(TextStyle::new(13., 550.))
+                        .color(ink()),
+                ),
+        )
+        .child(
+            ui.cell("zoom-in", "放大  +", None)
+                .on_press(|s: &mut State| s.zoom(s.viewport * 0.5, 1.25))
+                .child(icon(&icons::PLUS, 18.).color(ink())),
+        )
+        .child(divider())
+        .child(ui.button("fit", "适合窗口  F", &icons::FIT, None, Action::Fit))
+}
+
+fn identity(s: &State, w: f32, ui: Layout) -> El {
+    let compact = w < 900.;
+    let title_max = ui.title_limit(w);
+    let mut bar = ui
+        .rail("document", "文档菜单")
+        .role("button")
+        .expanded(s.menu_open)
+        .help("打开文件菜单")
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .absolute(ui.margin, 20.)
+        .gap(9.)
+        .px(8.)
+        .hover(Color::srgb(0xf0f4f1))
+        .press_scale(0.985)
+        .on_press(|s: &mut State| {
+            s.palette_open = false;
+            s.menu_open = !s.menu_open;
+        })
+        .child(
+            el().size(ui.side, ui.side)
+                .radius(10.)
+                .fill(accent())
+                .center()
+                .child(icon(&icons::BRAND, ui.side.min(23.)).color(Color::WHITE)),
+        )
+        .child(
+            text(s.title.clone())
+                .max_w(title_max)
+                .truncate()
+                .font(TextStyle::new(15., 620.))
+                .color(ink()),
+        )
+        .child(icon(&icons::DOWN, 15.).color(muted()));
+    let state = if !s.ready {
+        "未载入"
+    } else if s.saving {
+        "保存中"
+    } else if s.dirty || s.path.is_none() {
+        "未保存"
+    } else {
+        "已保存"
+    };
+    let color = if s.dirty || !s.ready || s.path.is_none() {
+        Color::srgb(0xbf713d)
+    } else {
+        accent()
+    };
+    let light = el().size(6., 6.).radius(3.).fill(color);
+    if !compact {
+        bar = bar.child(divider()).child(
+            row()
+                .gap(6.)
+                .items_center()
+                .mr(5.)
+                .child(light)
+                .child(text(state).font(TextStyle::new(12., 450.)).color(muted())),
+        );
+    } else if s.dirty || s.saving || s.path.is_none() {
+        bar = bar.child(light.label(state));
+    }
+    bar
+}
+
+fn actions(s: &State, w: f32, ui: Layout) -> El {
+    let recording = s.audio.active();
+    let save_width = ui.save_width(w);
+    let width = ui.actions_width(w);
+    let mut save = row()
+        .key("save")
+        .role("button")
+        .label("保存画布和笔记")
+        .help("保存  Ctrl+S")
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .size(save_width, ui.height() - 3.)
+        .radius(12.)
+        .center()
+        .gap(7.)
+        .fill(accent())
+        .hover(Color::srgb(0x185950))
+        .shadow(3., 10., ink().alpha(0.1))
+        .press_scale(0.97)
+        .on_press(|s: &mut State, tx: &mut Tx| s.act(Action::Save, tx))
+        .child(icon(&icons::SAVE, 16.).color(Color::WHITE));
+    if w >= 770. {
+        save = save.child(
+            text(if s.saving { "保存中" } else { "保存" })
+                .font(TextStyle::new(14., 540.))
+                .color(Color::WHITE),
+        );
+    }
+    let mut rec = ui
+        .cell(
+            "record",
+            if recording {
+                "停止录音"
+            } else {
+                "开始录音"
+            },
+            Some(recording),
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| s.act(Action::Record, tx));
+    if recording {
+        rec = rec
+            .fill(Color::srgb(0xc44438))
+            .hover(Color::srgb(0xad392e))
+            .child(el().size(13., 13.).radius(3.).fill(Color::WHITE));
+    } else {
+        rec = rec.child(icon(&icons::MIC, 19.).color(ink()));
+    }
+    row()
+        .absolute(w - ui.margin - width, 20.)
+        .items_center()
+        .gap(10.)
+        .child(
+            ui.rail("actions", "媒体与窗口")
+                .child(ui.button(
+                    "import",
+                    "插入媒体或笔记  Ctrl+I",
+                    &icons::IMPORT,
+                    None,
+                    Action::Import,
+                ))
+                .child(rec)
+                .child(ui.button(
+                    "pin",
+                    if s.pinned {
+                        "取消窗口置顶"
+                    } else {
+                        "窗口置顶"
+                    },
+                    &icons::PIN,
+                    Some(s.pinned),
+                    Action::Pin,
+                ))
+                .child(history_panel::button(s, ui))
+                .child(quick_settings::button(s, ui)),
+        )
+        .child(save)
+}
+
+fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
+    if s.editing.index.is_some()
+        || s.menu_open
+        || s.settings_open
+        || s.history_open
+        || s.help
+        || s.confirm_close
+        || s.prompt.is_some()
+        || s.embed_editor.is_some()
+    {
+        return None;
+    }
+    let mut indices = s.scene.selected_indices();
+    let first = indices.next();
+    let multi = indices.next().is_some();
+    let edge = s
+        .scene
+        .selected_edge()
+        .and_then(|i| s.scene.canvas.edges().get(i));
+    let node = first.and_then(|i| s.scene.canvas.nodes().get(i));
+    let strokes = s.ink.has_selection();
+    let group =
+        !multi && !strokes && node.is_some_and(|n| matches!(n.kind, NodeKind::Group { .. }));
+    let can_arrange = edge.is_none()
+        && (group
+            || multi
+            || (strokes && first.is_some())
+            || s.ink.selected_indices().nth(1).is_some());
+    if edge.is_none() && node.is_none() && !strokes {
+        return None;
+    }
+    let active_color = edge
+        .and_then(|e| e.color.as_ref())
+        .or_else(|| node.and_then(|n| n.color.as_ref()));
+    let color = if let Some(i) = s.ink.selected_indices().next() {
+        let color = s.ink.strokes()[i].color.parse().ok();
+        tint(color.as_ref(), stroke_color(s))
+    } else {
+        tint(active_color, stroke_color(s))
+    };
+    let mut strip =
+        ui.rail("selection-tools", "选中项操作")
+            .child(ui.palette(s, "selection-color", color));
+    let mut count = 2; // 颜色和删除始终可用。
+    if let Some(e) = edge {
+        strip = strip
+            .child(ui.button(
+                "selection-edit",
+                "编辑连线文字",
+                &icons::EDIT,
+                None,
+                Action::Edit,
+            ))
+            .child(ui.button(
+                "arrow-start",
+                "起点箭头",
+                &icons::ARROW_START,
+                Some(e.from_end() == End::Arrow),
+                Action::ArrowStart,
+            ))
+            .child(ui.button(
+                "arrow-end",
+                "终点箭头",
+                &icons::ARROW_END,
+                Some(e.to_end() == End::Arrow),
+                Action::ArrowEnd,
+            ));
+        count += 3;
+    } else {
+        if can_arrange {
+            strip = strip.child(
+                ui.cell(
+                    "selection-arrange",
+                    "排列与布局  Ctrl+Shift+L",
+                    Some(s.arrange_open),
+                )
+                .expanded(s.arrange_open)
+                .on_press(|s: &mut State| {
+                    s.palette_open = false;
+                    s.settings_open = false;
+                    s.history_open = false;
+                    s.arrange_open = !s.arrange_open;
+                })
+                .child(icon(&icons::ARRANGE, 19.).color(if s.arrange_open {
+                    Color::WHITE
+                } else {
+                    ink()
+                })),
+            );
+            count += 1;
+        }
+        if group {
+            strip = strip.child(
+                ui.cell(
+                    "selection-ungroup",
+                    "取消分组（保留内容）  Ctrl+Shift+G",
+                    None,
+                )
+                .on_press(State::ungroup_selection)
+                .child(icon(&icons::UNGROUP, 19.).color(ink())),
+            );
+            count += 1;
+        }
+        if let (Some(i), Some(n)) = (first, node)
+            && !multi
+            && !strokes
+        {
+            if !matches!(n.kind, NodeKind::File { .. })
+                || s.source(i).is_some()
+                || exchange::embed(n).is_some()
+            {
+                strip = strip.child(ui.button(
+                    "selection-edit",
+                    "编辑内容",
+                    &icons::EDIT,
+                    None,
+                    Action::Edit,
+                ));
+                count += 1;
+            }
+            if s.source(i).is_some()
+                || matches!(n.kind, NodeKind::Link { .. })
+                || s.attachment(i).is_some_and(|path| {
+                    media_engine::MediaKind::of(path).is_some() || recorder::is_audio(path)
+                })
+            {
+                strip = strip.child(ui.button(
+                    "selection-pin",
+                    "作为独立窗口置顶",
+                    &icons::PIN,
+                    None,
+                    Action::PinSelection,
+                ));
+                count += 1;
+            }
+        }
+        if multi {
+            strip = strip.child(ui.button(
+                "selection-group",
+                "将所选节点编组  Ctrl+G",
+                &icons::GROUP,
+                None,
+                Action::GroupSelection,
+            ));
+            count += 1;
+        }
+        strip = strip
+            .child(ui.button(
+                "selection-duplicate",
+                "创建副本  Ctrl+D",
+                &icons::DUPLICATE,
+                None,
+                Action::Duplicate,
+            ))
+            .child(ui.button(
+                "selection-front",
+                "移到最上层",
+                &icons::FRONT,
+                None,
+                Action::Front,
+            ))
+            .child(ui.button(
+                "selection-back",
+                "移到最下层",
+                &icons::BACK,
+                None,
+                Action::Back,
+            ));
+        count += 3;
+    }
+    let (x, y) = selection_placement::position(s, w, h, ui, count)?;
+    let strip = strip.absolute(x, y).child(
+        ui.cell("selection-delete", "删除所选内容  Delete", None)
+            .hover(Color::srgb(0xfcebe8))
+            .on_press(|s: &mut State, tx: &mut Tx| s.act(Action::Delete, tx))
+            .child(icon(&icons::DELETE, 18.).color(Color::srgb(0xb14b3f))),
+    );
+    if can_arrange && s.arrange_open {
+        let bar = animation::Rect::new(
+            x.into(),
+            y.into(),
+            ui.width(count, 0).into(),
+            ui.height().into(),
+        );
+        let (panel, bounds) = arrange_panel::view(s, (w, h), ui, bar, group);
+        // 窄窗口无法在弹层旁容纳完整工具条时，临时收起工具条，关闭后原位恢复。
+        if bounds.intersects(bar) {
+            return Some(panel);
+        }
+        return Some(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .child(strip)
+                .child(panel),
+        );
+    }
+    Some(strip)
+}
+
+fn menu_item(
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static Icon,
+    hint: impl Into<String>,
+    action: Option<Action>,
+) -> El {
+    row()
+        .key(key)
+        .role("menuitem")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(31.)
+        .items_center()
+        .gap(11.)
+        .px(10.)
+        .radius(8.)
+        .hover(Color::srgb(0xe9f0ed))
+        .press_scale(0.985)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.menu_open = false;
+            if let Some(action) = action {
+                s.act(action, tx);
+            } else {
+                s.help = true;
+            }
+        })
+        .child(icon(glyph, 16.).color(ink()))
+        .child(
+            text(label)
+                .grow(1.)
+                .font(TextStyle::new(13.5, 470.))
+                .color(ink()),
+        )
+        .child(text(hint.into()).font(TextStyle::new(12., 430.)).color(muted()))
+}
+
+fn menu(s: &State, h: f32, ui: Layout) -> El {
+    let rule = || el().h(1.).w_full().fill(outline()).my(3.);
+    let split = s.ready && h < 600.;
+    let popup = if split { row().gap(8.) } else { col() }
+        .key("file-menu")
+        .role("menu")
+        .label("文档操作")
+        .absolute(ui.margin, 26. + ui.height())
+        .w(if split { 570. } else { 312. })
+        .padding(6.)
+        .radius(14.)
+        .fill(Color::WHITE)
+        .border(1., outline())
+        .shadow(7., 23., ink().alpha(0.16))
+        .modal(true, |s: &mut State| s.menu_open = false);
+    let mut files = col()
+        .w(300.)
+        .child(menu_item(
+            "menu-new",
+            "新建画布",
+            &icons::NEW,
+            "Ctrl+N",
+            Some(Action::New),
+        ))
+        .child(menu_item(
+            "menu-open",
+            "打开画布…",
+            &icons::OPEN,
+            "Ctrl+O",
+            Some(Action::Open),
+        ))
+        .child(menu_item(
+            "menu-asset-root",
+            "设定附件目录…",
+            &icons::OPEN,
+            s.asset_root
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "默认".into()),
+            Some(Action::SetAssetRoot),
+        ));
+    if s.asset_root.is_some() {
+        files = files.child(menu_item(
+            "menu-clear-asset-root",
+            "恢复默认附件目录",
+            &icons::CLOSE,
+            "画布目录",
+            Some(Action::ClearAssetRoot),
+        ));
+    }
+    if s.ready {
+        files = files
+            .child(rule())
+            .child(menu_item(
+                "menu-save",
+                "保存",
+                &icons::SAVE,
+                "Ctrl+S",
+                Some(Action::Save),
+            ))
+            .child(menu_item(
+                "menu-save-canvas",
+                "另存为 JSON Canvas…",
+                &icons::FILE,
+                ".canvas",
+                Some(Action::SaveAsCanvas),
+            ))
+            .child(menu_item(
+                "menu-save-excalidraw",
+                "另存为 Excalidraw…",
+                &icons::PENCIL,
+                ".excalidraw",
+                Some(Action::SaveAsExcalidraw),
+            ))
+            .child(menu_item(
+                "menu-save-excalidraw-md",
+                "另存为 Obsidian 绘图…",
+                &icons::PENCIL,
+                ".excalidraw.md",
+                Some(Action::SaveAsExcalidrawMd),
+            ));
+    }
+    let mut inserts = col().w(if split { 241. } else { 300. });
+    if s.ready {
+        inserts = inserts
+            .child(menu_item(
+                "menu-import",
+                "插入媒体或笔记…",
+                &icons::IMPORT,
+                "Ctrl+I",
+                Some(Action::Import),
+            ))
+            .child(menu_item(
+                "menu-link",
+                "添加网页链接…",
+                &icons::LINK,
+                "Ctrl+K",
+                Some(Action::Link),
+            ))
+            .child(menu_item(
+                "menu-formula",
+                "插入公式…",
+                &icons::TYPE,
+                "LaTeX",
+                Some(Action::Formula),
+            ))
+            .child(menu_item(
+                "menu-mermaid",
+                "插入 Mermaid…",
+                &icons::GROUP,
+                "图表",
+                Some(Action::Mermaid),
+            ))
+            .child(menu_item(
+                "menu-pdf",
+                "插入 PDF 页面…",
+                &icons::FILE,
+                "",
+                Some(Action::Pdf),
+            ))
+            .child(rule())
+            .child(menu_item(
+                "menu-select-all",
+                "全选",
+                &icons::ALL,
+                "Ctrl+A",
+                Some(Action::SelectAll),
+            ));
+    }
+    let between = if split {
+        el().w(1.).h(224.).fill(outline())
+    } else {
+        rule()
+    };
+    popup
+        .child(files)
+        .child(between)
+        .child(inserts.child(menu_item("menu-help", "操作指南", &icons::HELP, "?", None)))
+}
+
+fn help(w: f32, h: f32, ui: Layout) -> El {
+    let mut pane = col()
+        .key("instructions")
+        .role("dialog")
+        .label("画布操作")
+        .absolute((w - 486.) * 0.5, (h - 466.) * 0.5)
+        .w(486.)
+        .padding(19.)
+        .gap(8.)
+        .radius(17.)
+        .border(1., outline())
+        .shadow(8., 28., ink().alpha(0.17))
+        .fill(Color::WHITE)
+        .modal(true, |s: &mut State| s.help = false)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(
+                    text("画布操作")
+                        .font(TextStyle::new(18., 600.))
+                        .color(ink())
+                        .grow(1.),
+                )
+                .child(
+                    ui.cell("close-help", "关闭", None)
+                        .on_press(|s: &mut State| s.help = false)
+                        .child(icon(&icons::CLOSE, 18.).color(ink())),
+                ),
+        );
+    for (label, shortcut) in [
+        ("打开画布或添加媒体", "拖入文件 / Ctrl+O / Ctrl+I"),
+        ("移动画布", "空格拖动 / 中键 / 右键"),
+        ("缩放 / 适合窗口", "滚轮或双指捏合 / F"),
+        ("框选 / 多选 / 编组", "拖动空白 / Shift 点选 / Ctrl+G"),
+        ("排列 / 取消分组", "Ctrl+Shift+L / Ctrl+Shift+G"),
+        (
+            "四向对齐 / 水平或垂直等距",
+            "Ctrl+Shift+方向键 / Alt+H 或 V",
+        ),
+        ("钢笔 / 铅笔 / 荧光笔", "P / B / M"),
+        ("橡皮 / 整笔擦除", "E / 按住 Shift 擦除"),
+        ("颜色、笔宽和透明度", "C"),
+        ("矩形 / 椭圆 / 菱形", "R / O / D"),
+        ("箭头 / 直线 / 文本 / 新组", "A / L / T / G"),
+        ("连线 / 重连端点", "拖动节点边缘圆点 / Shift 拖动圆点"),
+        ("调整大小 / 编辑内容", "拖动右下角 / 双击"),
+        ("撤销 / 重做 / 取消", "Ctrl+Z / Ctrl+Shift+Z / Esc"),
+        ("保存 / 另存为其他格式", "Ctrl+S / 左上角文档菜单"),
+    ] {
+        pane = pane.child(
+            row()
+                .items_center()
+                .w_full()
+                .h(18.)
+                .child(
+                    text(label)
+                        .font(TextStyle::new(13., 470.))
+                        .color(ink())
+                        .grow(1.),
+                )
+                .child(
+                    text(shortcut)
+                        .font(TextStyle::new(12.5, 450.))
+                        .color(muted()),
+                ),
+        );
+    }
+    pane
+}
+
+fn confirm(w: f32, h: f32) -> El {
+    let option =
+        |id: &'static str, title: &'static str, primary: bool, f: fn(&mut State, &mut Tx)| {
+            el().key(id)
+                .role("button")
+                .label(title)
+                .focusable(true)
+                .h(34.)
+                .px(13.)
+                .center()
+                .radius(8.)
+                .fill(if primary {
+                    accent()
+                } else {
+                    Color::srgb(0xf0f3f1)
+                })
+                .hover(ink().alpha(0.06))
+                .press_scale(0.97)
+                .cursor(Cursor::Pointer)
+                .on_press(f)
+                .child(
+                    text(title)
+                        .font(TextStyle::new(13., 550.))
+                        .color(if primary { Color::WHITE } else { ink() }),
+                )
+        };
+    col()
+        .absolute((w - 370.) * 0.5, (h - 156.) * 0.5)
+        .key("close-confirm")
+        .role("alertdialog")
+        .w(370.)
+        .padding(22.)
+        .gap(13.)
+        .radius(16.)
+        .fill(Color::WHITE)
+        .shadow(8., 28., ink().alpha(0.16))
+        .modal(false, |s: &mut State| s.confirm_close = false)
+        .child(
+            text("保存更改后退出？")
+                .font(TextStyle::new(18., 600.))
+                .color(ink()),
+        )
+        .child(
+            text("退出时会丢失未保存的画布和笔记更改。")
+                .font(TextStyle::new(14., 400.))
+                .color(muted()),
+        )
+        .child(
+            row()
+                .gap(10.)
+                .child(option("cancel-close", "取消", false, |s, _| {
+                    s.confirm_close = false
+                }))
+                .child(option("discard", "放弃更改", false, |_, tx| tx.quit()))
+                .child(option("save-quit", "保存并退出", true, |s, tx| {
+                    s.act(Action::SaveQuit, tx)
+                })),
+        )
+}
+
+fn status(s: &State, h: f32, ui: Layout) -> El {
+    let count = s.scene.selected_indices().count();
+    let label = if let Some(edge) = s
+        .scene
+        .selected_edge()
+        .and_then(|i| s.scene.canvas.edges().get(i))
+    {
+        edge.label
+            .as_ref()
+            .map_or_else(|| "已选中连线".into(), |l| format!("连线  ·  {l}"))
+    } else if count > 0 && s.ink.has_selection() {
+        format!(
+            "已选中 {count} 个节点和 {} 笔",
+            s.ink.selected_indices().count()
+        )
+    } else if count > 0 {
+        format!("已选中 {count} 个节点")
+    } else if s.ink.has_selection() {
+        format!("已选中 {} 笔", s.ink.selected_indices().count())
+    } else {
+        // 旧文档可能含自连。保留原记录，但不把不可操作的回环计入状态栏。
+        let canvas = &s.scene.canvas;
+        let nodes = canvas.nodes().len();
+        let edges = canvas
+            .edges()
+            .iter()
+            .filter(|e| e.from_node != e.to_node)
+            .count();
+        let strokes = s.ink.strokes().len();
+        if strokes == 0 {
+            format!("{nodes} 个节点    ·    {edges} 条连线")
+        } else {
+            format!("{nodes} 个节点    ·    {edges} 条连线    ·    {strokes} 笔")
+        }
+    };
+    text(label)
+        .absolute(ui.margin + 3., h - ui.margin - ui.height() * 0.5 - 8.)
+        .max_w(185.)
+        .truncate()
+        .font(TextStyle::new(12., 450.))
+        .color(muted())
+}
+
+pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
+    let ui = Layout::new(w);
+    root = root.child(identity(s, w, ui));
+    if s.ready {
+        root = root
+            .child(actions(s, w, ui))
+            .child(toolbar(s, w, h, ui))
+            .child(zoom(s, w, h, ui));
+        if w >= 1100. {
+            root = root.child(status(s, h, ui));
+        }
+        if let Some(bar) = selection(s, w, h, ui) {
+            root = root.child(bar);
+        }
+    }
+    if let Some(msg) = &s.message {
+        let y = if s.audio.active() { 151. } else { 77. };
+        root = root.child(
+            row()
+                .absolute(w * 0.5 - 230., y)
+                .w(460.)
+                .items_center()
+                .padding(8.)
+                .gap(6.)
+                .radius(11.)
+                .fill(Color::srgb(0xfff2de))
+                .border(1., Color::srgb(0xe7c995))
+                .child(
+                    text(msg.clone())
+                        .grow(1.)
+                        .wrap()
+                        .font(TextStyle::new(13., 450.))
+                        .color(ink()),
+                )
+                .child(
+                    ui.cell("dismiss", "关闭提示", None)
+                        .on_press(|s: &mut State| s.message = None)
+                        .child(icon(&icons::CLOSE, 17.).color(ink())),
+                ),
+        );
+    } else if !s.ready {
+        root = root.child(
+            text("正在打开画布…")
+                .absolute(w * 0.5 - 50., h * 0.5)
+                .color(muted()),
+        );
+    }
+    if s.confirm_close {
+        root = root.child(confirm(w, h));
+    } else if s.help {
+        root = root.child(help(w, h, ui));
+    } else if s.menu_open {
+        root = root.child(menu(s, h, ui));
+    } else if s.settings_open && s.ready {
+        root = root.child(quick_settings::view(s, (w, h), ui));
+    } else if s.history_open && s.ready {
+        root = root.child(history_panel::view(s, (w, h), ui));
+    }
+    root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use canvas_schema::Node;
+    use rune::{Env, Runtime};
+
+    fn window(mut state: State, size: (f32, f32)) -> Runtime<State> {
+        state.ready = true;
+        let mut rt = Runtime::new(
+            state,
+            |s, cx| mount(el().w_full().h_full(), s, cx.window_size()),
+            size,
+            Env::new(false, 1.),
+        );
+        rt.frame(0.);
+        rt
+    }
+
+    fn tap(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("未显示 {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+    }
+
+    #[test]
+    fn arrange_panel_fits_small_window_and_does_not_mutate_until_applied() {
+        let mut s = State::open(crate::state::DEMO.into());
+        s.scene.add(Node::new(
+            "area",
+            180,
+            155,
+            240,
+            175,
+            NodeKind::Group {
+                label: None,
+                background: None,
+                background_style: None,
+            },
+        ));
+        let original = s.scene.canvas.clone();
+        let mut rt = window(s, (640., 480.));
+        assert!(rt.find("selection-ungroup").is_some());
+        tap(&mut rt, "selection-arrange");
+        assert!(rt.state.arrange_open);
+        let [x, y, w, h] = rt.presented("arrange-panel").unwrap().0;
+        assert!(x > 0. && y > 56. && x + w < 640. && y + h < rt.presented("tools").unwrap().0[1]);
+        for key in [
+            "arrange-distribute-y",
+            "arrange-flow-down",
+            "arrange-justify-x",
+            "arrange-justify-y",
+            "arrange-select-contents",
+        ] {
+            let (cx, cy) = rt.find(key).unwrap_or_else(|| panic!("未显示 {key}"));
+            assert!((x..x + w).contains(&cx) && (y..y + h).contains(&cy));
+        }
+        let before = rt.state.arrange_options;
+        tap(&mut rt, "arrange-gap-plus");
+        tap(&mut rt, "arrange-padding-minus");
+        tap(&mut rt, "arrange-columns-plus");
+        tap(&mut rt, "arrange-order-reverse");
+        tap(&mut rt, "arrange-auto-fit");
+        let after = rt.state.arrange_options;
+        assert_eq!(after.gap, before.gap + 4);
+        assert_eq!(after.padding, before.padding - 4);
+        assert_eq!(after.columns, 1);
+        assert_eq!(after.order, arrange::Order::Reverse);
+        assert_ne!(after.fit, before.fit);
+        assert_eq!(rt.state.scene.canvas, original);
+        assert!(!rt.state.dirty);
+        // 空白区域的点击只负责关闭弹层。
+        rt.pointer_down(6., 6.);
+        rt.pointer_up(6., 6.);
+        rt.frame(1. / 60.);
+        assert!(!rt.state.arrange_open);
+    }
+
+    #[test]
+    fn multiple_strokes_and_mixed_selections_offer_arrangement() {
+        use animation::Point;
+        use ink::{Brush, Ink, Sample, Stroke};
+        for (stroke_count, node_count) in [(2, 0), (1, 1), (0, 2), (1, 0), (0, 1)] {
+            let mut s = State::open(crate::state::DEMO.into());
+            s.ink = Ink::new(
+                (0..stroke_count)
+                    .map(|i| {
+                        Stroke::new(
+                            format!("dot-{i}"),
+                            Brush::Pen,
+                            "#22675e",
+                            2.,
+                            1.,
+                            vec![Sample::new(
+                                Point::new(220. + i as f64 * 90., 224.),
+                                None,
+                                0.,
+                            )],
+                        )
+                    })
+                    .collect(),
+            );
+            s.ink.select_all();
+            for i in 0..node_count {
+                s.scene.add(Node::new(
+                    format!("note-{i}"),
+                    330 + 80 * i,
+                    200,
+                    70,
+                    70,
+                    NodeKind::Text {
+                        text: "测试".into(),
+                    },
+                ));
+            }
+            s.scene.select_all();
+            let rt = window(s, (720., 500.));
+            assert_eq!(
+                rt.find("selection-arrange").is_some(),
+                stroke_count + node_count > 1
+            );
+            assert!(rt.find("selection-ungroup").is_none());
+        }
+    }
+
+    #[test]
+    fn settings_work_in_a_narrow_window_and_restore_defaults() {
+        let mut state = State::open(crate::state::DEMO.into());
+        state.palette_open = true;
+        let mut rt = window(state, (640., 480.));
+        tap(&mut rt, "settings");
+        assert!(rt.state.settings_open && !rt.state.palette_open);
+        let [x, y, w, h] = rt.presented("quick-settings").unwrap().0;
+        assert!(x > 0. && y > 56. && x + w < 640. && y + h < rt.presented("zoom").unwrap().0[1]);
+        for key in [
+            "grid-visible",
+            "zoom-to-pointer",
+            "grid-snap",
+            "smart-guides",
+            "snap-objects",
+            "snap-ports",
+            "grid-size-plus",
+            "guide-tolerance-minus",
+            "auto-save",
+            "auto-save-delay-plus",
+        ] {
+            tap(&mut rt, &format!("settings-{key}"));
+        }
+        let snap = rt.state.scene.snap;
+        assert!(!rt.state.grid_visible && !rt.state.zoom_to_pointer);
+        assert!(rt.state.auto_save && rt.state.auto_save_delay == 6);
+        assert!(!snap.grid_snap && !snap.smart_guides && !snap.snap_objects && !snap.snap_ports);
+        assert_eq!((snap.grid_size, snap.guide_tolerance), (24, 5));
+        tap(&mut rt, "settings-reset");
+        let snap = rt.state.scene.snap;
+        assert!(rt.state.grid_visible && rt.state.zoom_to_pointer);
+        assert!(!rt.state.auto_save && rt.state.auto_save_delay == 5);
+        assert!(snap.grid_snap && snap.smart_guides && snap.snap_objects && snap.snap_ports);
+        assert_eq!((snap.grid_size, snap.guide_tolerance), (20, 6));
+        tap(&mut rt, "settings-close");
+        assert!(!rt.state.settings_open && !rt.state.dirty);
+    }
+
+    #[test]
+    fn menu_and_selection_controls_work_at_minimum_size() {
+        let mut s = State::open(crate::state::DEMO.into());
+        s.title = "宽度很长的画布标题".repeat(15);
+        s.ready = true;
+        s.scene.add(canvas_schema::Node::new(
+            "note",
+            0,
+            0,
+            120,
+            90,
+            NodeKind::Text {
+                text: "画布".into(),
+            },
+        ));
+        let mut rt = Runtime::new(
+            s,
+            |s, cx| mount(el().w_full().h_full(), s, cx.window_size()),
+            (640., 480.),
+            Env::new(false, 1.),
+        );
+        rt.frame(0.);
+        let rect = |key| rt.presented(key).unwrap().0;
+        let disjoint = |a, b| {
+            let [x, y, w, h] = rect(a);
+            let [bx, by, bw, bh] = rect(b);
+            x + w <= bx || bx + bw <= x || y + h <= by || by + bh <= y
+        };
+        assert!(disjoint("document", "selection-tools"));
+        assert!(disjoint("selection-tools", "actions"));
+        assert!(disjoint("tools", "zoom"));
+        assert!(
+            rect("selection-tools")[1] > 90.,
+            "贴顶节点的工具栏应放到下方"
+        );
+        assert!(disjoint("selection-tools", "tools"));
+        let (x, y) = rt.find("document").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        assert!(rt.state.menu_open);
+        for key in [
+            "menu-open",
+            "menu-save-canvas",
+            "menu-save-excalidraw",
+            "menu-save-excalidraw-md",
+            "menu-import",
+            "menu-link",
+            "menu-formula",
+            "menu-mermaid",
+            "menu-pdf",
+            "menu-help",
+        ] {
+            let (x, y) = rt.find(key).unwrap();
+            assert!((0.0..640.0).contains(&x) && (0.0..480.0).contains(&y));
+        }
+    }
+
+    #[test]
+    fn rails_fit_without_covering_one_another() {
+        for width in [640., 714., 715., 770., 900., 1079., 1080., 1320.] {
+            let ui = Layout::new(width);
+            assert!(ui.width(15, 4) + ui.zoom_width() + 10. + 2. * ui.margin <= width);
+            assert!(
+                ui.title_limit(width) + 180. + 2. * ui.margin + ui.actions_width(width) < width
+            );
+        }
+    }
+
+    #[test]
+    fn pdf_has_an_edit_control_without_markdown_source() {
+        let mut s = State::open(crate::state::DEMO.into());
+        s.ready = true;
+        s.scene.add(canvas_schema::Node::new(
+            "pdf",
+            220,
+            170,
+            190,
+            230,
+            NodeKind::File {
+                file: "guide.pdf".into(),
+                subpath: Some("#page=3".into()),
+            },
+        ));
+        let mut rt = Runtime::new(
+            s,
+            |s, cx| mount(el().w_full().h_full(), s, cx.window_size()),
+            (720., 500.),
+            Env::new(false, 1.),
+        );
+        rt.frame(0.);
+        assert!(rt.find("selection-edit").is_some());
+        assert!(rt.presented("selection-tools").unwrap().0[1] < 170.);
+    }
+}

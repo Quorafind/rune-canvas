@@ -1,0 +1,134 @@
+{
+  "nodes": [
+    {
+      "id": "grpLight",
+      "type": "group",
+      "x": 0,
+      "y": 0,
+      "width": 1112,
+      "height": 582,
+      "label": "光线研究 · 从清晨到日落",
+      "color": "#508b82"
+    },
+    {
+      "id": "sunrise1",
+      "x": 45,
+      "y": 75,
+      "width": 288,
+      "height": 192,
+      "type": "file",
+      "file": "media/pages.pdf",
+      "subpath": "#page=1",
+      "runeEmbed": {
+        "type": "pdf",
+        "file": "media/pages.pdf",
+        "page": 1,
+        "rect": null
+      }
+    },
+    {
+      "id": "sunpeak2",
+      "x": 397,
+      "y": 66,
+      "width": 318,
+      "height": 212,
+      "type": "file",
+      "file": "media/pages.pdf",
+      "subpath": "#page=2",
+      "runeEmbed": {
+        "type": "pdf",
+        "file": "media/pages.pdf",
+        "page": 2,
+        "rect": null
+      }
+    },
+    {
+      "id": "sunset03",
+      "x": 778,
+      "y": 88,
+      "width": 279,
+      "height": 186,
+      "type": "file",
+      "file": "media/pages.pdf",
+      "subpath": "#page=3",
+      "runeEmbed": {
+        "type": "pdf",
+        "file": "media/pages.pdf",
+        "page": 3,
+        "rect": null
+      }
+    },
+    {
+      "id": "idea0001",
+      "type": "text",
+      "x": 57,
+      "y": 360,
+      "width": 265,
+      "height": 152,
+      "color": "#ca7651",
+      "text": "## 清晨 · 06:20\n\n- 记录第一束直射光\n- 标注雾气散去的时刻"
+    },
+    {
+      "id": "idea0002",
+      "type": "text",
+      "x": 401,
+      "y": 334,
+      "width": 310,
+      "height": 183,
+      "color": "#307c72",
+      "text": "## 正午 · 12:45\n\n- [x] 标记峰值\n- [x] 校正阴影\n- [ ] 对比三次读数"
+    },
+    {
+      "id": "idea0003",
+      "type": "text",
+      "x": 779,
+      "y": 353,
+      "width": 277,
+      "height": 165,
+      "color": "#7978ac",
+      "text": "## 黄昏 · 18:15\n\n用相同曝光再拍一次。重点比较**天空和远山的色差**。"
+    }
+  ],
+  "edges": [
+    {
+      "id": "doclink0",
+      "fromNode": "sunrise1",
+      "toNode": "idea0001",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "color": "#ca7651"
+    },
+    {
+      "id": "doclink1",
+      "fromNode": "sunpeak2",
+      "toNode": "idea0002",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "color": "#307c72"
+    },
+    {
+      "id": "doclink2",
+      "fromNode": "sunset03",
+      "toNode": "idea0003",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "color": "#7978ac"
+    },
+    {
+      "id": "follow12",
+      "fromNode": "sunrise1",
+      "toNode": "sunpeak2",
+      "fromSide": "right",
+      "toSide": "left",
+      "color": "#62958c"
+    },
+    {
+      "id": "follow23",
+      "fromNode": "sunpeak2",
+      "toNode": "sunset03",
+      "fromSide": "right",
+      "toSide": "left",
+      "color": "#62958c"
+    }
+  ]
+}

@@ -1,0 +1,247 @@
+.rc-studio .rc-history {
+  --hs-surface:#fff;
+  --hs-ink:#213130;
+  --hs-muted:#647671;
+  --hs-line:#dfe7e3;
+  --hs-soft:#f2f6f4;
+  --hs-hover:#e6f1ed;
+  --hs-active:#22675e;
+  --hs-danger:#b4493d;
+  --hs-danger-bg:#fbeceb;
+  --hs-shadow:0 14px 38px #16332f20,0 3px 9px #16332f0b;
+  position:absolute;
+  top:78px;
+  right:22px;
+  z-index:10;
+  width:min(344px,calc(100% - 44px));
+  max-height:calc(100% - 96px);
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+  overflow:hidden;
+  overscroll-behavior:contain;
+  border:1px solid var(--hs-line);
+  border-radius:17px;
+  outline:none;
+  background:var(--hs-surface);
+  color:var(--hs-ink);
+  color-scheme:light;
+  box-shadow:var(--hs-shadow);
+  font-size:13px;
+  line-height:1.4;
+  transform-origin:top right;
+}
+.rc-studio .rc-history[hidden] {display:none}
+.theme-dark .rc-studio .rc-history,
+.rc-studio.theme-dark .rc-history,
+.rc-studio[data-theme=dark] .rc-history {
+  --hs-surface:#202927;
+  --hs-ink:#eef6f3;
+  --hs-muted:#b2c5bf;
+  --hs-line:#3c4846;
+  --hs-soft:#2b3734;
+  --hs-hover:#364d47;
+  --hs-active:#72cfbb;
+  --hs-danger:#e98a7e;
+  --hs-danger-bg:#472a27;
+  --hs-shadow:0 16px 44px #03090859,0 3px 14px #0309082b;
+  color-scheme:dark;
+}
+.rc-studio .rc-history .rc-hs-header,
+.rc-studio .rc-history .rc-hs-footer {
+  display:flex;
+  flex:none;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+.rc-studio .rc-history .rc-hs-header {
+  padding:12px 11px 12px 16px;
+  border-bottom:1px solid var(--hs-line);
+}
+.rc-studio .rc-history .rc-hs-heading {min-width:0}
+.rc-studio .rc-history .rc-hs-title {font-size:15px;font-weight:650}
+.rc-studio .rc-history .rc-hs-subtitle {
+  margin-top:2px;
+  color:var(--hs-muted);
+  font-size:11.5px;
+}
+.rc-studio .rc-history .rc-hs-head-actions {
+  display:flex;
+  flex:none;
+  align-items:center;
+  gap:4px;
+}
+.rc-studio .rc-history svg {
+  display:block;
+  flex:none;
+  color:inherit;
+  pointer-events:none;
+}
+.rc-studio .rc-history .rc-hs-button {
+  appearance:none;
+  display:inline-flex;
+  flex:none;
+  align-items:center;
+  justify-content:center;
+  gap:5px;
+  min-height:0;
+  min-width:0;
+  height:28px;
+  padding:0 9px;
+  margin:0;
+  border:0;
+  border-radius:8px;
+  background:transparent;
+  box-shadow:none;
+  color:inherit;
+  cursor:pointer;
+  font:inherit;
+  font-size:12px;
+  font-weight:540;
+  white-space:nowrap;
+  transition:background-color .14s ease,color .14s ease;
+}
+.rc-studio .rc-history .rc-hs-button:enabled:hover {
+  background:var(--hs-hover);
+  color:var(--hs-active);
+}
+.rc-studio .rc-history .rc-hs-button:focus-visible {
+  outline:2px solid var(--hs-active);
+  outline-offset:-2px;
+}
+.rc-studio .rc-history .rc-hs-button:disabled {opacity:.36;cursor:default}
+.rc-studio .rc-history .rc-hs-checkpoint {
+  background:var(--hs-soft);
+  color:var(--hs-active);
+}
+.rc-studio .rc-history .rc-hs-close {width:28px;padding:0;color:var(--hs-muted)}
+.rc-studio .rc-history .rc-hs-body {
+  min-height:0;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
+  scrollbar-color:var(--hs-line) transparent;
+  touch-action:pan-y;
+  padding:10px 12px;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.rc-studio .rc-history .rc-hs-empty {
+  padding:22px 12px;
+  text-align:center;
+  color:var(--hs-muted);
+  font-size:12.5px;
+  line-height:1.55;
+}
+.rc-studio .rc-history .rc-hs-item {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:9px 10px;
+  border:1px solid var(--hs-line);
+  border-radius:11px;
+  background:var(--hs-soft);
+}
+.rc-studio .rc-history .rc-hs-meta {
+  min-width:0;
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+}
+.rc-studio .rc-history .rc-hs-top {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+}
+.rc-studio .rc-history .rc-hs-badge {
+  display:inline-flex;
+  align-items:center;
+  padding:1px 6px;
+  border-radius:6px;
+  font-size:11px;
+  font-weight:600;
+  background:#e1efe9;
+  color:var(--hs-active);
+}
+.rc-studio .rc-history .rc-hs-badge-auto {
+  background:#e6eef4;
+  color:#2b6384;
+}
+.rc-studio .rc-history .rc-hs-badge-backup {
+  background:#f5ece1;
+  color:#9c5d23;
+}
+.theme-dark .rc-studio .rc-history .rc-hs-badge,
+.rc-studio.theme-dark .rc-history .rc-hs-badge,
+.rc-studio[data-theme=dark] .rc-history .rc-hs-badge {
+  background:#223f39;
+  color:#8be2cf;
+}
+.theme-dark .rc-studio .rc-history .rc-hs-badge-auto,
+.rc-studio.theme-dark .rc-history .rc-hs-badge-auto,
+.rc-studio[data-theme=dark] .rc-history .rc-hs-badge-auto {
+  background:#243845;
+  color:#8ec5e6;
+}
+.theme-dark .rc-studio .rc-history .rc-hs-badge-backup,
+.rc-studio.theme-dark .rc-history .rc-hs-badge-backup,
+.rc-studio[data-theme=dark] .rc-history .rc-hs-badge-backup {
+  background:#423424;
+  color:#eab67c;
+}
+.rc-studio .rc-history .rc-hs-time {
+  font-size:11.5px;
+  color:var(--hs-muted);
+  font-variant-numeric:tabular-nums;
+}
+.rc-studio .rc-history .rc-hs-summary {
+  font-size:12px;
+  color:var(--hs-ink);
+  opacity:.88;
+}
+.rc-studio .rc-history .rc-hs-actions {
+  display:flex;
+  flex:none;
+  align-items:center;
+  gap:3px;
+}
+.rc-studio .rc-history .rc-hs-restore {
+  background:var(--hs-surface);
+  border:1px solid var(--hs-line);
+  color:var(--hs-active);
+}
+.rc-studio .rc-history .rc-hs-delete {
+  width:28px;
+  padding:0;
+  color:var(--hs-muted);
+}
+.rc-studio .rc-history .rc-hs-delete:enabled:hover,
+.rc-studio .rc-history .rc-hs-clear:enabled:hover {
+  background:var(--hs-danger-bg);
+  color:var(--hs-danger);
+}
+.rc-studio .rc-history .rc-hs-footer {
+  padding:9px 12px;
+  border-top:1px solid var(--hs-line);
+}
+.rc-studio .rc-history .rc-hs-count {
+  font-size:12px;
+  color:var(--hs-muted);
+}
+.rc-studio .rc-history .rc-hs-clear {color:var(--hs-muted)}
+@container (max-width:590px) {
+  .rc-studio .rc-history {
+    top:63px;
+    right:9px;
+    width:min(344px,calc(100% - 18px));
+    max-height:calc(100% - 72px);
+  }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .rc-studio .rc-history {animation:rc-qs-open .16s cubic-bezier(.2,.75,.28,1)}
+}

@@ -1,0 +1,562 @@
+use crate::{
+    paint::{accent, ink, outline},
+    state::{State, Tool},
+};
+use animation::Point;
+use canvas_schema::{Color, End, Node, NodeKind};
+use rune::{Cursor, El, TextEdit, TextStyle, Tx, col, el, row, text, text_input};
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Tool(Tool),
+    New,
+    Open,
+    SetAssetRoot,
+    ClearAssetRoot,
+    Save,
+    SaveAsCanvas,
+    SaveAsExcalidraw,
+    SaveAsExcalidrawMd,
+    Formula,
+    Mermaid,
+    Pdf,
+    Import,
+    Link,
+    Note,
+    Group,
+    Undo,
+    Redo,
+    Palette,
+    Pin,
+    PinSelection,
+    Record,
+    Edit,
+    Duplicate,
+    Delete,
+    Front,
+    Back,
+    ArrowStart,
+    ArrowEnd,
+    SaveQuit,
+    SelectAll,
+    GroupSelection,
+    Fit,
+    Copy,
+    Paste,
+}
+
+impl Tool {
+    pub fn brush(self) -> bool {
+        matches!(
+            self,
+            Self::Pen | Self::Pencil | Self::Highlighter | Self::Eraser
+        )
+    }
+    pub fn shape(self) -> Option<&'static str> {
+        match self {
+            Self::Rectangle => Some("rectangle"),
+            Self::Ellipse => Some("ellipse"),
+            Self::Diamond => Some("diamond"),
+            Self::Line => Some("line"),
+            Self::Arrow => Some("arrow"),
+            _ => None,
+        }
+    }
+}
+
+// 协调笔迹和节点两个独立的可逆编辑栈，一次混合选区操作只消耗一次撤销。
+#[derive(Default)]
+pub struct Timeline {
+    undo: VecDeque<(bool, bool)>,
+    redo: Vec<(bool, bool)>,
+}
+
+#[derive(Clone, Copy)]
+enum Field {
+    Link(Point),
+    Title(usize),
+    Edge,
+}
+pub struct Prompt {
+    field: Field,
+    title: &'static str,
+    value: TextEdit,
+}
+
+impl State {
+    pub fn center(&self) -> Point {
+        self.camera.screen_to_world(self.viewport * 0.5)
+    }
+    pub fn dragging(&self) -> bool {
+        self.ink.dragging()
+            || self.scene.dragging()
+            || self.input.sketch.is_some()
+            || self.input.pan.is_some()
+    }
+    pub fn commit(&mut self, scene: bool, ink: bool) {
+        if !(scene || ink) {
+            return;
+        }
+        self.record(scene, ink);
+        self.changed();
+    }
+    pub fn record(&mut self, scene: bool, ink: bool) {
+        if self.timeline.undo.len() >= 64 {
+            self.timeline.undo.pop_front();
+        }
+        self.timeline.undo.push_back((scene, ink));
+        self.timeline.redo.clear();
+    }
+
+    fn history(&mut self, redo: bool) {
+        self.finish_edit();
+        if self.dragging() {
+            self.cancel_drag();
+            return;
+        }
+        let Some((nodes, strokes)) = (if redo {
+            self.timeline.redo.pop()
+        } else {
+            self.timeline.undo.pop_back()
+        }) else {
+            return;
+        };
+        let moved_nodes = nodes
+            && if redo {
+                self.scene.redo()
+            } else {
+                self.scene.undo()
+            };
+        let moved_ink = strokes
+            && if redo {
+                self.ink.redo()
+            } else {
+                self.ink.undo()
+            };
+        if moved_ink || moved_nodes {
+            if redo {
+                self.timeline.undo.push_back((moved_nodes, moved_ink));
+            } else {
+                self.timeline.redo.push((moved_nodes, moved_ink));
+            }
+            if moved_nodes {
+                self.reset_indices();
+            }
+            self.changed();
+        }
+    }
+
+    pub fn reset_indices(&mut self) {
+        self.input.last_click = None;
+        self.input.hovered = None;
+        self.input.hover.clear();
+        self.editing.emphasis.clear();
+        self.previews
+            .retain(|id, _| self.scene.index_of(id).is_some());
+        for i in 0..self.scene.canvas.nodes().len() {
+            if let Some(value) = self.source(i)
+                && self
+                    .previews
+                    .get(&self.scene.canvas.nodes()[i].id)
+                    .is_none_or(|p| p.source.as_ref() != value)
+            {
+                self.parse(i);
+            }
+        }
+    }
+
+    pub fn apply_color(&mut self, color: Option<Color>) {
+        self.stroke_color = crate::paint::tint(color.as_ref(), accent()).hex();
+        self.stroke_color.truncate(7);
+        let a = self.scene.set_color(color);
+        let b = self.ink.recolor(&self.stroke_color);
+        self.commit(a, b);
+    }
+    pub fn apply_width(&mut self, value: f64) {
+        self.stroke_width = value.clamp(0.5, 48.);
+        let changed = self.ink.set_width(self.stroke_width);
+        self.commit(false, changed);
+    }
+    pub fn apply_opacity(&mut self, value: f64) {
+        self.stroke_opacity = value.clamp(0.02, 1.);
+        let changed = self.ink.set_opacity(self.stroke_opacity);
+        self.commit(false, changed);
+    }
+    pub fn cancel_drag(&mut self) {
+        self.scene.cancel();
+        crate::drawing::finish_nodes(self, false);
+        self.ink.cancel();
+        self.input.sketch = None;
+        self.input.pan = None;
+        self.camera.stop();
+    }
+
+    pub fn next_id(&self) -> String {
+        let mut n = self.scene.canvas.nodes().len() + 1;
+        loop {
+            let id = format!("rune-{n}");
+            if self.scene.index_of(&id).is_none() {
+                return id;
+            }
+            n += 1;
+        }
+    }
+
+    pub fn draft_node(&self) -> Option<Node> {
+        let (a, b) = self.input.sketch?;
+        let tool = self.input.tool;
+        let kind = tool.shape()?;
+        let mut delta = b - a;
+        if delta.length() * self.camera.zoom() < 3. {
+            delta = if matches!(tool, Tool::Line | Tool::Arrow) {
+                Point::new(180., 0.)
+            } else {
+                Point::new(168., 108.)
+            };
+        }
+        let mut node = exchange::make_shape(
+            self.next_id(),
+            kind,
+            a.x.round() as i64,
+            a.y.round() as i64,
+            delta.x.round() as i64,
+            delta.y.round() as i64,
+            &self.stroke_color,
+        );
+        if let Some(meta) = node.extra.get_mut("excalidraw") {
+            meta["strokeWidth"] = self.stroke_width.min(20.).into();
+            meta["opacity"] = (100. * self.stroke_opacity).round().into();
+            meta["roughness"] = 1.into();
+        }
+        Some(node)
+    }
+
+    pub fn extend_shape(&mut self, mut p: Point, constrain: bool) {
+        if let Some((start, end)) = &mut self.input.sketch {
+            if constrain {
+                let v = p - *start;
+                let unit = std::f64::consts::FRAC_PI_4;
+                let angle = (v.y.atan2(v.x) / unit).round() * unit;
+                p = *start
+                    + if matches!(self.input.tool, Tool::Line | Tool::Arrow) {
+                        Point::new(angle.cos(), angle.sin()) * v.length()
+                    } else {
+                        Point::new(v.x.signum(), v.y.signum()) * v.x.abs().max(v.y.abs())
+                    };
+            }
+            *end = p;
+        }
+    }
+
+    fn prompt(&mut self, field: Field, title: &'static str, value: &str, tx: &mut Tx) {
+        self.prompt = Some(Prompt {
+            field,
+            title,
+            value: TextEdit::new(value),
+        });
+        tx.focus_when_shown("property", false);
+    }
+    fn edit_selected(&mut self, tx: &mut Tx) {
+        if let Some(e) = self.scene.selected_edge() {
+            let title = self.scene.canvas.edges()[e]
+                .label
+                .clone()
+                .unwrap_or_default();
+            self.prompt(Field::Edge, "编辑连线标签", &title, tx);
+            return;
+        }
+        let Some(i) = self.scene.selected_indices().next() else {
+            return;
+        };
+        match &self.scene.canvas.nodes()[i].kind {
+            NodeKind::Group { label, .. } => {
+                let text = label.clone().unwrap_or_default();
+                self.prompt(Field::Title(i), "分组名称", &text, tx);
+            }
+            NodeKind::Link { url } => {
+                let url = url.clone();
+                self.prompt(Field::Title(i), "编辑网址", &url, tx);
+            }
+            _ => self.begin_edit(i, 0, tx),
+        }
+    }
+    fn accept_prompt(&mut self, tx: &mut Tx) {
+        let Some(prompt) = self.prompt.take() else {
+            return;
+        };
+        let value = prompt.value.text.trim().to_owned();
+        tx.blur();
+        let changed = match prompt.field {
+            Field::Edge => self
+                .scene
+                .set_edge_label((!value.is_empty()).then_some(value)),
+            Field::Title(i) => self.scene.set_title(i, value),
+            Field::Link(at) if !value.is_empty() => {
+                self.scene.add(Node::new(
+                    self.next_id(),
+                    (at.x - 145.) as i64,
+                    (at.y - 50.) as i64,
+                    290,
+                    100,
+                    NodeKind::Link { url: value },
+                ));
+                true
+            }
+            _ => false,
+        };
+        self.commit(changed, false);
+    }
+
+    pub fn act(&mut self, action: Action, tx: &mut Tx) {
+        use Action::*;
+        let at = self.menu_world();
+        self.context_menu = None;
+        self.menu_open = false;
+        self.arrange_open = false;
+        self.settings_open = false;
+        self.history_open = false;
+        if self.exporting {
+            return;
+        }
+        if !self.ready && !matches!(action, New | Open | SetAssetRoot | ClearAssetRoot | Pin) {
+            return;
+        }
+        if self.dragging() {
+            self.cancel_drag();
+        }
+        if !matches!(action, Save | SaveQuit | Fit | Pin) {
+            self.finish_edit();
+        }
+        let (a, b) = match action {
+            Tool(t) => {
+                self.change_tool(t);
+                self.palette_open = t.brush();
+                return;
+            }
+            New => {
+                self.new_file();
+                return;
+            }
+            Open => {
+                self.open_dialog(tx);
+                return;
+            }
+            SetAssetRoot => {
+                self.asset_root_dialog(tx);
+                return;
+            }
+            ClearAssetRoot => {
+                self.set_asset_root(None);
+                return;
+            }
+            Save | SaveQuit => {
+                if self.path.is_none() {
+                    self.save_dialog("canvas", action == SaveQuit, tx);
+                } else {
+                    self.save(action == SaveQuit);
+                }
+                return;
+            }
+            SaveAsCanvas => {
+                self.save_dialog("canvas", false, tx);
+                return;
+            }
+            SaveAsExcalidraw => {
+                self.save_dialog("excalidraw", false, tx);
+                return;
+            }
+            SaveAsExcalidrawMd => {
+                self.save_dialog("excalidraw.md", false, tx);
+                return;
+            }
+            Import => {
+                self.import_dialog(at, tx);
+                return;
+            }
+            Formula | Mermaid => {
+                self.change_tool(crate::state::Tool::Select);
+                let spec = if action == Formula {
+                    exchange::Embed::Latex {
+                        source: r"\int_0^1 x^2\,dx = \frac{1}{3}".into(),
+                    }
+                } else {
+                    exchange::Embed::Mermaid {
+                        source: "flowchart LR\n    A[构思] --> B[绘制]\n    B --> C[交付]".into(),
+                    }
+                };
+                crate::embed_editor::open(self, None, spec, tx);
+                if let Some(editor) = self.embed_editor.as_mut() {
+                    editor.anchor = at;
+                }
+                return;
+            }
+            Pdf => {
+                self.pdf_dialog(at, tx);
+                return;
+            }
+            Pin => {
+                crate::pin::toggle(self, tx);
+                return;
+            }
+            PinSelection => {
+                crate::pin::selected(self, tx);
+                return;
+            }
+            Record => {
+                if self.audio.active() {
+                    self.audio.stop();
+                } else if let Err(error) = self.audio.start(&self.dir) {
+                    self.message = Some(error);
+                }
+                return;
+            }
+            Palette => {
+                self.palette_open = !self.palette_open;
+                return;
+            }
+            Link => {
+                self.change_tool(crate::state::Tool::Select);
+                self.prompt(
+                    Field::Link(at.unwrap_or_else(|| self.center())),
+                    "添加网页链接",
+                    "https://",
+                    tx,
+                );
+                return;
+            }
+            Note | Group => {
+                self.change_tool(crate::state::Tool::Select);
+                if let Some(point) = at {
+                    self.add_at(action == Group, point, tx);
+                } else {
+                    self.add(action == Group, tx);
+                }
+                return;
+            }
+            Edit => {
+                self.edit_selected(tx);
+                return;
+            }
+            Fit => {
+                self.fit();
+                return;
+            }
+            Undo | Redo => {
+                self.history(action == Redo);
+                return;
+            }
+            SelectAll => {
+                self.scene.select_all();
+                self.ink.select_all();
+                return;
+            }
+            GroupSelection => (self.scene.group_selected(), false),
+            Duplicate => (
+                self.scene.duplicate_selected(),
+                self.ink.duplicate_selected(),
+            ),
+            Delete => (self.scene.delete_selected(), self.ink.delete_selected()),
+            Back => (self.scene.send_to_back(), self.ink.send_to_back()),
+            Front => (self.scene.bring_to_front(), self.ink.bring_to_front()),
+            Copy => {
+                self.clipboard = self.scene.copy_selection();
+                self.copied_ink = self.ink.copy_selected();
+                return;
+            }
+            Paste => {
+                let p = at.unwrap_or_else(|| {
+                    self.input
+                        .pointer
+                        .map_or_else(|| self.center(), |p| self.camera.screen_to_world(p))
+                });
+                (
+                    self.clipboard
+                        .as_ref()
+                        .is_some_and(|clip| self.scene.paste(clip, p)),
+                    !self.copied_ink.is_empty() && self.ink.paste(&self.copied_ink, p),
+                )
+            }
+            ArrowStart | ArrowEnd => {
+                let Some(i) = self.scene.selected_edge() else {
+                    return;
+                };
+                let edge = &self.scene.canvas.edges()[i];
+                let flip = |e| {
+                    Some(if e == End::Arrow {
+                        End::None
+                    } else {
+                        End::Arrow
+                    })
+                };
+                let pair = if action == ArrowStart {
+                    (flip(edge.from_end()), edge.to_end)
+                } else {
+                    (edge.from_end, flip(edge.to_end()))
+                };
+                (self.scene.set_edge_ends(pair.0, pair.1), false)
+            }
+        };
+        if a {
+            self.reset_indices();
+        }
+        self.commit(a, b);
+    }
+}
+
+pub fn prompt_view(s: &State, w: f32, h: f32) -> Option<El> {
+    let field = s.prompt.as_ref()?;
+    let input = text_input(&field.value, TextStyle::new(15., 400.))
+        .key("property")
+        .w_full()
+        .h(42.)
+        .padding(9.)
+        .border(1., outline())
+        .radius(8.)
+        .color(ink())
+        .caret_color(accent())
+        .single_line()
+        .on_edit_opt(|s: &mut State| s.prompt.as_mut().map(|p| &mut p.value))
+        .on_submit(State::accept_prompt);
+    Some(
+        col()
+            .absolute((w - 404.) * 0.5, (h - 184.) * 0.5)
+            .padding(22.)
+            .gap(14.)
+            .w(404.)
+            .key("property-modal")
+            .modal(true, |s: &mut State| s.prompt = None)
+            .fill(rune::Color::WHITE)
+            .border(1., outline())
+            .shadow(10., 32., ink().alpha(0.18))
+            .radius(18.)
+            .child(
+                text(field.title)
+                    .color(ink())
+                    .font(TextStyle::new(17., 600.)),
+            )
+            .child(input)
+            .child(
+                row()
+                    .gap(9.)
+                    .child(
+                        el().size(82., 34.)
+                            .radius(8.)
+                            .center()
+                            .cursor(Cursor::Pointer)
+                            .on_press(|s: &mut State| s.prompt = None)
+                            .child(text("取消").color(ink())),
+                    )
+                    .child(
+                        el().size(82., 34.)
+                            .radius(8.)
+                            .fill(accent())
+                            .center()
+                            .key("property-apply")
+                            .cursor(Cursor::Pointer)
+                            .on_press(State::accept_prompt)
+                            .child(text("确定").color(rune::Color::WHITE)),
+                    ),
+            ),
+    )
+}

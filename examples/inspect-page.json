@@ -1,0 +1,7 @@
+[
+  {"t":0.46,"type":"tap","key":"node-pdfpage2"},
+  {"t":0.84,"type":"tap","key":"selection-edit"},
+  {"t":1.6,"type":"tap","key":"embed-prev"},
+  {"t":2.3,"type":"tap","key":"embed-apply"},
+  {"t":2.85,"type":"tap","key":"undo"}
+]

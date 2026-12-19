@@ -1,0 +1,1040 @@
+[
+  {
+    "kind": "rune",
+    "variant": "100",
+    "round": 1,
+    "base": [
+      812.9,
+      845.9
+    ],
+    "pid": 102784,
+    "ready": 50,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 1,
+    "full": 112,
+    "loaded": 100,
+    "visible": 100,
+    "settled": [
+      832.4,
+      863.2
+    ],
+    "heap": 253.8,
+    "initial": [
+      0.5,
+      0.5,
+      1
+    ],
+    "docVisible": true,
+    "fps": 59.5,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 33.4,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.80059,
+      1
+    ],
+    "panRange": 34.4,
+    "after": 100,
+    "end": [
+      891.1,
+      924.3
+    ],
+    "peak": [
+      891.1,
+      924.3
+    ]
+  },
+  {
+    "kind": "native",
+    "variant": "100",
+    "round": 1,
+    "base": [
+      889.6,
+      923.6
+    ],
+    "pid": 102784,
+    "ready": 44,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 1,
+    "full": 259,
+    "loaded": 100,
+    "backend": "canvas",
+    "visible": 100,
+    "settled": [
+      900.4,
+      933.3
+    ],
+    "heap": 254.3,
+    "initial": [
+      0.5,
+      0.5,
+      1
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 16.8,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.82531,
+      1
+    ],
+    "panRange": 30,
+    "after": 100,
+    "end": [
+      909,
+      941.6
+    ],
+    "peak": [
+      909,
+      941.6
+    ]
+  },
+  {
+    "kind": "native",
+    "variant": "500",
+    "round": 1,
+    "base": [
+      899.3,
+      933.3
+    ],
+    "pid": 102784,
+    "ready": 36,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.5532544378698225,
+    "full": 1002,
+    "loaded": 500,
+    "backend": "canvas",
+    "visible": 500,
+    "settled": [
+      937.6,
+      967.3
+    ],
+    "heap": 255.4,
+    "initial": [
+      0.5,
+      0,
+      0.5532544378698225
+    ],
+    "docVisible": true,
+    "fps": 52.9,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 33.4,
+    "max": 33.4,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.4566,
+      0.55325
+    ],
+    "panRange": 30,
+    "after": 500,
+    "end": [
+      959.8,
+      995.3
+    ],
+    "peak": [
+      959.8,
+      995.3
+    ]
+  },
+  {
+    "kind": "rune",
+    "variant": "500",
+    "round": 1,
+    "base": [
+      963,
+      996.3
+    ],
+    "pid": 102784,
+    "ready": 45,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.5532544378698225,
+    "full": 362,
+    "loaded": 500,
+    "backend": "webgl2",
+    "visible": 500,
+    "settled": [
+      949.1,
+      994.5
+    ],
+    "heap": 249.7,
+    "initial": [
+      0.5006335876661888,
+      0,
+      0.5532540082931519
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 17.1,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.44485,
+      0.55325
+    ],
+    "panRange": 34.4,
+    "after": 500,
+    "end": [
+      949.8,
+      995.3
+    ],
+    "peak": [
+      963,
+      996.3
+    ]
+  },
+  {
+    "kind": "rune",
+    "variant": "2000",
+    "round": 1,
+    "base": [
+      931.3,
+      977.7
+    ],
+    "pid": 102784,
+    "ready": 48,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.27611664820967147,
+    "full": 879,
+    "loaded": 2000,
+    "backend": "webgl2",
+    "visible": 2000,
+    "settled": [
+      945.6,
+      1028.1
+    ],
+    "heap": 256.7,
+    "initial": [
+      0.49978990710040605,
+      0.49978990710040605,
+      0.2761169970035553
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 16.9,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.222,
+      0.27612
+    ],
+    "panRange": 34.4,
+    "after": 2000,
+    "end": [
+      952.1,
+      1034.1
+    ],
+    "peak": [
+      957.1,
+      1035.1
+    ]
+  },
+  {
+    "kind": "native",
+    "variant": "2000",
+    "round": 1,
+    "base": [
+      951.4,
+      1034.4
+    ],
+    "pid": 102784,
+    "ready": 45,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.27611664820967147,
+    "full": 3935,
+    "loaded": 2000,
+    "backend": "canvas",
+    "visible": 2000,
+    "settled": [
+      989.6,
+      1070.9
+    ],
+    "heap": 255.3,
+    "initial": [
+      0.5,
+      0.5,
+      0.27611664820967147
+    ],
+    "docVisible": true,
+    "fps": 20.4,
+    "frames": 120,
+    "p50": 50,
+    "p95": 66.7,
+    "max": 100.1,
+    "over33": 95,
+    "changed": 120,
+    "scaleRange": [
+      0.22788,
+      0.27612
+    ],
+    "panRange": 30,
+    "after": 2000,
+    "end": [
+      1340.8,
+      1427.8
+    ],
+    "peak": [
+      1340.8,
+      1427.8
+    ]
+  },
+  {
+    "kind": "native",
+    "variant": "5000",
+    "round": 1,
+    "base": [
+      1337.6,
+      1412.5
+    ],
+    "pid": 102784,
+    "ready": 77,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.1762903605939194,
+    "full": 22424,
+    "loaded": 5000,
+    "backend": "canvas",
+    "visible": 5000,
+    "settled": [
+      1390.7,
+      1460.1
+    ],
+    "heap": 268.5,
+    "initial": [
+      0.5,
+      0.5,
+      0.1762903605939194
+    ],
+    "docVisible": true,
+    "fps": 2,
+    "frames": 120,
+    "p50": 499.9,
+    "p95": 666.7,
+    "max": 800,
+    "over33": 119,
+    "changed": 120,
+    "scaleRange": [
+      0.14549,
+      0.17629
+    ],
+    "panRange": 30,
+    "after": 5000,
+    "end": [
+      2482.4,
+      2517.5
+    ],
+    "peak": [
+      2482.4,
+      2517.5
+    ]
+  },
+  {
+    "kind": "rune",
+    "variant": "5000",
+    "round": 1,
+    "base": [
+      2331.8,
+      2360.5
+    ],
+    "pid": 102784,
+    "ready": 139,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.1762903605939194,
+    "full": 2307,
+    "loaded": 5000,
+    "backend": "webgl2",
+    "visible": 5000,
+    "settled": [
+      2214.9,
+      2291.4
+    ],
+    "heap": 259.5,
+    "initial": [
+      0.4992494900099082,
+      0.4992494900099082,
+      0.17629000544548035
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 17.1,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.14175,
+      0.17629
+    ],
+    "panRange": 34.4,
+    "after": 5000,
+    "end": [
+      2208.5,
+      2286
+    ],
+    "peak": [
+      2331.8,
+      2360.5
+    ]
+  },
+  {
+    "kind": "rune",
+    "variant": "5000-shared",
+    "round": 1,
+    "base": [
+      2217,
+      2294.5
+    ],
+    "pid": 102784,
+    "ready": 64,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.1762903605939194,
+    "full": 199,
+    "loaded": 5000,
+    "backend": "webgl2",
+    "visible": 5000,
+    "settled": [
+      2187.7,
+      2265.2
+    ],
+    "heap": 257.2,
+    "initial": [
+      0.4992494900099082,
+      0.4992494900099082,
+      0.17629000544548035
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 16.8,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.14176,
+      0.17629
+    ],
+    "panRange": 34.4,
+    "after": 5000,
+    "end": [
+      2188.7,
+      2266.2
+    ],
+    "peak": [
+      2217,
+      2294.5
+    ]
+  },
+  {
+    "kind": "native",
+    "variant": "5000-shared",
+    "round": 1,
+    "base": [
+      2159.1,
+      2237.1
+    ],
+    "pid": 102784,
+    "ready": 47,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.1762903605939194,
+    "full": 15696,
+    "loaded": 5000,
+    "backend": "canvas",
+    "visible": 5000,
+    "settled": [
+      2241.3,
+      2306.2
+    ],
+    "heap": 267.7,
+    "initial": [
+      0.5,
+      0.5,
+      0.1762903605939194
+    ],
+    "docVisible": true,
+    "fps": 9.7,
+    "frames": 120,
+    "p50": 100,
+    "p95": 116.8,
+    "max": 183.3,
+    "over33": 119,
+    "changed": 120,
+    "scaleRange": [
+      0.14549,
+      0.17629
+    ],
+    "panRange": 30,
+    "after": 5000,
+    "end": [
+      2301.5,
+      2376.2
+    ],
+    "peak": [
+      2301.5,
+      2376.2
+    ]
+  },
+  {
+    "kind": "native",
+    "variant": "5000-shared",
+    "round": 2,
+    "base": [
+      853,
+      885.1
+    ],
+    "pid": 102784,
+    "ready": 56,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.1762903605939194,
+    "full": 16240,
+    "loaded": 5000,
+    "backend": "canvas",
+    "visible": 5000,
+    "settled": [
+      1143.1,
+      1162.5
+    ],
+    "heap": 260.5,
+    "initial": [
+      0.5,
+      0.5,
+      0.1762903605939194
+    ],
+    "docVisible": true,
+    "fps": 9.8,
+    "frames": 120,
+    "p50": 100,
+    "p95": 116.7,
+    "max": 183.3,
+    "over33": 119,
+    "changed": 120,
+    "scaleRange": [
+      0.14549,
+      0.17629
+    ],
+    "panRange": 30,
+    "after": 5000,
+    "end": [
+      1993.9,
+      2022.3
+    ],
+    "peak": [
+      1993.9,
+      2022.3
+    ]
+  },
+  {
+    "kind": "rune",
+    "variant": "5000-shared",
+    "round": 2,
+    "base": [
+      1985.1,
+      2009.8
+    ],
+    "pid": 102784,
+    "ready": 64,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.1762903605939194,
+    "full": 197,
+    "loaded": 5000,
+    "backend": "webgl2",
+    "visible": 5000,
+    "settled": [
+      1981.7,
+      2007.3
+    ],
+    "heap": 273.6,
+    "initial": [
+      0.4992494900099082,
+      0.4992494900099082,
+      0.17629000544548035
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 17.1,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.14173,
+      0.17629
+    ],
+    "panRange": 34.4,
+    "after": 5000,
+    "end": [
+      1738,
+      1769.4
+    ],
+    "peak": [
+      1985.1,
+      2009.8
+    ]
+  },
+  {
+    "kind": "rune",
+    "variant": "5000",
+    "round": 2,
+    "base": [
+      1718,
+      1750.7
+    ],
+    "pid": 102784,
+    "ready": 71,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.1762903605939194,
+    "full": 2228,
+    "loaded": 5000,
+    "backend": "webgl2",
+    "visible": 5000,
+    "settled": [
+      1769.9,
+      1846.2
+    ],
+    "heap": 267.3,
+    "initial": [
+      0.4992494900099082,
+      0.4992494900099082,
+      0.17629000544548035
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 19.3,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.14174,
+      0.17629
+    ],
+    "panRange": 34.4,
+    "after": 5000,
+    "end": [
+      1770.6,
+      1847
+    ],
+    "peak": [
+      1770.6,
+      1847
+    ]
+  },
+  {
+    "kind": "native",
+    "variant": "5000",
+    "round": 2,
+    "base": [
+      1773.1,
+      1849.5
+    ],
+    "pid": 102784,
+    "ready": 52,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.1762903605939194,
+    "full": 18656,
+    "loaded": 5000,
+    "backend": "canvas",
+    "visible": 5000,
+    "settled": [
+      1871.2,
+      1896.6
+    ],
+    "heap": 260.4,
+    "initial": [
+      0.5,
+      0.5,
+      0.1762903605939194
+    ],
+    "docVisible": true,
+    "fps": 2.2,
+    "frames": 120,
+    "p50": 450,
+    "p95": 566.6,
+    "max": 700.2,
+    "over33": 119,
+    "changed": 120,
+    "scaleRange": [
+      0.14549,
+      0.17629
+    ],
+    "panRange": 30,
+    "after": 5000,
+    "end": [
+      2539.2,
+      2572.8
+    ],
+    "peak": [
+      2539.2,
+      2572.8
+    ]
+  },
+  {
+    "kind": "native",
+    "variant": "2000",
+    "round": 2,
+    "base": [
+      2482.6,
+      2514.6
+    ],
+    "pid": 102784,
+    "ready": 106,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.27611664820967147,
+    "full": 3877,
+    "loaded": 2000,
+    "backend": "canvas",
+    "visible": 2000,
+    "settled": [
+      2214,
+      2244.9
+    ],
+    "heap": 254.9,
+    "initial": [
+      0.5,
+      0.5,
+      0.27611664820967147
+    ],
+    "docVisible": true,
+    "fps": 20.6,
+    "frames": 120,
+    "p50": 50,
+    "p95": 66.7,
+    "max": 83.4,
+    "over33": 97,
+    "changed": 120,
+    "scaleRange": [
+      0.22788,
+      0.27612
+    ],
+    "panRange": 30,
+    "after": 2000,
+    "end": [
+      2314.3,
+      2352.9
+    ],
+    "peak": [
+      2482.6,
+      2514.6
+    ]
+  },
+  {
+    "kind": "rune",
+    "variant": "2000",
+    "round": 2,
+    "base": [
+      2294.6,
+      2324.1
+    ],
+    "pid": 102784,
+    "ready": 46,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.27611664820967147,
+    "full": 904,
+    "loaded": 2000,
+    "backend": "webgl2",
+    "visible": 2000,
+    "settled": [
+      2199.9,
+      2275.2
+    ],
+    "heap": 255.3,
+    "initial": [
+      0.49978990710040605,
+      0.49978990710040605,
+      0.2761169970035553
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 16.9,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.222,
+      0.27612
+    ],
+    "panRange": 34.4,
+    "after": 2000,
+    "end": [
+      2202.2,
+      2277.7
+    ],
+    "peak": [
+      2294.6,
+      2324.1
+    ]
+  },
+  {
+    "kind": "rune",
+    "variant": "500",
+    "round": 2,
+    "base": [
+      2172,
+      2246
+    ],
+    "pid": 102784,
+    "ready": 39,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.5532544378698225,
+    "full": 255,
+    "loaded": 500,
+    "backend": "webgl2",
+    "visible": 500,
+    "settled": [
+      2177.4,
+      2253.5
+    ],
+    "heap": 262.7,
+    "initial": [
+      0.5006335876661888,
+      0,
+      0.5532540082931519
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 17,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.44487,
+      0.55325
+    ],
+    "panRange": 34.4,
+    "after": 500,
+    "end": [
+      2176.9,
+      2253.7
+    ],
+    "peak": [
+      2177.4,
+      2253.7
+    ]
+  },
+  {
+    "kind": "native",
+    "variant": "500",
+    "round": 2,
+    "base": [
+      2149.2,
+      2224.7
+    ],
+    "pid": 102784,
+    "ready": 49,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 0.5532544378698225,
+    "full": 986,
+    "loaded": 500,
+    "backend": "canvas",
+    "visible": 500,
+    "settled": [
+      2182.7,
+      2254.8
+    ],
+    "heap": 256.7,
+    "initial": [
+      0.5,
+      0,
+      0.5532544378698225
+    ],
+    "docVisible": true,
+    "fps": 59.5,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 33.3,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.4566,
+      0.55325
+    ],
+    "panRange": 30,
+    "after": 500,
+    "end": [
+      2213.4,
+      2287.1
+    ],
+    "peak": [
+      2213.4,
+      2287.1
+    ]
+  },
+  {
+    "kind": "native",
+    "variant": "100",
+    "round": 2,
+    "base": [
+      2188.8,
+      2264.9
+    ],
+    "pid": 102784,
+    "ready": 35,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 1,
+    "full": 267,
+    "loaded": 100,
+    "backend": "canvas",
+    "visible": 100,
+    "settled": [
+      2186,
+      2261.3
+    ],
+    "heap": 256.6,
+    "initial": [
+      0.5,
+      0.5,
+      1
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 17,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.82531,
+      1
+    ],
+    "panRange": 30,
+    "after": 100,
+    "end": [
+      2185.2,
+      2260.9
+    ],
+    "peak": [
+      2188.8,
+      2264.9
+    ]
+  },
+  {
+    "kind": "rune",
+    "variant": "100",
+    "round": 2,
+    "base": [
+      2188.8,
+      2263.2
+    ],
+    "pid": 102784,
+    "ready": 61,
+    "size": [
+      1576,
+      954
+    ],
+    "scale": 1,
+    "full": 103,
+    "loaded": 100,
+    "visible": 100,
+    "settled": [
+      2169.9,
+      2243.9
+    ],
+    "heap": 250.6,
+    "initial": [
+      0.5,
+      0.5,
+      1
+    ],
+    "docVisible": true,
+    "fps": 60,
+    "frames": 120,
+    "p50": 16.7,
+    "p95": 16.8,
+    "max": 16.9,
+    "over33": 0,
+    "changed": 120,
+    "scaleRange": [
+      0.80401,
+      1
+    ],
+    "panRange": 34.4,
+    "after": 100,
+    "end": [
+      2149.1,
+      2225.5
+    ],
+    "peak": [
+      2188.8,
+      2263.2
+    ]
+  }
+]

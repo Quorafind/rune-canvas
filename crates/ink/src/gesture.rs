@@ -1,0 +1,617 @@
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
+
+use animation::{Point, Rect};
+use canvas_schema::Canvas;
+
+use crate::contour::{Knot, capsule_intersection, spine};
+use crate::{Brush, Sample, Stroke, StrokeData, read, write};
+
+const HISTORY_LIMIT: usize = 64;
+
+/// 仅复制句柄。撤销记录与保存线程可共享尚未修改的笔迹和不可变几何。
+#[derive(Debug, Clone, Default)]
+struct Frame {
+    strokes: Vec<Stroke>,
+    selected: BTreeSet<usize>,
+}
+
+#[derive(Debug, Clone)]
+enum Operation {
+    Draw,
+    Erase {
+        at: Point,
+        radius: f64,
+        split: bool,
+    },
+    Transform {
+        press: Point,
+        bounds: Rect,
+        resize: bool,
+    },
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Ink {
+    current: Frame,
+    gesture: Option<(Operation, Frame)>,
+    history: VecDeque<Frame>,
+    future: Vec<Frame>,
+    sequence: u64,
+}
+
+impl Ink {
+    pub fn new(strokes: Vec<Stroke>) -> Self {
+        let sequence = strokes
+            .iter()
+            .filter_map(|s| s.id.strip_prefix("rune-ink-")?.parse::<u64>().ok())
+            .max()
+            .unwrap_or_default();
+        Self {
+            current: Frame {
+                strokes,
+                selected: BTreeSet::new(),
+            },
+            sequence,
+            ..Self::default()
+        }
+    }
+
+    pub fn from_canvas(canvas: &Canvas) -> serde_json::Result<Self> {
+        read(canvas).map(Self::new)
+    }
+
+    pub fn write_to(&self, canvas: &mut Canvas) -> serde_json::Result<()> {
+        write(canvas, self.strokes())
+    }
+
+    pub fn strokes(&self) -> &[Stroke] {
+        &self.current.strokes
+    }
+
+    pub fn hit(&self, point: Point, tolerance: f64) -> Option<usize> {
+        self.strokes()
+            .iter()
+            .rposition(|s| s.opacity > 0. && s.hit(point, tolerance))
+    }
+
+    pub fn selected_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.current.selected.iter().copied()
+    }
+
+    pub fn selected(&self, index: usize) -> bool {
+        self.current.selected.contains(&index)
+    }
+
+    pub fn has_selection(&self) -> bool {
+        !self.current.selected.is_empty()
+    }
+
+    pub fn select(&mut self, index: usize, additive: bool) {
+        if index >= self.strokes().len() {
+            return;
+        }
+        if !additive {
+            self.clear_selection();
+        }
+        if !self.current.selected.insert(index) {
+            self.current.selected.remove(&index);
+        }
+    }
+
+    pub fn select_rect(&mut self, area: Rect, additive: bool) {
+        if !additive {
+            self.clear_selection();
+        }
+        for (i, stroke) in self.current.strokes.iter().enumerate() {
+            if area.contains_rect(stroke.bounds()) {
+                self.current.selected.insert(i);
+            }
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.current.selected = (0..self.strokes().len()).collect();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.current.selected.clear();
+    }
+
+    pub fn selection_bounds(&self) -> Option<Rect> {
+        self.selected_indices()
+            .map(|i| self.strokes()[i].bounds())
+            .reduce(union)
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.gesture.is_some()
+    }
+
+    pub fn begin(
+        &mut self,
+        brush: Brush,
+        color: impl Into<String>,
+        width: f64,
+        opacity: f64,
+        first: Sample,
+    ) {
+        self.cancel();
+        if !first.point().is_finite() {
+            return;
+        }
+        self.gesture = Some((Operation::Draw, self.current.clone()));
+        self.clear_selection();
+        let stroke = Stroke::new(
+            next_id(&mut self.sequence),
+            brush,
+            color,
+            width,
+            opacity,
+            vec![first],
+        );
+        self.current.strokes.push(stroke);
+    }
+
+    pub fn begin_erase(&mut self, at: Point, radius: f64) {
+        self.eraser(at, radius, false);
+    }
+    pub fn begin_cut(&mut self, at: Point, radius: f64) {
+        self.eraser(at, radius, true);
+    }
+
+    fn eraser(&mut self, at: Point, radius: f64, split: bool) {
+        self.cancel();
+        if !at.is_finite() || !radius.is_finite() || radius < 0. {
+            return;
+        }
+        self.gesture = Some((Operation::Erase { at, radius, split }, self.current.clone()));
+        self.clear_selection();
+        self.erase(at, at, radius, split);
+    }
+
+    fn erase(&mut self, from: Point, to: Point, radius: f64, split: bool) {
+        let strokes = &mut self.current.strokes;
+        let touches = |s: &Stroke| s.geometry().touches(from, to, radius);
+        if !split {
+            strokes.retain(|s| !touches(s));
+            return;
+        }
+        let Some(first) = strokes.iter().position(touches) else {
+            return;
+        };
+        for stroke in strokes.split_off(first) {
+            if touches(&stroke) {
+                let pieces = cut(&stroke, from, to, radius);
+                for (i, samples) in pieces.into_iter().enumerate() {
+                    let id = if i == 0 {
+                        stroke.id.clone()
+                    } else {
+                        next_id(&mut self.sequence)
+                    };
+                    strokes.push(Stroke::new(
+                        id,
+                        stroke.brush,
+                        stroke.color.clone(),
+                        stroke.width,
+                        stroke.opacity,
+                        samples,
+                    ));
+                }
+            } else {
+                strokes.push(stroke);
+            }
+        }
+    }
+
+    /// resize 为真时拖动右下角，左上角作为锚点。所有位移均从按下时的快照计算。
+    pub fn begin_transform(&mut self, at: Point, resize: bool) {
+        self.cancel();
+        let Some(bounds) = self.selection_bounds() else {
+            return;
+        };
+        if at.is_finite() {
+            self.gesture = Some((
+                Operation::Transform {
+                    press: at,
+                    bounds,
+                    resize,
+                },
+                self.current.clone(),
+            ));
+        }
+    }
+
+    pub fn push(&mut self, sample: Sample) {
+        let point = sample.point();
+        if !point.is_finite() {
+            return;
+        }
+        let Some((operation, before)) = self.gesture.as_mut() else {
+            return;
+        };
+        match operation {
+            Operation::Draw => {
+                let Some(stroke) = self.current.strokes.last_mut() else {
+                    return;
+                };
+                let samples = &mut Arc::make_mut(&mut stroke.data).samples;
+                let sample = Sample::new(point, sample.pressure, sample.time);
+                if let Some(last) = samples.last()
+                    && last.point().distance(point) < 1e-5
+                {
+                    // 抬笔时不让压力归零把单击圆点抹掉。
+                    if sample.pressure <= last.pressure {
+                        return;
+                    }
+                    samples.pop();
+                }
+                samples.push(sample);
+                stroke.invalidate();
+            }
+            Operation::Erase { at, radius, split } => {
+                let previous = std::mem::replace(at, point);
+                let (radius, split) = (*radius, *split);
+                if previous != point {
+                    self.erase(previous, point, radius, split);
+                }
+            }
+            Operation::Transform {
+                press,
+                bounds,
+                resize,
+            } => {
+                let delta = point - *press;
+                let scale = if *resize {
+                    Point::new(
+                        (1. + delta.x / bounds.width.max(0.01)).clamp(0.01, 1e4),
+                        (1. + delta.y / bounds.height.max(0.01)).clamp(0.01, 1e4),
+                    )
+                } else {
+                    Point::new(1., 1.)
+                };
+                let offset = if *resize { Point::ZERO } else { delta };
+                let origin = Point::new(bounds.x, bounds.y);
+                for &index in &before.selected {
+                    let source = &before.strokes[index];
+                    let output = &mut self.current.strokes[index];
+                    transform(source, output, origin, scale, offset);
+                }
+            }
+        }
+    }
+
+    pub fn finish(&mut self) -> bool {
+        let Some((_, before)) = self.gesture.take() else {
+            return false;
+        };
+        self.commit(before)
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some((_, before)) = self.gesture.take() {
+            self.current = before;
+        }
+    }
+
+    fn commit(&mut self, before: Frame) -> bool {
+        if before.strokes == self.current.strokes {
+            return false;
+        }
+        if self.history.len() == HISTORY_LIMIT {
+            self.history.pop_front();
+        }
+        self.history.push_back(before);
+        self.future.clear();
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.cancel();
+        let Some(previous) = self.history.pop_back() else {
+            return false;
+        };
+        self.future
+            .push(std::mem::replace(&mut self.current, previous));
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.cancel();
+        let Some(next) = self.future.pop() else {
+            return false;
+        };
+        self.history
+            .push_back(std::mem::replace(&mut self.current, next));
+        true
+    }
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.future.clear();
+    }
+
+    fn style(&mut self, reshape: bool, update: impl Fn(&mut StrokeData)) -> bool {
+        if self.dragging() || !self.has_selection() {
+            return false;
+        }
+        let before = self.current.clone();
+        for &i in &before.selected {
+            let stroke = &mut self.current.strokes[i];
+            update(Arc::make_mut(&mut stroke.data));
+            if reshape {
+                stroke.invalidate();
+            }
+        }
+        self.commit(before)
+    }
+
+    pub fn recolor(&mut self, color: impl Into<String>) -> bool {
+        let color = color.into();
+        self.style(false, |stroke| stroke.color.clone_from(&color))
+    }
+
+    pub fn set_width(&mut self, width: f64) -> bool {
+        width.is_finite() && self.style(true, |stroke| stroke.width = width.clamp(0.01, 1e6))
+    }
+
+    pub fn set_opacity(&mut self, opacity: f64) -> bool {
+        opacity.is_finite() && self.style(false, |stroke| stroke.opacity = opacity.clamp(0., 1.))
+    }
+
+    pub fn delete_selected(&mut self) -> bool {
+        if self.dragging() || !self.has_selection() {
+            return false;
+        }
+        let before = self.current.clone();
+        let mut i = 0;
+        self.current.strokes.retain(|_| {
+            let keep = !before.selected.contains(&i);
+            i += 1;
+            keep
+        });
+        self.clear_selection();
+        self.commit(before)
+    }
+
+    /// 移动按下时已冻结的成员，沿用同一个快照和撤销记录，不改变用户的显式选区。
+    pub fn translate_indices(&mut self, indices: &[usize], delta: Point) -> bool {
+        if delta == Point::ZERO || !delta.is_finite() {
+            return false;
+        }
+        self.translate_each(indices.iter().map(|&i| (i, delta)))
+    }
+
+    /// 一次排列多条笔迹，保留选区和绘制顺序，整批只产生一条撤销记录。
+    /// 忽略越界下标和非有限增量；同一笔迹采用最后一个有效增量，不叠加。
+    pub fn move_strokes(&mut self, changes: &[(usize, Point)]) -> bool {
+        let mut offsets = HashMap::new();
+        for &(i, delta) in changes {
+            if i < self.current.strokes.len() && delta.is_finite() {
+                offsets.insert(i, delta);
+            }
+        }
+        self.translate_each(offsets)
+    }
+
+    fn translate_each(&mut self, changes: impl IntoIterator<Item = (usize, Point)>) -> bool {
+        if self.dragging() {
+            return false;
+        }
+        let mut before = None;
+        for (i, delta) in changes {
+            if delta == Point::ZERO || i >= self.current.strokes.len() {
+                continue;
+            }
+            let snapshot = before.get_or_insert_with(|| self.current.clone());
+            let source = &snapshot.strokes[i];
+            // 两个有限浮点数相加也可能溢出。整笔跳过，避免部分采样失真。
+            if source
+                .samples
+                .iter()
+                .any(|p| !(p.point() + delta).is_finite())
+            {
+                continue;
+            }
+            transform(
+                source,
+                &mut self.current.strokes[i],
+                Point::ZERO,
+                Point::new(1., 1.),
+                delta,
+            );
+        }
+        before.is_some_and(|snapshot| self.commit(snapshot))
+    }
+
+    pub fn duplicate_selected(&mut self) -> bool {
+        if self.dragging() || !self.has_selection() {
+            return false;
+        }
+        self.append(&self.copy_selected(), Point::new(20., 20.))
+    }
+
+    /// 保留选中笔画之间的绘制次序，共享冻结的采样与几何。
+    pub fn copy_selected(&self) -> Vec<Stroke> {
+        self.selected_indices()
+            .map(|i| self.strokes()[i].clone())
+            .collect()
+    }
+
+    /// 将整组选框中心移到 at。粘贴后的笔迹使用新的 ID，并成为当前选区。
+    pub fn paste(&mut self, strokes: &[Stroke], at: Point) -> bool {
+        if self.dragging() || !at.is_finite() || strokes.iter().any(|s| s.samples.is_empty()) {
+            return false;
+        }
+        let Some(bounds) = strokes.iter().map(Stroke::bounds).reduce(union) else {
+            return false;
+        };
+        self.append(strokes, at - bounds.center())
+    }
+
+    fn append(&mut self, strokes: &[Stroke], offset: Point) -> bool {
+        let before = self.current.clone();
+        self.clear_selection();
+        for source in strokes {
+            let mut copy = source.clone();
+            transform(source, &mut copy, Point::ZERO, Point::new(1., 1.), offset);
+            let mut id = next_id(&mut self.sequence);
+            if id == source.id {
+                id = next_id(&mut self.sequence);
+            }
+            Arc::make_mut(&mut copy.data).id = id;
+            self.current.selected.insert(self.current.strokes.len());
+            self.current.strokes.push(copy);
+        }
+        self.commit(before)
+    }
+
+    pub fn bring_to_front(&mut self) -> bool {
+        self.reorder(true)
+    }
+    pub fn send_to_back(&mut self) -> bool {
+        self.reorder(false)
+    }
+    /// 用历史快照整体替换笔迹集合，作为一个可撤销步骤。
+    pub fn replace_strokes(&mut self, strokes: Vec<Stroke>) -> bool {
+        if self.dragging() || self.current.strokes == strokes {
+            return false;
+        }
+        let before = self.current.clone();
+        self.current = Frame {
+            strokes,
+            selected: BTreeSet::new(),
+        };
+        self.commit(before)
+    }
+    fn reorder(&mut self, front: bool) -> bool {
+        if self.dragging() || !self.has_selection() {
+            return false;
+        }
+        let before = self.current.clone();
+        self.current.strokes.clear();
+        self.clear_selection();
+        for selected in [!front, front] {
+            for (i, stroke) in before.strokes.iter().enumerate() {
+                if before.selected.contains(&i) == selected {
+                    if selected {
+                        self.current.selected.insert(self.current.strokes.len());
+                    }
+                    self.current.strokes.push(stroke.clone());
+                }
+            }
+        }
+        self.commit(before)
+    }
+}
+
+fn next_id(sequence: &mut u64) -> String {
+    *sequence = sequence.wrapping_add(1);
+    format!("rune-ink-{sequence}")
+}
+
+fn transform(source: &Stroke, output: &mut Stroke, origin: Point, scale: Point, offset: Point) {
+    if offset == Point::ZERO && scale == Point::new(1., 1.) {
+        output.clone_from(source);
+        return;
+    }
+    let target = Arc::make_mut(&mut output.data);
+    for (a, b) in source.samples.iter().zip(&mut target.samples) {
+        b.x = origin.x + (a.x - origin.x) * scale.x + offset.x;
+        b.y = origin.y + (a.y - origin.y) * scale.y + offset.y;
+    }
+    target.width = (source.width * (scale.x * scale.y).sqrt()).clamp(0.01, 1e6);
+    output.invalidate();
+}
+
+pub(super) fn union(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect::new(
+        x,
+        y,
+        (a.x + a.width).max(b.x + b.width) - x,
+        (a.y + a.height).max(b.y + b.height) - y,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Split {
+    source: f64,
+    point: Point,
+}
+
+impl Split {
+    fn between(a: Knot, b: Knot, t: f64) -> Self {
+        Self {
+            source: a.source + (b.source - a.source) * t,
+            point: a.point + (b.point - a.point) * t,
+        }
+    }
+
+    fn sample(self, raw: &[Sample]) -> Sample {
+        let i = (self.source.floor() as usize).min(raw.len() - 1);
+        let t = self.source.fract();
+        let a = raw[i];
+        let b = raw[(i + 1).min(raw.len() - 1)];
+        let pressure = match (a.pressure, b.pressure) {
+            _ if t == 0. => a.pressure,
+            (Some(p), Some(q)) => Some(p + (q - p) * t),
+            (p, q) => p.or(q),
+        };
+        Sample::new(self.point, pressure, a.time + (b.time - a.time) * t)
+    }
+}
+
+/// 仅给切口生成新采样，避免连续擦除时反复对整条曲线重采样导致其它区域变形。
+fn piece(raw: &[Sample], start: Split, end: Split) -> Option<Vec<Sample>> {
+    if end.source - start.source <= 1e-8 {
+        return None;
+    }
+    let from = start.source.floor() as usize + 1;
+    let to = end.source.ceil() as usize;
+    let mut out = Vec::with_capacity(to - from + 2);
+    out.push(start.sample(raw));
+    out.extend_from_slice(&raw[from..to]);
+    out.push(end.sample(raw));
+    Some(out)
+}
+
+/// 在实际绘制的平滑中心线上求进出擦除区的参数。稀疏采样的弧线会偏离折线很多。
+fn cut(stroke: &Stroke, from: Point, to: Point, radius: f64) -> Vec<Vec<Sample>> {
+    let mut result = Vec::new();
+    let path = spine(stroke);
+    let Some(&first) = path.first() else {
+        return result;
+    };
+    let mut start = Split::between(first, first, 0.);
+    let nib = if stroke.brush == Brush::Pen {
+        0.55
+    } else {
+        0.5
+    };
+    for pair in path.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let Some((t0, t1)) =
+            capsule_intersection(a.point, b.point, from, to, radius + stroke.width * nib)
+        else {
+            continue;
+        };
+        result.extend(piece(&stroke.samples, start, Split::between(a, b, t0)));
+        start = Split::between(a, b, t1);
+    }
+    if let Some(&last) = path.last() {
+        result.extend(piece(
+            &stroke.samples,
+            start,
+            Split::between(last, last, 1.),
+        ));
+    }
+    result
+}

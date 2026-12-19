@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/app-ui"]
+exclude = [".upstream"]
+
+[workspace.package]
+edition = "2024"
+version = "0.3.0"
+
+[workspace.dependencies]
+arrange = { path = "crates/arrange" }
+animation = { path = "crates/animation" }
+canvas-schema = { path = "crates/canvas-schema" }
+editor = { path = "crates/editor" }
+exchange = { path = "crates/exchange" }
+ink = { path = "crates/ink" }
+media-engine = { path = "crates/media-engine" }
+pdf-engine = { path = "crates/pdf-engine" }
+recorder = { path = "crates/recorder" }
+scene = { path = "crates/scene" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "1639ef325b95073acc3ce4ea7971635aa06a8c1a", features = ["native-file-dialog"] }
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "1639ef325b95073acc3ce4ea7971635aa06a8c1a" }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "1639ef325b95073acc3ce4ea7971635aa06a8c1a", default-features = false, features = ["math"] }
+rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "1639ef325b95073acc3ce4ea7971635aa06a8c1a" }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

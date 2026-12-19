@@ -1,0 +1,867 @@
+use std::{
+    fs, thread,
+    time::{Duration, Instant},
+};
+
+use animation::Point;
+use editor::LineKind;
+use rune::{Env, Key, KeyEvent, MagnifyEvent, Mods, PointerButton, Runtime};
+use tempfile::TempDir;
+
+use super::*;
+
+const FIXTURE: &str = r##"{
+  "nodes": [
+    {"type":"text","id":"left","x":0,"y":0,"width":260,"height":200,"text":"# 日出\n**林海**"},
+    {"type":"file","id":"right","x":400,"y":0,"width":260,"height":200,"file":"手记.md"}
+  ],
+  "edges":[{"id":"path","fromNode":"left","toNode":"right","label":"记录"}],
+  "extension":{"enabled":true}
+}"##;
+
+fn ready() -> (TempDir, Runtime<State>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("测试.canvas");
+    fs::write(&path, FIXTURE).unwrap();
+    fs::write(dir.path().join("手记.md"), "- [ ] 拍摄\n第二行").unwrap();
+    let mut rt = Runtime::new(State::open(path), view, SIZE, Env::new(false, 1.0));
+    rt.poll = Some(State::poll);
+    rt.on_key = Some(State::key);
+    wait_for(&mut rt, |s| s.ready && s.previews.len() == 2);
+    (dir, rt)
+}
+
+#[track_caller]
+fn wait_for(rt: &mut Runtime<State>, check: impl Fn(&State) -> bool) {
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        rt.frame(1. / 60.);
+        if check(&rt.state) {
+            break;
+        }
+        assert!(
+            Instant::now() < limit,
+            "等待画布响应超时 {:?}",
+            rt.state.message
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn click(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("找不到 {key}"));
+    tap_at(rt, x, y);
+}
+
+fn tap_at(rt: &mut Runtime<State>, x: f32, y: f32) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+}
+
+fn context_at(rt: &mut Runtime<State>, x: f32, y: f32) {
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1. / 60.);
+}
+
+fn nested_runtime(path: std::path::PathBuf) -> Runtime<State> {
+    let mut rt = Runtime::new(State::open(path), view, SIZE, Env::new(false, 1.));
+    rt.poll = Some(State::poll);
+    rt.on_key = Some(State::key);
+    wait_for(&mut rt, |s| s.ready);
+    rt
+}
+
+#[test]
+fn draw_file_is_rendered_read_only_on_parent_and_child_boards() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r##"{"type":"draw","version":1,"width":100.5,"height":80.2,"elements":[{"id":"a","type":"pen","points":[[3,5],[22,34]],"stroke":"#225588","strokeWidth":2.5}]}"##;
+    let asset = dir.path().join("手绘.draw.json");
+    fs::write(&asset, source).unwrap();
+    let node = serde_json::json!({"type":"draw","id":"drawing","file":"手绘.draw.json","x":-250.5,"y":0.75,"width":200.25,"height":160.5});
+    let child = dir.path().join("图.canvas");
+    fs::write(&child, serde_json::json!({"nodes":[node]}).to_string()).unwrap();
+    let path = dir.path().join("主.canvas");
+    fs::write(&path,serde_json::json!({"nodes":[node,{"id":"inner","type":"file","file":"图.canvas","x":80,"y":0,"width":360,"height":250}]}).to_string()).unwrap();
+    let mut rt = nested_runtime(path);
+    wait_for(&mut rt, |s| {
+        s.nesting.preview(s.attachment(1).unwrap()).is_some()
+    });
+    let s = &rt.state;
+    let layer = s.nesting.preview(s.attachment(1).unwrap()).unwrap();
+    assert!(layer.notes.is_empty());
+    assert_eq!(layer.document.drawings.len(), 1);
+    let path = s.attachment(0).unwrap();
+    assert!(s.drawings.contains_key(path));
+    assert!(s.source(0).is_none() && !s.previews.contains_key("drawing"));
+    click(&mut rt, "node-drawing");
+    click(&mut rt, "node-drawing");
+    assert!(rt.state.editing.index.is_none());
+    rt.state.write_source(0, "不能覆盖".into());
+    assert!(!rt.state.dirty);
+    assert_eq!(rt.state.markdown[rt.state.attachment(0).unwrap()], source);
+    assert_eq!(fs::read_to_string(asset).unwrap(), source);
+}
+
+fn child_document(file: &str) -> String {
+    serde_json::json!({"nodes":[
+        {"id":"ref","type":"file","file":file,"x":0,"y":0,"width":460,"height":340},
+        {"id":"caption","type":"text","text":"草稿","x":600,"y":100,"width":260,"height":160}
+    ]})
+    .to_string()
+}
+
+fn zoom_over(rt: &mut Runtime<State>, key: &str, dy: f32) {
+    let (x, y) = rt.find(key).unwrap();
+    rt.wheel_event(
+        rune::WheelEvent::new(0., dy)
+            .at(x, y)
+            .precise(false)
+            .notch(true),
+    );
+    rt.frame(1. / 60.);
+}
+
+#[test]
+fn nested_transition_keeps_live_layers_and_reverses_from_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("holder.canvas");
+    fs::write(&path, child_document("sub.canvas")).unwrap();
+    fs::write(dir.path().join("sub.canvas"), FIXTURE).unwrap();
+    fs::write(dir.path().join("手记.md"), "第二页").unwrap();
+    let mut rt = nested_runtime(path);
+    wait_for(&mut rt, |s| {
+        s.nesting.preview(s.attachment(0).unwrap()).is_some()
+    });
+    let card = rt.state.screen_rect(0);
+    rt.state.enter_nested(0);
+    wait_for(&mut rt, |s| s.nesting.depth() == 1);
+    assert!(rt.state.nesting.expanding());
+    let first = rt.presented("active-board").unwrap().0;
+    assert!((f64::from(first[0]) - card.x).abs() < 20.);
+    assert!(rt.find("leaving-board").is_some() && rt.find("node-left").is_some());
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+        let (outer, opacity) = rt.presented("active-board").unwrap();
+        let (surface, backing) = rt.presented("nested-page-surface").unwrap();
+        assert_eq!(opacity, 1.);
+        assert_eq!(backing, 1.);
+        assert!((surface[2] - outer[2]).abs() < 1. && (surface[3] - outer[3]).abs() < 1.);
+    }
+    let mid = rt.presented("active-board").unwrap().0;
+    assert!(mid[2] > first[2] && mid[2] < SIZE.0);
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.nesting.depth(), 0);
+    assert!(rt.state.nesting.animating() && !rt.state.nesting.expanding());
+    assert!(rt.find("node-left").is_some() && rt.find("node-ref").is_some());
+    for _ in 0..36 {
+        if !rt.state.nesting.animating() {
+            break;
+        }
+        assert_eq!(rt.presented("leaving-board").unwrap().1, 1.);
+        assert_eq!(rt.presented("nested-page-surface").unwrap().1, 1.);
+        rt.frame(1. / 60.);
+    }
+    assert!(!rt.state.nesting.animating());
+    assert!(rt.find("leaving-board").is_none());
+}
+
+#[test]
+fn nested_wheel_navigation_preserves_unsaved_parent_and_refreshes_child_after_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("起点.canvas");
+    let child = dir.path().join("第二页.canvas");
+    fs::write(&root, child_document("第二页.canvas")).unwrap();
+    fs::write(&child, FIXTURE).unwrap();
+    fs::write(dir.path().join("手记.md"), "## 子画布笔记").unwrap();
+    let before = fs::read(&root).unwrap();
+    let mut rt = nested_runtime(root.clone());
+    wait_for(&mut rt, |s| {
+        s.nesting
+            .preview(s.attachment(0).unwrap())
+            .is_some_and(|b| b.notes.len() == 2)
+    });
+    rt.state.write_source(1, "父级尚未保存".into());
+    let offset = rt.state.camera.offset();
+    let zoom = rt.state.camera.zoom();
+    zoom_over(&mut rt, "node-ref", 400.);
+    wait_for(&mut rt, |s| s.nesting.depth() == 1);
+    assert_eq!(rt.state.title, "第二页");
+    assert_eq!(rt.state.nesting.ancestors(), ["起点"]);
+    assert!(!rt.state.can_switch() && !crate::can_close(&mut rt.state));
+    assert!(rt.find("nested-back").is_some());
+    zoom_over(&mut rt, "node-left", -300.);
+    assert_eq!(rt.state.nesting.depth(), 1, "切换冷却期不应立即退出");
+    rt.state.write_source(0, "## 新子标题".into());
+    click(&mut rt, "nested-back");
+    assert_eq!(rt.state.nesting.depth(), 1);
+    assert!(rt.state.message.as_deref().unwrap().contains("保存"));
+    key(&mut rt, Key::Command('s'));
+    wait_for(&mut rt, |s| !s.dirty && !s.saving);
+    for _ in 0..22 {
+        rt.frame(1. / 60.);
+    }
+    zoom_over(&mut rt, "node-left", -300.);
+    wait_for(&mut rt, |s| s.nesting.depth() == 0);
+    assert_eq!(rt.state.camera.offset(), offset);
+    assert_eq!(rt.state.camera.zoom(), zoom);
+    assert_eq!(rt.state.source(1), Some("父级尚未保存"));
+    assert!(rt.state.dirty);
+    assert_eq!(fs::read(&root).unwrap(), before);
+    wait_for(&mut rt, |s| {
+        s.nesting
+            .preview(s.attachment(0).unwrap())
+            .is_some_and(|b| {
+                b.notes
+                    .get(&0)
+                    .is_some_and(|p| p.source.as_ref() == "## 新子标题")
+            })
+    });
+    key(&mut rt, Key::Command('z'));
+    assert_eq!(rt.state.source(1), Some("草稿"));
+}
+
+#[test]
+fn nested_double_click_allows_five_levels_and_prevents_sixth() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..=6 {
+        let path = dir.path().join(format!("{i}.canvas"));
+        fs::write(path, child_document(&format!("{}.canvas", i + 1))).unwrap();
+    }
+    let mut rt = nested_runtime(dir.path().join("0.canvas"));
+    for depth in 1..=5 {
+        click(&mut rt, "node-ref");
+        click(&mut rt, "node-ref");
+        wait_for(&mut rt, |s| s.nesting.depth() == depth);
+        assert_eq!(rt.state.title, depth.to_string());
+    }
+    click(&mut rt, "node-ref");
+    click(&mut rt, "node-ref");
+    assert_eq!(rt.state.nesting.depth(), 5);
+    assert!(!rt.state.nesting.entering());
+    assert!(rt.state.message.as_deref().unwrap().contains("5 层"));
+    click(&mut rt, "nested-back");
+    assert_eq!(rt.state.nesting.depth(), 4);
+    assert_eq!(rt.state.title, "4");
+}
+
+#[test]
+fn nested_drop_attaches_a_canvas_and_open_command_still_switches_documents() {
+    let (dir, mut rt) = ready();
+    let child = dir.path().join("子图.canvas");
+    fs::write(&child, child_document("测试.canvas")).unwrap();
+    let p = Point::new(120., 25.);
+    rt.state.drop_files(std::slice::from_ref(&child), p);
+    wait_for(&mut rt, |s| s.scene.canvas.nodes().len() == 3);
+    assert_eq!(rt.state.title, "测试");
+    assert_eq!(rt.state.scene.rect(2).center(), p);
+    assert_eq!(rt.state.nested_file(2), Some("子图.canvas"));
+    rt.state.save(false);
+    wait_for(&mut rt, |s| !s.dirty);
+    click(&mut rt, "nested-enter-2");
+    wait_for(&mut rt, |s| s.nesting.depth() == 1);
+    rt.state.enter_nested(0);
+    assert!(rt.state.message.as_deref().unwrap().contains("循环引用"));
+    assert!(!rt.state.nesting.entering());
+    rt.state.leave_nested();
+    rt.state.open_next(&child);
+    wait_for(&mut rt, |s| s.title == "子图");
+    assert_eq!(rt.state.nesting.depth(), 0);
+}
+
+#[test]
+fn nested_missing_and_invalid_references_leave_active_document_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("parent.canvas");
+    fs::write(&parent, child_document("missing.canvas")).unwrap();
+    let mut rt = nested_runtime(parent.clone());
+    rt.state.enter_nested(0);
+    assert!(rt.state.message.as_deref().unwrap().contains("未找到"));
+    fs::write(dir.path().join("missing.canvas"), "{broken").unwrap();
+    rt.state.open_next(&parent);
+    wait_for(&mut rt, |s| s.attachment(0).is_some());
+    rt.state.enter_nested(0);
+    wait_for(&mut rt, |s| !s.nesting.entering());
+    assert!(rt.state.message.is_some());
+    assert_eq!(rt.state.nesting.depth(), 0);
+    assert_eq!(rt.state.title, "parent");
+    assert!(!rt.state.dirty);
+}
+
+fn key(rt: &mut Runtime<State>, key: Key) {
+    let mods = if matches!(key, Key::Command(_)) {
+        Mods::CMD
+    } else {
+        Mods::NONE
+    };
+    rt.key(KeyEvent { key, mods });
+    rt.frame(1. / 60.);
+}
+
+#[test]
+#[cfg(windows)]
+fn edit_embeds_and_keep_all_four_visible_while_navigating() {
+    use crate::embed_editor::{self, PREVIEW};
+    let dir = tempfile::tempdir().unwrap();
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let name = "Embeds.excalidraw.md";
+    let path = dir.path().join(name);
+    fs::copy(examples.join(name), &path).unwrap();
+    let media = dir.path().join("media");
+    fs::create_dir(&media).unwrap();
+    let pdf = media.join("pages.pdf");
+    fs::copy(examples.join("media/pages.pdf"), &pdf).unwrap();
+    let bytes = fs::read(&pdf).unwrap();
+    let mut rt = Runtime::new(State::open(path.clone()), view, SIZE, Env::new(false, 1.0));
+    rt.state.setup(std::sync::Arc::new(|| {}));
+    rt.poll = Some(State::poll);
+    rt.on_key = Some(State::key);
+    let ready = |s: &State| {
+        s.ready
+            && s.pages.current_page("embed/pdfpage2") == Some(2)
+            && s.pages.current_page("embed/pdfcrop3") == Some(3)
+            && ["latex001", "chart001"].iter().all(|&id| {
+                s.scene
+                    .index_of(id)
+                    .and_then(|i| exchange::embed(&s.scene.canvas.nodes()[i]))
+                    .is_some_and(|spec| s.diagrams.ready_for(&format!("embed/{id}"), &spec))
+            })
+    };
+    wait_for(&mut rt, ready);
+    for delta in [-0.36, 0.5625] {
+        rt.magnify_event(MagnifyEvent::new(delta).at(660., 420.));
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+            assert!(ready(&rt.state), "相机运动中不能释放嵌入内容");
+        }
+    }
+    click(&mut rt, "node-pdfpage2");
+    click(&mut rt, "selection-edit");
+    wait_for(&mut rt, |s| s.pages.current_page(PREVIEW) == Some(2));
+    click(&mut rt, "embed-prev");
+    wait_for(&mut rt, |s| s.pages.current_page(PREVIEW) == Some(1));
+    click(&mut rt, "embed-apply");
+    wait_for(&mut rt, |s| {
+        s.pages.current_page("embed/pdfpage2") == Some(1)
+    });
+    assert_eq!(rt.state.pages.current_page("embed/pdfcrop3"), Some(3));
+    click(&mut rt, "undo");
+    wait_for(&mut rt, ready);
+    for (id, source) in [
+        ("latex001", r"E=mc^2"),
+        ("chart001", "flowchart LR\n  A --> B"),
+    ] {
+        click(&mut rt, &format!("node-{id}"));
+        click(&mut rt, "selection-edit");
+        key(&mut rt, Key::Command('a'));
+        key(&mut rt, Key::Text(source.into()));
+        wait_for(&mut rt, |s| {
+            embed_editor::preview(s).is_some_and(|v| s.diagrams.ready_for(PREVIEW, &v))
+        });
+        click(&mut rt, "embed-apply");
+        wait_for(&mut rt, ready);
+        let i = rt.state.scene.index_of(id).unwrap();
+        assert_eq!(
+            rt.state.scene.canvas.nodes()[i].extra["runeEmbed"]["source"],
+            source
+        );
+    }
+    rt.state.save(false);
+    wait_for(&mut rt, |s| !s.saving);
+    assert!(!rt.state.dirty);
+    let c = exchange::from_excalidraw_md(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(c.edges().len(), 3);
+    assert_eq!(c.nodes().len(), 5);
+    assert_eq!(fs::read(pdf).unwrap(), bytes);
+}
+
+#[test]
+fn pointer_drag_undo_zoom_and_pan_go_through_rune() {
+    let (_dir, mut rt) = ready();
+    let (x, y) = rt.find("node-left").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 40., y + 60.);
+    rt.pointer_up(x + 40., y + 60.);
+    rt.frame(1. / 60.);
+    let n = &rt.state.scene.canvas.nodes()[0];
+    assert_eq!((n.x, n.y), (40, 60));
+    click(&mut rt, "undo");
+    assert_eq!(rt.state.scene.canvas.nodes()[0].x, 0);
+    let anchor = Point::new(x.into(), y.into());
+    let world = rt.state.camera.screen_to_world(anchor);
+    rt.magnify_event(MagnifyEvent::new(1.).at(x, y));
+    for _ in 0..100 {
+        rt.frame(1. / 120.);
+        assert!(rt.state.camera.world_to_screen(world).distance(anchor) < 1e-6);
+    }
+    assert!((rt.state.camera.zoom() - 2.).abs() < 0.001);
+    let old = rt.state.camera.offset();
+    rt.button_down(x, y, PointerButton::Middle);
+    rt.pointer_move(x + 20., y + 10.);
+    rt.button_up(x + 20., y + 10., PointerButton::Middle);
+    rt.frame(1. / 60.);
+    assert!(rt.state.camera.offset().distance(old) > 18.);
+}
+
+#[test]
+fn double_click_on_paper_creates_one_focused_note_at_the_zoomed_pointer() {
+    let (_dir, mut rt) = ready();
+    rt.magnify_event(MagnifyEvent::new(0.5).at(660., 420.));
+    for _ in 0..90 {
+        rt.frame(1. / 60.);
+    }
+    rt.state.scene.select_all();
+    let at = Point::new(911., 183.);
+    let world = rt.state.camera.screen_to_world(at);
+    tap_at(&mut rt, 909., 182.);
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 2);
+    assert!(rt.state.scene.selected_indices().next().is_none());
+    tap_at(&mut rt, at.x as f32, at.y as f32);
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 3);
+    assert!(rt.state.scene.rect(2).center().distance(world) < 0.71);
+    assert_eq!(rt.state.editing.index, Some(2));
+    assert!(rt.find("editor").is_some() && rt.state.dirty);
+    key(&mut rt, Key::Text("空白处的新卡片".into()));
+    assert_eq!(rt.state.source(2), Some("空白处的新卡片"));
+}
+
+#[test]
+fn drags_modifiers_and_secondary_buttons_never_count_as_blank_clicks() {
+    let (_dir, mut rt) = ready();
+    let (x, y) = (880., 165.);
+    tap_at(&mut rt, x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 50., y + 24.);
+    rt.frame(1. / 60.);
+    rt.pointer_move(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    tap_at(&mut rt, x, y);
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods::SHIFT));
+    tap_at(&mut rt, x, y);
+    tap_at(&mut rt, x, y);
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods::NONE));
+    for button in [PointerButton::Secondary, PointerButton::Middle] {
+        for _ in 0..2 {
+            rt.button_down(x, y, button);
+            rt.button_up(x, y, button);
+            rt.frame(1. / 60.);
+            if rt.state.context_menu.is_some() {
+                key(&mut rt, Key::Escape);
+            }
+        }
+    }
+    key(&mut rt, Key::Text("h".into()));
+    tap_at(&mut rt, x, y);
+    tap_at(&mut rt, x, y);
+    key(&mut rt, Key::Text("p".into()));
+    tap_at(&mut rt, x, y);
+    tap_at(&mut rt, x, y);
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 2);
+    assert!(rt.state.editing.index.is_none());
+}
+
+#[test]
+fn context_menu_inserts_at_requested_world_point_after_edge_avoidance() {
+    let (_dir, mut rt) = ready();
+    rt.magnify_event(MagnifyEvent::new(0.5).at(660., 420.));
+    for _ in 0..90 {
+        rt.frame(1. / 60.);
+    }
+    rt.state.scene.select_all();
+    let p = Point::new(1272., 713.);
+    let at = rt.state.camera.screen_to_world(p);
+    context_at(&mut rt, p.x as f32, p.y as f32);
+    assert_eq!(rt.state.context_menu, Some(p));
+    assert_eq!(rt.state.menu_world(), Some(at));
+    assert!(rt.state.scene.selected_indices().next().is_none());
+    assert!(rt.find("context-menu").is_some());
+    click(&mut rt, "context-note");
+    assert!(rt.state.context_menu.is_none());
+    assert_eq!(rt.state.editing.index, Some(2));
+    assert!(rt.state.scene.rect(2).center().distance(at) < 0.71);
+    key(&mut rt, Key::Text("右键新建".into()));
+    assert_eq!(rt.state.source(2), Some("右键新建"));
+}
+
+#[test]
+fn right_click_keeps_existing_multi_selection_then_targets_wire_or_single_node() {
+    let (_dir, mut rt) = ready();
+    rt.state.scene.select_all();
+    let (x, y) = rt.find("node-left").unwrap();
+    context_at(&mut rt, x, y);
+    assert!(rt.state.context_menu.is_some());
+    assert_eq!(rt.state.scene.selected_indices().count(), 2);
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.context_menu.is_none());
+    assert_eq!(rt.state.scene.selected_indices().count(), 2);
+    let wire = rt
+        .state
+        .camera
+        .world_to_screen(rt.state.scene.edge(0).unwrap().sample(0.5));
+    context_at(&mut rt, wire.x as f32, wire.y as f32);
+    assert_eq!(rt.state.scene.selected_edge(), Some(0));
+    assert!(rt.find("context-arrow-start").is_some());
+    key(&mut rt, Key::Escape);
+    context_at(&mut rt, x, y);
+    assert!(rt.state.scene.selected(0));
+    assert_eq!(rt.state.scene.selected_edge(), None);
+    assert!(rt.find("context-edit").is_some());
+    tap_at(&mut rt, 90., 135.);
+    assert!(rt.state.context_menu.is_none());
+    assert!(!rt.state.dirty);
+}
+
+#[test]
+fn right_drag_pans_without_a_menu_and_click_jitter_never_starts_inertia() {
+    let (_dir, mut rt) = ready();
+    let start = rt.state.camera.offset();
+    rt.secondary_down(860., 170.);
+    rt.pointer_move(862., 169.);
+    rt.secondary_up(862., 169.);
+    rt.frame(1. / 60.);
+    assert!(rt.state.context_menu.is_some());
+    assert_eq!(rt.state.camera.offset(), start);
+    assert!(!rt.state.camera.is_animating());
+    key(&mut rt, Key::Escape);
+    rt.secondary_down(860., 170.);
+    rt.pointer_move(912., 155.);
+    rt.secondary_up(912., 155.);
+    rt.frame(1. / 60.);
+    assert!(rt.state.context_menu.is_none());
+    assert!(rt.state.camera.offset().distance(start) > 40.);
+    rt.secondary_down(860., 170.);
+    rt.pointer_move(830., 155.);
+    rt.frame(1. / 60.);
+    rt.pointer_move(860., 170.);
+    rt.secondary_up(860., 170.);
+    rt.frame(1. / 60.);
+    assert!(rt.state.context_menu.is_none());
+}
+
+#[test]
+fn right_click_inside_text_input_does_not_replace_the_field_menu() {
+    let (_dir, mut rt) = ready();
+    click(&mut rt, "node-left");
+    click(&mut rt, "node-left");
+    let (x, y) = rt.find("editor").unwrap();
+    context_at(&mut rt, x, y);
+    assert!(rt.state.context_menu.is_none());
+    assert_eq!(rt.state.editing.index, Some(0));
+    assert!(rt.find("editor").is_some());
+    assert!(!rt.state.dirty);
+}
+
+#[test]
+fn double_click_on_a_wire_or_selected_handle_does_not_create_a_card() {
+    let (_dir, mut rt) = ready();
+    let center = rt
+        .state
+        .camera
+        .world_to_screen(rt.state.scene.edge(0).unwrap().sample(0.5));
+    for _ in 0..2 {
+        tap_at(&mut rt, center.x as f32, center.y as f32);
+    }
+    assert_eq!(rt.state.scene.selected_edge(), Some(0));
+    click(&mut rt, "node-left");
+    let rect = rt.state.screen_rect(0);
+    for (x, y) in [
+        (rect.center().x, rect.y - 4.),
+        (rect.x + rect.width + 3., rect.y + rect.height + 3.),
+    ] {
+        for _ in 0..2 {
+            tap_at(&mut rt, x as f32, y as f32);
+        }
+    }
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 2);
+    assert_eq!(rt.state.scene.canvas.edges().len(), 1);
+    assert!(rt.state.editing.index.is_none());
+}
+
+#[test]
+fn text_edit_selection_expands_syntax_then_saves_and_reopens() {
+    let (dir, mut rt) = ready();
+    click(&mut rt, "node-left");
+    click(&mut rt, "node-left");
+    assert_eq!(rt.state.editing.index, Some(0));
+    assert!(rt.find("editor").is_some());
+    key(&mut rt, Key::Text("山".into()));
+    wait_for(&mut rt, |s| s.previews["left"].source.contains('山'));
+    assert!(rt.state.dirty);
+    assert_eq!(rt.state.editing.line, Some(1));
+    assert_eq!(rt.state.previews["left"].lines[1].kind, LineKind::Source);
+    key(&mut rt, Key::Up);
+    wait_for(&mut rt, |s| {
+        s.previews["left"].lines[0].kind == LineKind::Source
+    });
+    assert!(
+        rt.state.previews["left"].lines[1]
+            .spans
+            .iter()
+            .any(|t| t.style.bold)
+    );
+    key(&mut rt, Key::Escape);
+    wait_for(&mut rt, |s| {
+        s.editing.index.is_none() && s.previews["left"].lines[0].kind == LineKind::Heading(1)
+    });
+    click(&mut rt, "task-1-0");
+    assert_eq!(rt.state.source(1), Some("- [x] 拍摄\n第二行"));
+    key(&mut rt, Key::Command('s'));
+    wait_for(&mut rt, |s| !s.saving && !s.dirty);
+    let saved = fs::read_to_string(dir.path().join("测试.canvas")).unwrap();
+    let parsed = canvas_schema::Canvas::from_json(&saved).unwrap();
+    assert_eq!(parsed, rt.state.scene.canvas);
+    assert!(parsed.extra["extension"]["enabled"].as_bool().unwrap());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("手记.md")).unwrap(),
+        "- [x] 拍摄\n第二行"
+    );
+}
+
+#[test]
+fn edits_after_save_request_stay_dirty() {
+    let (_dir, mut rt) = ready();
+    rt.state.write_source(1, "# first".into());
+    rt.state.save(false);
+    rt.state.write_source(1, "# latest".into());
+    wait_for(&mut rt, |s| !s.saving);
+    assert!(rt.state.dirty);
+    assert_eq!(rt.state.source(1), Some("# latest"));
+    click(&mut rt, "node-right");
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Text("!".into()));
+    assert_eq!(rt.state.source(1), Some("# latest!"));
+    key(&mut rt, Key::Command('s'));
+    wait_for(&mut rt, |s| !s.saving && !s.dirty);
+}
+
+#[test]
+fn toolbar_creates_native_editor_and_group_under_existing_nodes() {
+    let (_dir, mut rt) = ready();
+    click(&mut rt, "note");
+    key(&mut rt, Key::Text("新笔记".into()));
+    assert_eq!(rt.state.source(2), Some("新笔记"));
+    key(&mut rt, Key::Escape);
+    click(&mut rt, "group");
+    assert!(matches!(
+        rt.state.scene.canvas.nodes()[0].kind,
+        canvas_schema::NodeKind::Group { .. }
+    ));
+    assert_eq!(rt.state.source(3), Some("新笔记"));
+    click(&mut rt, "undo");
+    assert_eq!(rt.state.source(2), Some("新笔记"));
+}
+
+#[test]
+fn switching_files_is_transactional_even_when_editing_during_load() {
+    let (dir, mut rt) = ready();
+    let next = dir.path().join("第二张.canvas");
+    fs::write(&next, "not-json").unwrap();
+    rt.state.open_next(&next);
+    wait_for(&mut rt, |s| s.message.is_some());
+    assert_eq!(rt.state.title, "测试");
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 2);
+
+    fs::write(&next, "{}").unwrap();
+    rt.state.message = None;
+    rt.state.open_next(&next);
+    rt.state.write_source(0, "# 仍在编辑".into());
+    wait_for(&mut rt, |s| s.message.is_some());
+    assert_eq!(rt.state.source(0), Some("# 仍在编辑"));
+    rt.state.save(false);
+    wait_for(&mut rt, |s| !s.dirty);
+    rt.state.open_next(&next);
+    wait_for(&mut rt, |s| s.title == "第二张");
+    assert!(rt.state.previews.is_empty());
+    assert!(rt.state.scene.canvas.nodes().is_empty());
+    assert!(rt.state.message.is_none());
+}
+
+#[test]
+fn freehand_shape_and_two_formats_share_one_canvas() {
+    let (dir, mut rt) = ready();
+    click(&mut rt, "pen");
+    click(&mut rt, "ink-color-1");
+    rt.pointer_down(355., 115.);
+    rt.pointer_move(412., 132.);
+    rt.pointer_move(482., 99.);
+    rt.pointer_up(490., 98.);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.ink.strokes().len(), 1);
+    assert_eq!(rt.state.ink.strokes()[0].color, "#d45151");
+    click(&mut rt, "rectangle");
+    rt.pointer_down(655., 110.);
+    rt.pointer_move(815., 245.);
+    rt.pointer_up(815., 245.);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 3);
+    click(&mut rt, "undo");
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 2);
+    click(&mut rt, "undo");
+    assert!(rt.state.ink.strokes().is_empty());
+    click(&mut rt, "redo");
+    click(&mut rt, "redo");
+    let native = dir.path().join("手绘.excalidraw");
+    rt.state.save_to(native.clone(), false);
+    wait_for(&mut rt, |s| !s.saving);
+    assert!(rt.state.message.is_none(), "{:?}", rt.state.message);
+    let raw: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(native).unwrap()).unwrap();
+    assert!(
+        raw["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["type"] == "freedraw")
+    );
+    assert_eq!(rt.state.ink.strokes().len(), 1);
+    let other = dir.path().join("手绘.canvas");
+    rt.state.save_to(other.clone(), false);
+    wait_for(&mut rt, |s| !s.saving);
+    assert!(rt.state.message.is_none(), "{:?}", rt.state.message);
+    let reopened = canvas_schema::Canvas::from_json(&fs::read_to_string(other).unwrap()).unwrap();
+    assert_eq!(ink::read(&reopened).unwrap(), rt.state.ink.strokes());
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 3);
+    assert_eq!(rt.state.scene.canvas.edges().len(), 1);
+}
+
+#[test]
+fn importing_external_notes_copies_and_protects_the_original() {
+    let (_dir, mut rt) = ready();
+    let other = tempfile::tempdir().unwrap();
+    let path = other.path().join("测试导入.md");
+    fs::write(&path, "## 采景").unwrap();
+    rt.state
+        .drop_files(std::slice::from_ref(&path), Point::new(120., 425.));
+    wait_for(&mut rt, |s| s.scene.canvas.nodes().len() == 3);
+    assert_eq!(rt.state.source(2), Some("## 采景"));
+    assert_eq!(rt.state.scene.rect(2).center(), Point::new(120., 425.));
+    rt.state.write_source(2, "## 新稿".into());
+    rt.state.save(false);
+    wait_for(&mut rt, |s| !s.saving);
+    assert!(!rt.state.dirty);
+    assert_eq!(fs::read_to_string(path).unwrap(), "## 采景");
+    assert_eq!(
+        fs::read_to_string(rt.state.attachment(2).unwrap()).unwrap(),
+        "## 新稿"
+    );
+}
+
+#[test]
+fn auto_save_writes_canvas_and_notes_after_idle_delay_without_retroactively_saving_old_edits() {
+    let (dir, mut rt) = ready();
+    let canvas_path = dir.path().join("测试.canvas");
+    let note_path = dir.path().join("手记.md");
+    let original_note = fs::read_to_string(&note_path).unwrap();
+
+    // 默认关闭自动保存：旧编辑经过超时仍不会自动写盘。
+    rt.state.write_source(0, "# 旧改".into());
+    rt.state.write_source(1, "旧笔记".into());
+    rt.frame(6.0);
+    assert!(rt.state.dirty && !rt.state.saving);
+    assert_eq!(fs::read_to_string(&note_path).unwrap(), original_note);
+
+    // 开启自动保存不追溯旧编辑。
+    rt.state.auto_save_delay = 2;
+    rt.state.toggle_auto_save();
+    assert!(rt.state.auto_save);
+    rt.frame(5.0);
+    assert!(rt.state.dirty && !rt.state.saving);
+    assert_eq!(fs::read_to_string(&note_path).unwrap(), original_note);
+
+    // 新编辑在未满等待间隔时不写盘，满间隔后自动原子保存画布与笔记。
+    rt.state.write_source(0, "# 自动保存标题".into());
+    rt.state.write_source(1, "- [x] 已自动保存".into());
+    rt.frame(1.5);
+    assert!(rt.state.dirty && !rt.state.saving);
+    rt.frame(0.6);
+    wait_for(&mut rt, |s| !s.saving && !s.dirty);
+    assert!(rt.state.message.is_none(), "{:?}", rt.state.message);
+    assert!(
+        fs::read_to_string(&canvas_path)
+            .unwrap()
+            .contains("自动保存标题")
+    );
+    assert_eq!(fs::read_to_string(&note_path).unwrap(), "- [x] 已自动保存");
+
+    // 未命名画布不会触发自动保存。
+    rt.state.new_file();
+    wait_for(&mut rt, |s| s.path.is_none() && !s.dirty);
+    rt.state.scene.add(canvas_schema::Node::new(
+        "unnamed",
+        0,
+        0,
+        200,
+        120,
+        canvas_schema::NodeKind::Text {
+            text: "未命名草稿".into(),
+        },
+    ));
+    rt.state.commit(true, false);
+    rt.frame(5.0);
+    assert!(rt.state.dirty && !rt.state.saving && rt.state.message.is_none());
+}
+
+#[test]
+fn history_records_saves_restores_with_backup_and_preserves_markdown_notes() {
+    let (_dir, mut rt) = ready();
+    let history_dir = tempfile::tempdir().unwrap();
+    rt.state.set_history_dir(history_dir.path().to_path_buf());
+
+    // 1. 手动保存记录 Manual 版本。
+    rt.state.write_source(0, "# 第一版".into());
+    rt.state.save(false);
+    wait_for(&mut rt, |s| !s.saving && !s.dirty);
+    assert_eq!(rt.state.history_entries.len(), 1);
+    assert_eq!(
+        rt.state.history_entries[0].source,
+        crate::history::HistorySource::Manual
+    );
+    let first_id = rt.state.history_entries[0].id.clone();
+
+    // 2. 自动保存记录 Auto 版本。
+    rt.state.auto_save_delay = 2;
+    rt.state.toggle_auto_save();
+    rt.state.write_source(0, "# 第二版".into());
+    rt.state.write_source(1, "笔记第二版".into());
+    rt.frame(2.2);
+    wait_for(&mut rt, |s| !s.saving && !s.dirty);
+    assert_eq!(rt.state.history_entries.len(), 2);
+    assert_eq!(
+        rt.state.history_entries[0].source,
+        crate::history::HistorySource::Auto
+    );
+
+    // 3. 产生未保存修改，打开历史面板点击回档到第一版。
+    rt.state.write_source(0, "# 未保存草稿".into());
+    rt.state.write_source(1, "外部笔记未保存草稿".into());
+    click(&mut rt, "history");
+    assert!(rt.state.history_open && !rt.state.settings_open);
+    click(&mut rt, &format!("history-restore-{first_id}"));
+
+    // 验证：回档前自动备份、画布恢复第一版、外部 .md 草稿不被覆盖、支持 Ctrl+Z 撤销。
+    assert_eq!(rt.state.source(0), Some("# 第一版"));
+    assert_eq!(rt.state.source(1), Some("外部笔记未保存草稿"));
+    assert!(rt.state.dirty);
+    assert_eq!(rt.state.history_entries.len(), 3);
+    assert_eq!(
+        rt.state.history_entries[0].source,
+        crate::history::HistorySource::Backup
+    );
+
+    key(&mut rt, Key::Command('z'));
+    assert_eq!(rt.state.source(0), Some("# 未保存草稿"));
+    assert_eq!(rt.state.source(1), Some("外部笔记未保存草稿"));
+
+    // 4. 重新打开历史面板，验证手动快照、单条删除与清空历史按钮。
+    click(&mut rt, "history");
+    assert!(rt.state.history_open);
+    click(&mut rt, "history-checkpoint");
+    let before_del = rt.state.history_entries.len();
+    let del_id = rt.state.history_entries[0].id.clone();
+    click(&mut rt, &format!("history-delete-{del_id}"));
+    assert_eq!(rt.state.history_entries.len(), before_del - 1);
+    click(&mut rt, "history-clear");
+    assert!(rt.state.history_entries.is_empty());
+}

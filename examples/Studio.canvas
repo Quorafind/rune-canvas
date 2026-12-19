@@ -1,0 +1,17 @@
+{
+  "nodes": [
+    { "id": "board", "type": "group", "x": 364, "y": 0, "width": 430, "height": 564, "label": "影像参考", "color": "#478881" },
+    { "id": "summit", "type": "file", "x": 384, "y": 52, "width": 390, "height": 244, "file": "media/summit.png" },
+    { "id": "reflections", "type": "file", "x": 384, "y": 324, "width": 390, "height": 220, "file": "media/lake.mp4" },
+    { "id": "brief", "type": "text", "x": 0, "y": 34, "width": 276, "height": 202, "color": "#D26849", "text": "# 山野放映室\n\n用一支 **无对白** 的短片，记录山谷从日出到入夜的变化。\n\n*第一幕*　雪线上的晨光" },
+    { "id": "reference", "type": "link", "url": "https://www.nps.gov/glac/", "x": 0, "y": 322, "width": 276, "height": 100 },
+    { "id": "plan", "type": "file", "file": "分镜手记.md", "x": 882, "y": 98, "width": 286, "height": 236, "color": "#528178" },
+    { "id": "after-dark", "type": "text", "x": 882, "y": 392, "width": 286, "height": 172, "color": "2", "text": "## 留给夜色的片尾\n\n等最后一圈涟漪散开，画面渐暗。保留湖边的风声，再多停留 **四秒**。" }
+  ],
+  "edges": [
+    { "id": "frame", "fromNode": "brief", "fromSide": "right", "toNode": "summit", "toSide": "left", "label": "构图", "color": "#BF765C" },
+    { "id": "place", "fromNode": "reference", "fromSide": "right", "toNode": "reflections", "toSide": "left" },
+    { "id": "take", "fromNode": "summit", "fromSide": "right", "toNode": "plan", "toSide": "left", "color": "#498379" },
+    { "id": "fade", "fromNode": "reflections", "fromSide": "right", "toNode": "after-dark", "toSide": "left", "label": "转场", "color": "#498379" }
+  ]
+}

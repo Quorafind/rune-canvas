@@ -1,0 +1,10 @@
+[
+  {"t":0.50,"type":"tap","key":"pen"},
+  {"t":0.65,"type":"tap","key":"ink-color-1"},
+  {"t":0.78,"type":"drag","x":340,"y":606,"dx":26,"dy":32,"dur":0.17},
+  {"t":1.02,"type":"drag","x":366,"y":638,"dx":53,"dy":-72,"dur":0.27},
+  {"t":1.40,"type":"tap","key":"select"},
+  {"t":1.53,"type":"tap","key":"rectangle"},
+  {"t":1.68,"type":"drag","x":115,"y":606,"dx":191,"dy":73,"dur":0.40},
+  {"t":2.20,"type":"tap","key":"palette"}
+]

@@ -1,0 +1,165 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { defaults, normalizePreferences } from "../web/preferences.js";
+
+// 模拟 Obsidian 的窗口控件。配置归一化与设置页均使用生产模块。
+class Control {
+  constructor(type) {
+    this.type = type;
+    this.inputEl = {
+      style: {}, value: "",
+      setAttribute(name, value) { this[name] = value; },
+      blur() { this.blurred = true; },
+    };
+  }
+  setValue(value) { this.value = this.inputEl.value = value; return this; }
+  setDisabled(value) { this.disabled = value; return this; }
+  setButtonText(value) { this.label = value; return this; }
+  addOptions(value) { this.options = value; return this; }
+  onClick(callback) { this.click = callback; return this; }
+  onChange(callback) { this.change = callback; return this; }
+}
+
+class Setting {
+  constructor(parent) { parent.rows.push(this); }
+  setName(name) { this.name = name; return this; }
+  setDesc(desc) { this.desc = desc; return this; }
+  setHeading() { this.heading = true; return this; }
+  create(kind, fn) { fn(this.control = new Control(kind)); return this; }
+  addText(fn) { return this.create("number", fn); }
+  addToggle(fn) { return this.create("toggle", fn); }
+  addDropdown(fn) { return this.create("dropdown", fn); }
+  addButton(fn) { return this.create("button", fn); }
+}
+
+const stub = "data:text/javascript," + encodeURIComponent(`
+  ${Control}
+  export ${Setting}
+  export class PluginSettingTab {
+    constructor(app, plugin) {
+      this.plugin = plugin;
+      this.containerEl = { rows: [], empty() { this.rows.length = 0; } };
+    }
+  }
+  export const notices = [];
+  export class Notice { constructor(message) { notices.push(message); } }
+`);
+const { notices } = await import(stub);
+const loader = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "obsidian") return { url: stub, shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+const { installSettings } = await import("../obsidian/settings.js").finally(() => loader.deregister());
+
+function create(preferences = {}) {
+  const writes = [];
+  const plugin = {
+    app: {},
+    preferences: { ...defaults, ...preferences },
+    addSettingTab(tab) { this.tab = tab; },
+    async updatePreferences(patch) {
+      writes.push(patch);
+      this.preferences = { ...this.preferences, ...patch };
+    },
+  };
+  installSettings(plugin);
+  const { tab } = plugin;
+  tab.display();
+  const rows = tab.containerEl.rows;
+  const control = (name) => rows.find((row) => row.name === name).control;
+  const input = async (name, value) => {
+    const field = control(name).inputEl;
+    field.value = String(value);
+    await field.onchange();
+    return field.value;
+  };
+  return { tab, rows, control, input, plugin, writes };
+}
+
+test("现代设置搜索与旧版渲染提供同样的控件，显示时不写入配置", () => {
+  const { tab, rows, writes } = create({ gridSize: 500, newFormat: "excalidraw.md" });
+  const modern = { rows: [] };
+  const keys = [];
+  for (const entry of tab.getSettingDefinitions()) {
+    for (const def of entry.items ?? [entry]) {
+      if (def.id) keys.push(def.id);
+      assert.equal(def.render(new Setting(modern).setName(def.name).setDesc(def.desc)), undefined);
+    }
+  }
+  assert.equal(rows.filter((row) => row.heading).length, 4);
+  assert.equal(new Set(keys).size, 16);
+  assert(!keys.includes("confirmDiscard"));
+  assert.deepEqual(modern.rows.map((row) => row.name), rows.filter((row) => !row.heading).map((row) => row.name));
+  assert.match(modern.rows[0].desc, /临时设置优先/);
+  assert.equal(modern.rows.find((row) => row.name === "网格间距").control.value, "160");
+  assert.equal(modern.rows.find((row) => row.name === "默认画布格式").control.value, "excalidraw.md");
+  assert.match(modern.rows.find((row) => row.name === "保存方式").desc, /未命名.*恢复.*冲突.*录音/);
+  tab.display();
+  assert.equal(rows.length, 21);
+  assert.equal(writes.length, 0);
+});
+
+test("只有空闲保存启用等待时间，切换选项只写入变动字段", async () => {
+  const { control, writes } = create();
+  const mode = control("保存方式"), delay = control("自动保存等待时间");
+  assert.equal(mode.value, "manual");
+  assert.equal(delay.disabled, true);
+  await mode.change("idle");
+  assert.equal(delay.disabled, false);
+  await mode.change("blur");
+  assert.equal(delay.disabled, true);
+  await control("显示网格").change(false);
+  assert.equal(control("吸附到网格").value, true);
+  await control("排列顺序").change("reverse");
+  assert.deepEqual(writes, [{ saveMode: "idle" }, { saveMode: "blur" }, { gridVisible: false }, { order: "reverse" }]);
+});
+
+test("数字字段按共享边界取整，清空或无效输入不会改动已有设置", async () => {
+  const { input, control, writes } = create({ saveMode: "idle" });
+  for (const [key, label] of [
+    ["gridSize", "网格间距"], ["guideTolerance", "对齐容差"], ["gap", "对象间距"],
+    ["padding", "组内边距"], ["columns", "布局列数"], ["saveDelay", "自动保存等待时间"],
+  ]) {
+    for (const value of [-12, 7.6, 2048]) {
+      const expected = normalizePreferences({ [key]: value })[key];
+      assert.equal(await input(label, value), String(expected));
+      assert.deepEqual(writes.at(-1), { [key]: expected });
+    }
+  }
+  assert.equal(await input("布局列数", ""), "100");
+  assert.equal(await input("布局列数", "NaN"), "100");
+  const field = control("布局列数").inputEl;
+  field.value = "3";
+  field.onkeydown({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+  assert.equal(field.value, "100");
+  assert.equal(field.blurred, true);
+  assert.equal(writes.length, 18);
+});
+
+test("快速调整后恢复默认值按顺序执行，保留草稿保护与非设置字段", async () => {
+  const { control, writes, plugin } = create({ gridSnap: false, gap: 300, confirmDiscard: true, other: "keep" });
+  const first = control("保存方式").change("idle");
+  const second = control("自动调整组框").change(false);
+  const reset = control("画布默认设置").click();
+  await Promise.all([first, second, reset]);
+  assert.equal(writes.length, 3);
+  assert.equal(Object.hasOwn(writes[2], "confirmDiscard"), false);
+  assert.deepEqual(plugin.preferences, { ...defaults, confirmDiscard: true, other: "keep" });
+  assert.equal(control("对象间距").value, "24");
+  assert.equal(control("自动保存等待时间").disabled, true);
+});
+
+test("保存失败给出反馈并恢复原值，后续操作仍可保存", async () => {
+  const { control, plugin, writes } = create();
+  const save = plugin.updatePreferences;
+  plugin.updatePreferences = async () => { throw new Error("拒绝写入"); };
+  await control("保存方式").change("idle");
+  assert.match(notices.at(-1), /拒绝写入/);
+  assert.equal(control("保存方式").value, "manual");
+  plugin.updatePreferences = save;
+  await control("显示网格").change(false);
+  assert.deepEqual(writes, [{ gridVisible: false }]);
+});

@@ -1,0 +1,16 @@
+[package]
+name = "rune-surface"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "1639ef325b95073acc3ce4ea7971635aa06a8c1a", default-features = false, features = ["full-runtime", "cpu-boot"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.127"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "HtmlElement", "CssStyleDeclaration", "Element", "Node"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "1639ef325b95073acc3ce4ea7971635aa06a8c1a", default-features = false, features = ["full-runtime", "cpu-boot", "web-browser"] }

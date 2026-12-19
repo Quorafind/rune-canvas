@@ -1,0 +1,24 @@
+// 画板覆盖值只保留在当前会话，插件持久化仅接受下列公开字段。
+export const defaults=Object.freeze({
+  gridVisible:true,gridSnap:true,gridSize:20,smartGuides:true,snapObjects:true,
+  guideTolerance:6,snapPorts:true,zoomToPointer:true,
+  saveMode:'manual',saveDelay:5,newFormat:'canvas',
+  gap:24,padding:24,columns:0,fit:true,order:'visual',
+})
+
+const ranges={gridSize:[4,160],guideTolerance:[2,24],saveDelay:[2,120],gap:[0,512],padding:[0,512],columns:[0,100]}
+const choices={saveMode:['manual','idle','blur'],newFormat:['canvas','excalidraw.md','excalidraw'],order:['visual','layer','reverse']}
+export function normalizePreferences(input) {
+  const prefs={...defaults}
+  if(!input||typeof input!=='object')return prefs
+  for(const [key,base] of Object.entries(defaults)){
+    const value=input[key]
+    if(typeof value!==typeof base)continue
+    if(typeof base==='boolean')prefs[key]=value
+    else if(ranges[key]&&Number.isFinite(value)){
+      const [min,max]=ranges[key]
+      prefs[key]=Math.max(min,Math.min(max,Math.round(value)))
+    }else if(choices[key]?.includes(value))prefs[key]=value
+  }
+  return prefs
+}

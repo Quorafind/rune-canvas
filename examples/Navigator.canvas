@@ -1,0 +1,60 @@
+{
+  "nodes": [
+    {
+      "id": "morning0",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 520,
+      "height": 136,
+      "text": "# 光线观测手册\n\n将指针放在下方画板上放大，进入单独编辑。",
+      "color": "#337a70"
+    },
+    {
+      "id": "evening0",
+      "type": "text",
+      "x": 576,
+      "y": 0,
+      "width": 520,
+      "height": 136,
+      "text": "## 对照与复盘\n\n打开排列面板，试着重排三张观测图和笔记。",
+      "color": "#7c729f"
+    },
+    {
+      "id": "firstmap",
+      "type": "file",
+      "x": 0,
+      "y": 198,
+      "width": 520,
+      "height": 340,
+      "file": "Embeds.canvas"
+    },
+    {
+      "id": "othermap",
+      "type": "file",
+      "x": 576,
+      "y": 198,
+      "width": 520,
+      "height": 340,
+      "file": "Arrange.canvas"
+    }
+  ],
+  "edges": [
+    {
+      "id": "elink001",
+      "fromNode": "morning0",
+      "fromSide": "bottom",
+      "toNode": "firstmap",
+      "toSide": "top",
+      "color": "#337a70"
+    },
+    {
+      "id": "elink002",
+      "fromNode": "evening0",
+      "fromSide": "bottom",
+      "toNode": "othermap",
+      "toSide": "top",
+      "color": "#7c729f"
+    }
+  ]
+}
