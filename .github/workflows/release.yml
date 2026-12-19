@@ -1,0 +1,295 @@
+name: Release
+
+on:
+  push:
+    tags:
+      # Obsidian 社区插件要求标签严格匹配 manifest.json 中的语义版本号（不含 v 前缀）。
+      - "[0-9]+.[0-9]+.[0-9]+"
+      - "[0-9]+.[0-9]+.[0-9]+-*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build & publish (leave empty to use manifest.json version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    name: Resolve Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          MANIFEST_VER=$(node -p 'JSON.parse(require("node:fs").readFileSync("manifest.json","utf8")).version')
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+            if [ -z "$TAG" ]; then
+              TAG="$MANIFEST_VER"
+            fi
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if [ "$TAG" != "$MANIFEST_VER" ]; then
+            echo "::error::Release tag ($TAG) must match manifest.json version ($MANIFEST_VER)"
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const versions = JSON.parse(fs.readFileSync("versions.json", "utf8"));
+            if (versions[manifest.version] !== manifest.minAppVersion) {
+              throw new Error(`versions.json[${manifest.version}] != ${manifest.minAppVersion}`);
+            }
+          '
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $TAG"
+
+  web-and-obsidian:
+    name: Build Web & Obsidian Plugin
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.10"
+
+      - name: Install Rust toolchain & wasm32 target
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen-cli 0.2.127
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.127
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-release
+          cache-directories: |
+            target/web-target
+
+      - name: Install JS dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run official Obsidian ESLint CI
+        run: npm run lint
+
+      - name: Build offline WASM modules
+        run: |
+          bun tools/build-core.mjs
+          bun tools/build-surface.mjs
+
+      - name: Build Web & Obsidian bundles
+        run: bun tools/build.mjs
+
+      - name: Run full JS tests & Obsidian bundle smoke test
+        run: |
+          npm test
+          bun obsidian/smoke.mjs --bundle
+
+      - name: Package Web & Obsidian archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp docs/THIRD-PARTY.txt dist/obsidian/rune-canvas/THIRD-PARTY.txt
+          cp docs/THIRD-PARTY.txt dist/web/THIRD-PARTY.txt
+          cp dist/obsidian/rune-canvas/main.js release-assets/main.js
+          cp dist/obsidian/rune-canvas/manifest.json release-assets/manifest.json
+          cp dist/obsidian/rune-canvas/styles.css release-assets/styles.css
+          (cd dist/obsidian && zip -r ../../release-assets/Rune-Canvas-Obsidian.zip rune-canvas)
+          (cd dist/web && zip -r ../../release-assets/Rune-Canvas-Web.zip .)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-obsidian-assets
+          path: release-assets/*
+
+  desktop-windows:
+    name: Build Desktop (Windows x64)
+    needs: meta
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-windows
+
+      - name: Run desktop unit tests
+        run: cargo test --locked -p app-ui
+
+      - name: Build Windows release binary
+        run: cargo build --locked --release -p app-ui
+
+      - name: Package Windows x64 archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $PWD 'release-stage/Rune-Canvas'
+          $assets = Join-Path $PWD 'release-assets'
+          New-Item -ItemType Directory -Force -Path "$stage/examples/media", $assets | Out-Null
+          Copy-Item -LiteralPath 'target/release/rune-canvas.exe' -Destination "$stage/rune-canvas.exe"
+          foreach ($item in 'Studio.canvas','Interchange.excalidraw.md','Embeds.canvas','Embeds.excalidraw.md','Navigator.canvas','Arrange.canvas','分镜手记.md','media/lake.mp4','media/summit.png','media/pages.pdf') {
+            Copy-Item -LiteralPath "examples/$item" -Destination "$stage/examples/$item"
+          }
+          Copy-Item -LiteralPath 'docs/THIRD-PARTY.txt' -Destination "$stage/THIRD-PARTY.txt"
+          Copy-Item -LiteralPath 'docs/windows.md' -Destination "$stage/使用说明.md"
+          Copy-Item -LiteralPath 'LICENSE' -Destination "$stage/LICENSE"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory($stage, "$assets/Rune-Canvas-Windows-x64.zip", [IO.Compression.CompressionLevel]::Optimal, $true)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-assets
+          path: release-assets/Rune-Canvas-Windows-x64.zip
+
+  desktop-macos:
+    name: Build Desktop (macOS arm64)
+    needs: meta
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-macos
+
+      - name: Build macOS release binary
+        run: cargo build --locked --release -p app-ui
+
+      - name: Package macOS arm64 archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="release-stage/Rune-Canvas"
+          mkdir -p "$STAGE/examples/media" release-assets
+          cp target/release/rune-canvas "$STAGE/rune-canvas"
+          chmod +x "$STAGE/rune-canvas"
+          for item in Studio.canvas Interchange.excalidraw.md Embeds.canvas Embeds.excalidraw.md Navigator.canvas Arrange.canvas 分镜手记.md media/lake.mp4 media/summit.png media/pages.pdf; do
+            cp "examples/$item" "$STAGE/examples/$item"
+          done
+          cp docs/THIRD-PARTY.txt "$STAGE/THIRD-PARTY.txt"
+          cp LICENSE "$STAGE/LICENSE"
+          cp README.md "$STAGE/README.md"
+          tar -C release-stage -czf release-assets/Rune-Canvas-macOS-arm64.tar.gz Rune-Canvas
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-assets
+          path: release-assets/Rune-Canvas-macOS-arm64.tar.gz
+
+  desktop-linux:
+    name: Build Desktop (Linux x64)
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux graphics & linker dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvulkan1 libxkbcommon-dev libwayland-dev mold
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-linux
+
+      - name: Build Linux release binary
+        run: cargo build --locked --release -p app-ui
+
+      - name: Package Linux x64 archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="release-stage/Rune-Canvas"
+          mkdir -p "$STAGE/examples/media" release-assets
+          cp target/release/rune-canvas "$STAGE/rune-canvas"
+          chmod +x "$STAGE/rune-canvas"
+          for item in Studio.canvas Interchange.excalidraw.md Embeds.canvas Embeds.excalidraw.md Navigator.canvas Arrange.canvas 分镜手记.md media/lake.mp4 media/summit.png media/pages.pdf; do
+            cp "examples/$item" "$STAGE/examples/$item"
+          done
+          cp docs/THIRD-PARTY.txt "$STAGE/THIRD-PARTY.txt"
+          cp LICENSE "$STAGE/LICENSE"
+          cp README.md "$STAGE/README.md"
+          tar -C release-stage -czf release-assets/Rune-Canvas-Linux-x64.tar.gz Rune-Canvas
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-assets
+          path: release-assets/Rune-Canvas-Linux-x64.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, web-and-obsidian, desktop-windows, desktop-macos, desktop-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd all-assets
+          sha256sum Rune-Canvas-* main.js manifest.json styles.css > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" all-assets/* --clobber
+          else
+            gh release create "$TAG" all-assets/* \
+              --title "$TAG" \
+              --generate-notes
+          fi
