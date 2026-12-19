@@ -1,9 +1,11 @@
 {
   "name": "rune-canvas-bundles",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "scripts": {
-    "build": "bun tools/build.mjs",
+    "build": "node tools/build-plugin.mjs",
+    "build:web": "node tools/build-web.mjs",
+    "build:all": "node tools/build.mjs",
     "build:core": "bun tools/build-core.mjs",
     "build:surface": "bun tools/build-surface.mjs",
     "lint": "eslint --max-warnings 0 .",
@@ -19,6 +21,7 @@
     "@codemirror/view": ">=6.18.0"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
     "eslint-plugin-obsidianmd": "^0.6.0",
     "obsidian": "^1.16.0"

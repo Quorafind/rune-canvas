@@ -1,13 +1,20 @@
 import * as wasm from './generated/bindings.js'
-import {wasmBase64, workerSource} from './generated/module.js'
+import {workerSource, wasmGzipBase64} from './generated/module.js'
 import {encode, runJob} from '../crates/web-core/jobs.js'
 
-function bytes() {
-  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(wasmBase64)
-  const raw = atob(wasmBase64)
+function decodeBase64(text) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(text)
+  const raw = atob(text)
   const data = new Uint8Array(raw.length)
   for (let i = 0; i < data.length; i++) data[i] = raw.charCodeAt(i)
   return data
+}
+
+let rawBytesPromise
+async function loadBytes() {
+  const packed = decodeBase64(wasmGzipBase64)
+  const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))
+  return new Uint8Array(await new Response(stream).arrayBuffer())
 }
 
 let compiled
@@ -25,7 +32,7 @@ function points(values) {
   return pairs
 }
 
-function markdown(module) {
+function markdown(module, rawBytes) {
   let worker, url, id = 0, closed = false
   const pending = new Map()
   function releaseURL() {
@@ -59,7 +66,7 @@ function markdown(module) {
         worker.postMessage({module})
       } catch {
         // 部分宿主不能跨线程克隆 Module，可将字节转移到 Worker 独立编译。
-        const data = bytes()
+        const data = rawBytes.slice()
         worker.postMessage({module: data}, [data.buffer])
       }
     } catch (error) {
@@ -103,10 +110,11 @@ function markdown(module) {
 
 /** 文档函数不改动宿主持有的对象。界面应用应使用 Async 版本读写 .excalidraw.md。 */
 export async function createCore() {
-  const module = await (compiled ??= WebAssembly.compile(bytes()))
+  const rawBytes = await (rawBytesPromise ??= loadBytes())
+  const module = await (compiled ??= WebAssembly.compile(rawBytes))
   wasm.initSync({module})
   return {
-    ...markdown(module),
+    ...markdown(module, rawBytes),
     parseCanvas: value => decode(wasm.canvas_json, encode(value), false),
     stringifyCanvas: value => invoke(wasm.canvas_json, encode(value), true),
     fromExcalidraw: value => decode(wasm.from_excalidraw, encode(value)),

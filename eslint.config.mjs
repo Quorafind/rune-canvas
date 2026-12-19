@@ -16,11 +16,13 @@ export default defineConfig([
     "obsidian/manifest.json",
     "obsidian/smoke.mjs",
     "versions.json",
+    "main.js",
+    "styles.css",
     "**/*.test.*",
   ]),
   ...obsidianmd.configs.recommended,
   {
-    files: ["web/pdf.js"],
+    files: ["web/pdf-loader.js"],
     languageOptions: {
       globals: {
         __RUNE_PDF_ASSETS__: "readonly",

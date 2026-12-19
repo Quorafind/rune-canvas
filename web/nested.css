@@ -5,10 +5,10 @@
 .rc-studio .rc-sub-preview,.rc-studio .rc-base-content{position:absolute;inset:38px 0 0;overflow:hidden}
 .rc-studio .rc-subview.rc-studio{position:absolute;top:0;left:0;transform-origin:top left;min-height:0}
 .rc-studio .rc-subview:not(.rc-sub-open){pointer-events:none}
-.rc-subview:not(.rc-sub-open)>.rc-chrome,.rc-subview:not(.rc-sub-open)>.rc-sub-back,.rc-subview:not(.rc-sub-open)>.rc-drop{display:none!important}
+.rc-studio.rc-studio .rc-subview:not(.rc-sub-open)>.rc-chrome,.rc-studio.rc-studio .rc-subview:not(.rc-sub-open)>.rc-sub-back,.rc-studio.rc-studio .rc-subview:not(.rc-sub-open)>.rc-drop{display:none}
 .rc-studio>.rc-subview.rc-sub-open{z-index:90;inset:0;width:100%;height:100%}
 .rc-studio .rc-sub-moving{will-change:transform,clip-path;pointer-events:none}
-.rc-studio .rc-sub-moving *{pointer-events:none!important}
+.rc-studio.rc-studio .rc-sub-moving *{pointer-events:none}
 .rc-studio .rc-sub-scrim,.rc-studio .rc-sub-edge{position:absolute;inset:0;pointer-events:none}
 .rc-studio .rc-sub-scrim{z-index:89;backdrop-filter:blur(7px);background:rgb(27 55 52 / 9%)}
 .rc-studio .rc-sub-edge{
@@ -25,6 +25,6 @@
 .rc-load-error{max-width:440px;margin:10vh auto;padding:20px;overflow-wrap:anywhere}
 .rc-load-error p{color:var(--text-muted)}
 .rc-studio.rc-inline-view{min-height:0}
-.rc-studio.rc-inline-view>.rc-chrome,.rc-studio.rc-inline-view>.rc-drop,.rc-studio.rc-inline-view .rc-sub-enter,.rc-studio.rc-inline-view .rc-base-open{display:none!important}
+.rc-studio.rc-studio.rc-inline-view>.rc-chrome,.rc-studio.rc-studio.rc-inline-view>.rc-drop,.rc-studio.rc-studio.rc-inline-view .rc-sub-enter,.rc-studio.rc-studio.rc-inline-view .rc-base-open{display:none}
 .rc-studio.rc-inline-view .rc-stage{pointer-events:none}
 .rc-studio .rc-source-yaml{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;font:13px/1.55 Consolas,monospace;background:none;color:inherit}

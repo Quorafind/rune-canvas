@@ -1,76 +1,19 @@
 import { safeName } from './zip.js';
 import { delayCall, stopDelay } from './timers.js';
+import { getPdfLibrary, openPdfDocument } from './pdf-loader.js';
 
 const hosts = new WeakMap();
 const MAX_DOCUMENTS = 3;
 const CACHE_BYTES = 96 * 1024 * 1024;
-let library, assets;
-
-// 兼容版在首次导入时导出两个全局别名。当前插件仅用模块导出，不接管 Obsidian 的查看器。
-async function loadLibrary() {
-  const scope = typeof window !== 'undefined' ? window : null;
-  const names = ['pdfjsLib', '_pdfjsTestingUtils'];
-  const before = scope ? names.map(name => Object.getOwnPropertyDescriptor(scope, name)) : [];
-  try {
-    const pdf = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    if (typeof __RUNE_PDF_ASSETS__ !== 'undefined') {
-      assets = JSON.parse(__RUNE_PDF_ASSETS__);
-    }
-    return pdf;
-  } finally {
-    if (scope) {
-      names.forEach((name, i) => {
-        if (before[i]) Object.defineProperty(scope, name, before[i]);
-        else delete scope[name];
-      });
-    }
-  }
-}
-
-// 仅接受当前版本 PDF.js 定义的资源种类。文件名仅查打包清单，不拼接为网络或本机地址。
-class BinaryDataFactory {
-  async fetch({ kind, filename }) {
-    const folder = { cMapUrl: 'cmaps', standardFontDataUrl: 'standard_fonts', wasmUrl: 'wasm' }[kind];
-    const key = folder + '/' + filename;
-    if (!folder || /[/\\:]/.test(filename) || !Object.hasOwn(assets?.files ?? {}, key)) {
-      throw new Error('未找到内置 PDF 资源 ' + filename);
-    }
-    const encoded = assets.files[key];
-    if (Uint8Array.fromBase64) return Uint8Array.fromBase64(encoded);
-    return Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
-  }
-}
 
 async function openDocument(entry, host, file, ownerDocument) {
-  const [pdf, bytes] = await Promise.all([library ??= loadLibrary(), host.readBinary(file)]);
+  const [, bytes] = await Promise.all([getPdfLibrary(), host.readBinary(file)]);
   entry.abort.signal.throwIfAborted();
   if (Object.prototype.toString.call(bytes) !== '[object ArrayBuffer]' || !bytes.byteLength) {
     throw new Error('无法读取 PDF 文件');
   }
   entry.bytes = bytes.byteLength;
-  // 浏览器始终显式传入独立端口，避免 file://、app://、预置 workerSrc 或其他插件影响加载。
-  if (assets) {
-    const url = URL.createObjectURL(new Blob([assets.worker], { type: 'text/javascript' }));
-    try {
-      entry.port = new Worker(url, { type: 'module', name: 'Rune Canvas PDF' });
-      entry.port.onerror = () => entry.abort.abort(new Error('PDF 工作线程启动或解码失败'));
-      entry.worker = new pdf.PDFWorker({ port: entry.port });
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-  } else if (typeof document !== 'undefined') {
-    throw new Error('缺少内置 PDF 解码器，请重新构建');
-  }
-  // 传输给 Worker 的数组会被分离，必须保留浏览器/库侧用于再次保存的原始缓冲区。
-  entry.task = pdf.getDocument({
-    data: new Uint8Array(bytes).slice(),
-    worker: entry.worker, ownerDocument, BinaryDataFactory,
-    useWorkerFetch: false, useSystemFonts: false, disableWorkerRendering: true,
-    enableXfa: false, canvasMaxAreaInBytes: 64 * 1024 * 1024,
-  });
-  const doc = await entry.task.promise;
-  entry.ready = true;
-  return doc;
+  return openPdfDocument(entry, bytes, ownerDocument);
 }
 
 function evict(cache, file, entry) {
@@ -190,7 +133,7 @@ async function screenLayers(pdf) {
 }
 
 async function draw(parent, page, rect, pdf, side, signal) {
-  const { AnnotationMode } = await library;
+  const { AnnotationMode } = await getPdfLibrary();
   signal.throwIfAborted();
   const viewport = page.getViewport({ scale: 1 });
   const { x, y, width, height } = region(viewport, rect);
@@ -206,7 +149,7 @@ async function draw(parent, page, rect, pdf, side, signal) {
   // 直接以裁剪区为输出视口，避免为了一个小选区分配高倍整页位图。
   const options = {
     canvas, viewport, transform: [sx, 0, 0, sy, -sx * x, -sy * y],
-    annotationMode: AnnotationMode.DISABLE,
+    annotationMode: AnnotationMode?.DISABLE ?? 0,
     background: '#fff',
   };
   // RAF 由 PDF.js 所在窗口驱动，在 Obsidian 的独立窗口中它可能不同于画布所属窗口。

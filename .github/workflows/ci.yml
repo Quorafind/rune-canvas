@@ -41,6 +41,19 @@ jobs:
       - name: Run official Obsidian ESLint (eslint-plugin-obsidianmd)
         run: npm run lint
 
+      - name: Verify pure-Node Obsidian plugin build & size budget (< 5 MB)
+        run: |
+          npm run build
+          node -e '
+            const fs = require("node:fs");
+            const stat = fs.statSync("main.js");
+            const cssStat = fs.statSync("styles.css");
+            if (stat.size >= 5 * 1024 * 1024) {
+              throw new Error(`main.js (${stat.size} bytes) exceeds 5 MB Obsidian Sync limit`);
+            }
+            console.log(`Verified build: main.js=${stat.size} bytes, styles.css=${cssStat.size} bytes`);
+          '
+
   unit-tests:
     name: Plugin & Web Unit Tests
     runs-on: ubuntu-latest

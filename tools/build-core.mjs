@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const local = join(root, 'target/rust-1.100.1/bin/cargo.exe')
@@ -48,7 +49,8 @@ mkdirSync(output, { recursive: true })
 const banner = '// 由 tools/build-core.mjs 生成，修改源文件后重新构建。\n'
 writeFileSync(join(output, 'bindings.js'), banner + js)
 const worker = build('crates/web-core/worker.js', 'iife')
+const packed = gzipSync(bytes, { level: 9 })
 writeFileSync(join(output, 'module.js'), banner
   + 'export const workerSource = ' + JSON.stringify(worker) + '\n'
-  + 'export const wasmBase64 = ' + JSON.stringify(bytes.toString('base64')) + '\n')
-console.log('web/generated 已更新，内嵌 WASM ' + bytes.byteLength + ' 字节')
+  + 'export const wasmGzipBase64 = ' + JSON.stringify(packed.toString('base64')) + '\n')
+console.log('web/generated 已更新，内嵌 WASM ' + bytes.byteLength + ' 字节（gzip ' + packed.byteLength + ' 字节）')

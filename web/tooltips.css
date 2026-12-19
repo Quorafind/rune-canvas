@@ -1,7 +1,7 @@
 /* 提示独立于各工具条的滚动区域，也不参与画布点击和命中测试。 */
-.rc-studio .rc-tooltip,
-.rc-studio .rc-tooltip * {
-  pointer-events:none !important;
+.rc-studio.rc-studio .rc-tooltip,
+.rc-studio.rc-studio .rc-tooltip * {
+  pointer-events:none;
   user-select:none;
   -webkit-user-select:none;
 }

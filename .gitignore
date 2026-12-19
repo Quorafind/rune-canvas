@@ -1,5 +1,7 @@
 /target/
 /.upstream/
-/web/generated/
+/web/generated/surface.js
 /dist/
 /node_modules/
+/main.js
+/styles.css

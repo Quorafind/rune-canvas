@@ -69,8 +69,7 @@
 .rc-studio .rc-note .rc-md-line[data-kind=quote][data-depth="2"] {margin-inline-start:12px}
 .rc-studio .rc-note .rc-md-line[data-kind=quote][data-depth="3"] {margin-inline-start:24px}
 .rc-studio .rc-note .rc-md-line[data-kind=list] {
-  padding-inline-start:1.1em;
-  text-indent:-1.1em;
+  padding-inline-start:0.5em;
 }
 .rc-studio .rc-note .rc-md-line[data-kind=list][data-depth="1"],
 .rc-studio .rc-note .rc-md-line[data-kind=task][data-depth="1"] {
@@ -82,8 +81,7 @@
 }
 .rc-studio .rc-note .rc-md-line[data-kind=task] {
   line-height:1.85;
-  padding-inline-start:24px;
-  text-indent:-24px;
+  padding-inline-start:2px;
 }
 /* Obsidian 全量 Callout 配色体系（13 类内置标注块） */
 .rc-studio .rc-note .rc-md-line:is([data-kind=callout-header],[data-kind=callout-body]) {
@@ -159,14 +157,11 @@
 }
 .rc-studio .rc-note .rc-md-link {
   color:var(--rc-accent,#22675e);
-  text-decoration:underline;
-  text-underline-offset:.19em;
+  border-bottom:1px solid currentColor;
 }
 .rc-studio .rc-note .rc-md-wikilink {
   color:#6246ea;
-  text-decoration:underline;
-  text-decoration-color:#6246ea88;
-  text-underline-offset:.19em;
+  border-bottom:1px solid #6246ea88;
 }
 .rc-studio .rc-note .rc-md-tag {
   display:inline-block;
@@ -201,8 +196,6 @@
   background:#eaf2ef;
   padding:.09em .26em;
   border-radius:4px;
-  box-decoration-break:clone;
-  -webkit-box-decoration-break:clone;
 }
 .rc-studio .rc-note .rc-md-line[data-kind=code] {
   padding:0 10px;
@@ -242,7 +235,6 @@
   border-radius:4px;
   box-shadow:none;
   background:#fff;
-  text-indent:0;
   cursor:pointer;
   transition:background .15s ease,border-color .15s ease,transform .15s ease;
 }
@@ -277,21 +269,21 @@
   display:block;width:100%;height:1.5px;background:#d4deda;font-size:0;overflow:hidden;
 }
 /* Obsidian 无 iframe 原生 Live Preview 挂载容器适配 */
-.rc-studio .rc-native-note {
+.rc-studio.rc-studio .rc-native-note.markdown-embed {
   position:relative;
   width:100%;
   height:100%;
-  border:0 !important;
-  margin:0 !important;
-  padding:0 !important;
-  background:transparent !important;
+  border:0;
+  margin:0;
+  padding:0;
+  background:transparent;
   overflow:hidden;
   text-align:start;
 }
-.rc-studio .rc-native-note .markdown-embed-content {
+.rc-studio.rc-studio .rc-native-note.markdown-embed .markdown-embed-content {
   width:100%;
   height:100%;
-  max-height:none !important;
+  max-height:none;
   overflow:hidden;
   padding:16px 18px;
 }
@@ -310,10 +302,10 @@
   height:100%;
   background:transparent;
 }
-.rc-studio .rc-native-note .markdown-preview-sizer,
-.rc-studio .rc-native-note .cm-sizer {
-  min-height:0 !important;
-  padding-bottom:0 !important;
+.rc-studio.rc-studio .rc-native-note .markdown-preview-sizer,
+.rc-studio.rc-studio .rc-native-note .cm-sizer {
+  min-height:0;
+  padding-bottom:0;
 }
 .rc-studio .rc-note .rc-md-box:enabled:hover {border-color:#22675e;transform:scale(1.08)}
 .rc-studio .rc-note .rc-md-box:enabled:active {transform:scale(.92)}
@@ -324,7 +316,6 @@
 .rc-studio .rc-note .rc-md-line.rc-md-source {
   padding-inline:0;
   border:none;
-  text-indent:0;
   background:#22675e0a;
 }
 .rc-studio .rc-note .rc-md-source .rc-md-mark {display:inline;color:#587970}

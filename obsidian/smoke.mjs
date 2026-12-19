@@ -129,6 +129,8 @@ mock.module("obsidian", () => ({
   normalizePath: (path) => path.replaceAll("\\", "/"),
   arrayBufferToBase64: (bytes) => Buffer.from(bytes).toString("base64"),
   base64ToArrayBuffer: (data) => Uint8Array.from(Buffer.from(data, "base64")).buffer,
+  loadMermaid: async () => (await import("mermaid")).default,
+  loadPdfJs: async () => import("pdfjs-dist/legacy/build/pdf.mjs"),
 }));
 mock.module("../web/studio.js", () => ({
   mount: (root, host) => ({

@@ -1,15 +1,15 @@
 /* Rune 负责几何和线条。图片、视频、文本及原生数据库保留各自的输入与解码器。 */
-.rc-studio canvas.rc-rune-surface,.rc-studio canvas.rc-image-atlas{
-  position:absolute!important;inset:0!important;display:block;width:100%!important;height:100%!important;
-  max-width:none!important;max-height:none!important;pointer-events:none!important;border:0!important;
+.rc-studio.rc-studio canvas.rc-rune-surface,.rc-studio.rc-studio canvas.rc-image-atlas{
+  position:absolute;inset:0;display:block;width:100%;height:100%;
+  max-width:none;max-height:none;pointer-events:none;border:0;
 }
-.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-nodes>.rc-node:not(.rc-shape){
-  background-color:transparent!important;box-shadow:none!important;
+.rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-nodes>.rc-node:not(.rc-shape){
+  background-color:transparent;box-shadow:none;
 }
-.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-nodes>.rc-node:not(.rc-shape,.rc-file,.rc-embed)::after,
-.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-nodes>.rc-node>.rc-node-body>.rc-text-accent,
-.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-wires>path:not(.rc-link-hit),
-.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-wires>polygon{display:none!important}
+.rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-nodes>.rc-node:not(.rc-shape,.rc-file,.rc-embed)::after,
+.rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-nodes>.rc-node>.rc-node-body>.rc-text-accent,
+.rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-wires>path:not(.rc-link-hit),
+.rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-wires>polygon{display:none}
 .rc-studio .rc-draw-node,.rc-studio .rc-draw-node .rc-node-body{border-radius:0;box-shadow:none;overflow:visible}
 .rc-studio .rc-draw-node:not(.rc-selected)::after{border:0}
 .rc-studio svg.rc-draw-file{display:block;max-width:none;overflow:visible;pointer-events:none}
@@ -32,5 +32,5 @@
 .rc-studio .rc-node:is(.rc-file,.rc-embed):not(.rc-draw-node).rc-selected::after{
   box-shadow:inset 0 0 0 calc(1.8 * var(--rc-unit,1px)) var(--rc-accent);
 }
-.rc-studio .rc-stage.rc-navigating>.rc-world>.rc-nodes>.rc-node::after{transition:none!important}
+.rc-studio.rc-studio .rc-stage.rc-navigating>.rc-world>.rc-nodes>.rc-node::after{transition:none}
 .rc-studio .rc-stage.rc-navigating>.rc-world{will-change:transform}

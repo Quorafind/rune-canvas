@@ -5,13 +5,15 @@
   font:14px/1.5 Inter,"Microsoft YaHei UI","PingFang SC",system-ui,sans-serif; color-scheme:light;
 }
 .rc-studio * { box-sizing:border-box }
-.rc-studio [hidden] {display:none !important}
+.rc-studio.rc-studio [hidden],
+.rc-studio.rc-studio .rc-chrome[hidden],
+.rc-studio.rc-studio .rc-btn[hidden] {display:none}
 .rc-studio .rc-stage { position:absolute;inset:0;overflow:hidden;touch-action:none;background-image:radial-gradient(circle,#bdc9c4 1px,transparent 1.25px);background-size:20px 20px;outline:none }
 .rc-studio .rc-stage:focus-visible {outline:none}
 .rc-studio .rc-world,.rc-studio .rc-nodes,.rc-studio .rc-wires,.rc-studio .rc-ink-layer,.rc-studio .rc-floating {
   position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;transform-origin:0 0;pointer-events:none
 }
-.rc-studio svg.rc-wires,.rc-studio svg.rc-ink-layer,.rc-studio svg.rc-floating {max-width:none;max-height:none;overflow:visible!important}
+.rc-studio.rc-studio svg.rc-wires,.rc-studio.rc-studio svg.rc-ink-layer,.rc-studio.rc-studio svg.rc-floating {max-width:none;max-height:none;overflow:visible}
 .rc-studio .rc-wires text,.rc-studio .rc-floating text {font-family:inherit}
 .rc-studio .rc-link-hit {pointer-events:stroke;cursor:pointer}
 .rc-studio .rc-node {
@@ -49,15 +51,15 @@
 .rc-studio .rc-file-message {display:grid;place-content:center;gap:7px;height:100%;white-space:pre-wrap;font-size:13px;color:var(--rc-dim);text-align:center;word-break:break-word}
 .rc-studio .rc-knob {pointer-events:all;cursor:crosshair}
 .rc-studio .rc-resize {pointer-events:all;cursor:nwse-resize}
-.rc-studio .rc-stage.rc-drawing,.rc-studio .rc-stage.rc-drawing * {cursor:crosshair!important}
-.rc-studio .rc-stage.rc-hand,.rc-studio .rc-stage.rc-hand * {cursor:grab!important}
-.rc-studio .rc-stage.rc-panning,.rc-studio .rc-stage.rc-panning * {cursor:grabbing!important}
+.rc-studio.rc-studio .rc-stage.rc-drawing,.rc-studio.rc-studio .rc-stage.rc-drawing * {cursor:crosshair}
+.rc-studio.rc-studio .rc-stage.rc-hand,.rc-studio.rc-studio .rc-stage.rc-hand * {cursor:grab}
+.rc-studio.rc-studio .rc-stage.rc-panning,.rc-studio.rc-studio .rc-stage.rc-panning * {cursor:grabbing}
 .rc-studio .rc-stage.rc-drawing .rc-node,.rc-studio .rc-stage.rc-hand .rc-node {pointer-events:none}
 .rc-studio .rc-glass {display:flex;align-items:center;gap:4px;padding:5px;box-shadow:0 3px 14px #2131301c,0 1px 2px #21313008;border-radius:15px;border:1px solid var(--rc-line);background:white}
 .rc-studio .rc-chrome {position:absolute;z-index:5}
 .rc-studio .rc-btn {
   display:inline-flex;align-items:center;justify-content:center;gap:7px;flex:none;
-  min-height:0;width:36px;height:36px;margin:0;padding:0;line-height:1;
+  min-height:0;width:36px;height:36px;margin:0;padding:0;
   line-height:1.2;font-family:inherit;font-size:13px;font-weight:500;
   box-shadow:none;border:0;border-radius:10px;background:transparent;color:var(--rc-ink);
   transition:background .15s,color .15s,transform .15s;cursor:pointer;white-space:nowrap;
@@ -170,11 +172,11 @@
   .rc-studio .rc-zoom {max-width:calc(100% - 20px);overflow-x:auto;scrollbar-width:none}
   .rc-studio .rc-colors {max-width:calc(100% - 20px)}
 }
-@media (prefers-reduced-motion:reduce){.rc-studio *{transition:none!important}}
+@media (prefers-reduced-motion:reduce){.rc-studio.rc-studio *{transition:none}}
 .rc-shape-svg {position:absolute;inset:0;display:block;width:100%;height:100%;overflow:visible;pointer-events:none}
 .rc-studio .rc-colors.rc-colors-above {top:auto}
 .rc-studio .rc-colors.rc-colors-below {bottom:auto}
-.rc-obsidian-content {padding:0!important;overflow:hidden!important}
+.workspace-leaf-content .view-content.rc-obsidian-content {padding:0;overflow:hidden}
 .rc-obsidian-root {width:100%;height:100%}
 .rc-ask-path-input {width:100%}
 .rc-settings-number {width:7em}

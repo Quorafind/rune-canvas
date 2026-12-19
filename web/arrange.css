@@ -148,5 +148,5 @@
 }
 @media (prefers-reduced-motion:reduce) {
   .rc-studio .rc-arrange .rc-ar-panel {animation:none}
-  .rc-studio .rc-arrange * {transition:none!important}
+  .rc-studio.rc-studio .rc-arrange * {transition:none}
 }

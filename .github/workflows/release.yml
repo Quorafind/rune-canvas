@@ -99,13 +99,13 @@ jobs:
       - name: Run official Obsidian ESLint CI
         run: npm run lint
 
-      - name: Build offline WASM modules
-        run: |
-          bun tools/build-core.mjs
-          bun tools/build-surface.mjs
+      - name: Build Obsidian plugin (reproducible pure-Node build)
+        run: npm run build
 
-      - name: Build Web & Obsidian bundles
-        run: bun tools/build.mjs
+      - name: Build offline Rune surface WASM & standalone Web bundle
+        run: |
+          bun tools/build-surface.mjs
+          npm run build:web
 
       - name: Run full JS tests & Obsidian bundle smoke test
         run: |
@@ -119,9 +119,9 @@ jobs:
           mkdir -p release-assets
           cp docs/THIRD-PARTY.txt dist/obsidian/rune-canvas/THIRD-PARTY.txt
           cp docs/THIRD-PARTY.txt dist/web/THIRD-PARTY.txt
-          cp dist/obsidian/rune-canvas/main.js release-assets/main.js
-          cp dist/obsidian/rune-canvas/manifest.json release-assets/manifest.json
-          cp dist/obsidian/rune-canvas/styles.css release-assets/styles.css
+          cp main.js release-assets/main.js
+          cp manifest.json release-assets/manifest.json
+          cp styles.css release-assets/styles.css
           (cd dist/obsidian && zip -r ../../release-assets/Rune-Canvas-Obsidian.zip rune-canvas)
           (cd dist/web && zip -r ../../release-assets/Rune-Canvas-Web.zip .)
 
