@@ -1,5 +1,5 @@
 .rc-studio {
-  --rc-paper:#f6f7f4;--rc-ink:#213130;--rc-dim:#6c7976;--rc-accent:#22675e;--rc-line:#dadfdb;--rc-current:#22675e;
+  --rc-paper:#f6f7f4;--rc-card:white;--rc-ink:#213130;--rc-dim:#6c7976;--rc-accent:#22675e;--rc-line:#dadfdb;--rc-current:#22675e;
   display:block; position:relative; isolation:isolate; overflow:hidden; width:100%;height:100%;min-height:170px;
   background:var(--rc-paper);color:var(--rc-ink);outline:none;user-select:none;container-type:size;
   font:14px/1.5 Inter,"Microsoft YaHei UI","PingFang SC",system-ui,sans-serif; color-scheme:light;
@@ -18,7 +18,7 @@
 .rc-studio .rc-link-hit {pointer-events:stroke;cursor:pointer}
 .rc-studio .rc-node {
   position:absolute;pointer-events:auto;border-radius:14px;box-shadow:0 3px 13px #21313014;
-  background:white;cursor:move;transition:box-shadow .18s ease;
+  background:var(--rc-card,white);cursor:move;transition:box-shadow .18s ease;
 }
 .rc-studio .rc-node::after {content:'';position:absolute;inset:0;border:1px solid var(--outline,var(--rc-line));border-radius:inherit;pointer-events:none;transition:border-color .2s ease}
 .rc-studio .rc-node:hover {box-shadow:0 6px 22px #21313025}
@@ -41,8 +41,8 @@
 .rc-studio .rc-group.rc-has-bg .rc-fold {background:#ffffffe8;padding:1px 8px;border-radius:7px}
 .rc-studio .rc-text-accent {position:absolute;top:21px;left:0;width:3.5px;height:28px;border-radius:2px;pointer-events:none}
 .rc-studio .rc-annotation {position:absolute;inset:0;overflow:hidden}
-.rc-studio .rc-md-header {height:44px;padding:16px 18px 0;display:flex;align-items:center;gap:6px;color:var(--rc-accent);font-size:12.5px}
-.rc-studio .rc-md-header+.rc-annotation {top:32px}
+.rc-studio .rc-md-header {height:34px;padding:10px 18px 0;display:flex;align-items:center;gap:6px;color:var(--rc-accent);font-size:12.5px}
+.rc-studio .rc-md-header+.rc-annotation {top:34px}
 .rc-studio .rc-link-card {display:flex;gap:13px;align-items:center;height:100%;padding:18px}
 .rc-studio .rc-link-card .rc-ico {display:grid;place-items:center;width:39px;height:39px;border-radius:11px;color:var(--rc-accent);background:#e5efec;flex:none}
 .rc-studio .rc-link-card div {min-width:0}
@@ -83,7 +83,6 @@
 .rc-studio .rc-status::before {content:'';width:6px;height:6px;border-radius:50%;background:var(--rc-accent)}
 .rc-studio .rc-status.rc-dirty::before {background:#bf713d}
 .rc-studio .rc-admin {right:22px;top:20px}
-.rc-studio .rc-btn.rc-save {width:auto;padding:0 15px}
 .rc-studio .rc-count {bottom:41px;left:26px;font-size:12px;color:var(--rc-dim);pointer-events:none}
 .rc-studio .rc-tools {bottom:25px;left:50%;transform:translateX(-50%);max-width:calc(100% - 28px);overflow-x:auto;scrollbar-width:none}
 .rc-studio .rc-tools::-webkit-scrollbar {display:none}
@@ -154,9 +153,9 @@
 @container (max-width:590px) {
   .rc-studio .rc-document {top:10px;left:9px}
   .rc-studio .rc-admin {top:10px;right:9px;gap:0}
-  .rc-studio .rc-save-label,.rc-studio .rc-admin .rc-divider {display:none}
+  .rc-studio .rc-admin .rc-divider {display:none}
   .rc-studio .rc-format {display:none}
-  .rc-studio .rc-admin .rc-btn,.rc-studio .rc-btn.rc-save {width:32px;padding:0}
+  .rc-studio .rc-admin .rc-btn {width:32px;padding:0}
   .rc-studio .rc-popup .rc-btn.rc-save {width:auto;padding:0 16px}
   .rc-studio .rc-menu {top:63px;left:10px}
   .rc-studio .rc-zoom {bottom:68px;right:10px}
@@ -178,6 +177,50 @@
 .rc-studio .rc-colors.rc-colors-below {bottom:auto}
 .workspace-leaf-content .view-content.rc-obsidian-content {padding:0;overflow:hidden}
 .rc-obsidian-root {width:100%;height:100%}
+/* Obsidian 插件宿主下对齐主题与暗色模式变量，避免卡片白底与宿主 Live Preview 冲突 */
+.rc-obsidian-root.rc-studio,
+.rc-note-surface .rc-studio {
+  --rc-paper:var(--background-secondary,#f6f7f4);
+  --rc-card:var(--background-primary,white);
+  --rc-ink:var(--text-normal,#213130);
+  --rc-dim:var(--text-muted,#6c7976);
+  --rc-line:var(--background-modifier-border,#dadfdb);
+  color-scheme:inherit;
+}
+.rc-obsidian-root.rc-studio .rc-stage,
+.rc-note-surface .rc-studio .rc-stage {
+  background-image:radial-gradient(circle,color-mix(in srgb,var(--rc-dim) 45%,transparent) 1px,transparent 1.25px);
+}
+.rc-obsidian-root.rc-studio .rc-glass {
+  background:var(--background-primary,white);
+  border-color:var(--rc-line);
+}
+.rc-obsidian-root.rc-studio .rc-btn:hover {
+  background:var(--background-modifier-hover,#e9f0ed);
+}
+.rc-obsidian-root.rc-studio .rc-brushes {
+  background:var(--background-secondary,#f1f4f2);
+}
+.rc-obsidian-root.rc-studio .rc-custom .rc-hex,
+.rc-obsidian-root.rc-studio .rc-prompt-input {
+  background:var(--background-primary,white);
+  border-color:var(--rc-line);
+  color:var(--rc-ink);
+}
+.theme-dark .rc-obsidian-root.rc-studio .rc-node,
+.theme-dark .rc-note-surface .rc-studio .rc-node {
+  box-shadow:0 3px 16px rgba(0,0,0,.32);
+}
+.theme-dark .rc-obsidian-root.rc-studio .rc-node:hover {
+  box-shadow:0 6px 24px rgba(0,0,0,.44);
+}
+.theme-dark .rc-obsidian-root.rc-studio .rc-glass {
+  box-shadow:0 6px 24px rgba(0,0,0,.38);
+}
+.theme-dark .rc-obsidian-root.rc-studio .rc-format,
+.theme-dark .rc-obsidian-root.rc-studio .rc-link-card .rc-ico {
+  background:var(--background-modifier-hover,#2b3a38);
+}
 .rc-ask-path-input {width:100%}
 .rc-settings-number {width:7em}
 .rune-drop-confirm {position:absolute;display:flex;align-items:center;gap:4px;padding:5px;border-radius:11px;background:#fff;max-width:calc(100% - 16px);box-shadow:0 4px 20px #16292740;z-index:28;pointer-events:auto}

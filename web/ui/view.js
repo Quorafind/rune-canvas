@@ -289,7 +289,7 @@ export function createView(root,s,host,core,actions) {
     const color=colorOf(node.color,group?'#478881':'#dadfdb')
     el.style.setProperty('--outline','color-mix(in srgb,'+color+' 52%,var(--rc-line))')
     el.style.backgroundColor=isDrawing(node)?'transparent':group ? 'color-mix(in srgb,'+color+' 8%,transparent)' :
-      node.color ? 'color-mix(in srgb,'+color+' 5%,white)' : 'white'
+      node.color ? 'color-mix(in srgb,'+color+' 8%,var(--rc-card,white))' : 'var(--rc-card,white)'
     if(entry.title) {
       entry.title.textContent=node.label||'分组'
       const folded=s.collapsed.has(node.id)

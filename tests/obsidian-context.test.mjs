@@ -9,6 +9,8 @@ class Row {
   setSection(value) { this.section = value; return this; }
   setWarning(value) { this.warning = value; return this; }
   setDisabled(value) { this.disabled = value; return this; }
+  setIsLabel(value) { this.isLabel = value; return this; }
+  setSubmenu() { this.submenu = new Menu(); return this.submenu; }
   onClick(callback) { this.click = callback; return this; }
 }
 class Menu {
@@ -40,7 +42,7 @@ const loader = registerHooks({
     return next(specifier, context);
   },
 });
-const { showCanvasMenu, installCanvasMenus } = await import("../obsidian/context-menu.js")
+const { showCanvasMenu, populateMenu, revealFileInExplorer, installCanvasMenus } = await import("../obsidian/context-menu.js")
   .finally(() => loader.deregister());
 
 function setup() {
@@ -174,8 +176,78 @@ test("保留插入当前画布，切换文档或同名文件被替换时拒绝�
   assert.equal(inserts.length, 1);
   const stale = new obsidian.Menu();
   emit("file-menu", stale, board, "file-explorer-context-menu");
+  assert.equal(stale.rows[0].title, "Rune Canvas");
+  assert.deepEqual(stale.rows[0].submenu.rows.map((r) => r.title), ["用 Rune Canvas 打开", "作为子画布插入当前画布"]);
   create(board.path);
-  await stale.rows[0].click();
+  await stale.rows[0].submenu.rows[0].click();
   assert.equal(opens.length, 0);
   assert.match(obsidian.notices.at(-1), /重新选择/);
+});
+
+test("原生菜单递归支持 setSubmenu，并在不支持 setSubmenu 的宿主上降级为分组标题加平铺项", async () => {
+  const calls = [];
+  const items = [
+    {
+      title: "插入",
+      icon: "plus",
+      submenu: [
+        { title: "公式", icon: "sigma", run: () => calls.push("formula") },
+        null,
+        { title: "图表", icon: "workflow", run: () => calls.push("mermaid") },
+      ],
+    },
+  ];
+  const modern = showCanvasMenu({}, { preventDefault() {} }, items);
+  assert.equal(modern.rows.length, 1);
+  assert.equal(modern.rows[0].title, "插入");
+  assert.deepEqual(modern.rows[0].submenu.rows.map((r) => r?.title ?? null), ["公式", null, "图表"]);
+  await modern.rows[0].submenu.rows[0].click();
+  assert.deepEqual(calls, ["formula"]);
+
+  const legacyRows = [];
+  const legacyMenu = {
+    addItem(fn) {
+      const row = {
+        setTitle(v) { this.title = v; return this; },
+        setIcon(v) { this.icon = v; return this; },
+        setIsLabel(v) { this.isLabel = v; return this; },
+        onClick(cb) { this.click = cb; return this; },
+      };
+      fn(row);
+      legacyRows.push(row);
+    },
+    addSeparator() { legacyRows.push(null); },
+  };
+  populateMenu(legacyMenu, items);
+  assert.equal(legacyRows[0].title, "插入");
+  assert.equal(legacyRows[0].isLabel, true);
+  assert.deepEqual(legacyRows.slice(1).map((r) => r?.title ?? null), ["公式", null, "图表"]);
+  await legacyRows[3].click();
+  assert.deepEqual(calls, ["formula", "mermaid"]);
+});
+
+test("revealFileInExplorer 优先定位已有文件列表，缺失时在左侧栏自动打开并高亮文件", async () => {
+  const revealed = [];
+  const target = new obsidian.TFile("文档/架构.canvas");
+  const leaf = {
+    view: { revealInFolder: (file) => revealed.push(["reveal", file.path]) },
+    async setViewState(state) { revealed.push(["state", state.type]); },
+  };
+  const app = {
+    workspace: {
+      leaves: [leaf],
+      getLeavesOfType: (type) => (type === "file-explorer" ? app.workspace.leaves : []),
+      getLeftLeaf: () => leaf,
+      async revealLeaf(l) { revealed.push(["leaf", l === leaf]); },
+    },
+  };
+  await revealFileInExplorer(app, target);
+  assert.deepEqual(revealed, [["leaf", true], ["reveal", target.path]]);
+
+  revealed.length = 0;
+  app.workspace.leaves = [];
+  await revealFileInExplorer(app, target);
+  assert.deepEqual(revealed, [["state", "file-explorer"], ["leaf", true], ["reveal", target.path]]);
+
+  await assert.rejects(revealFileInExplorer(app, null), /尚未保存/);
 });

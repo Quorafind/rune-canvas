@@ -4,10 +4,10 @@ import { clamp } from './geometry.js'
 // 每个宿主文档只有一个右键菜单，独立的画中画窗口互不干扰。
 const active = new WeakMap()
 const aliases = {
-  link:'link',image:'import',workflow:'mermaid','file-text':'file',
+  link:'link',image:'import',workflow:'mermaid','file-text':'file',plus:'plus',
   maximize:'fit',settings:'settings',pencil:'pen',copy:'duplicate',
   group:'group',ungroup:'ungroup','bring-to-front':'front','send-to-back':'back',
-  'trash-2':'delete','arrow-left':'start','arrow-right':'end',
+  'trash-2':'delete','arrow-left':'start','arrow-right':'end','chevron-right':'right',
 }
 const paths = {
   'file-plus-2':'M5 3H14L19 8V21H5Z M14 3V8H19 M9 14H15 M12 11V17',
@@ -19,6 +19,9 @@ const paths = {
   'layout-grid':'M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z',
   'list-checks':'M3 6L5 8L8 4 M3 12L5 14L8 10 M3 18L5 20L8 16 M12 6H21M12 12H21M12 18H21',
   palette:'M12 3C6 3 2 7 2 12C2 18 7 21 12 21C15 21 15 19 14 18C12 16 14 14 16 14H19C23 14 23 9 19 6Q16 3 12 3Z M7 12h.5M9 8h.5M13 7h.5M17 9h.5',
+  layers:'M12 3L21 8L12 13L3 8Z M3 13L12 18L21 13 M3 17L12 22L21 17',
+  'folder-search':'M3 6H10L12 8H21V19H3Z M10.5 13.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M14.8 15.3L17 17.5',
+  database:'M4 6a8 3 0 1 0 16 0a8 3 0 1 0 -16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0',
 }
 function menuIcon(doc, name) {
   if (Object.hasOwn(aliases,name)) return icon(doc,aliases[name],17)
@@ -55,20 +58,14 @@ export function showContextMenu(root,event,items,signal) {
     return Object.assign(noop,{hide:noop})
   }
   const returnTo=doc.activeElement
-  const menu=append(root,'rc-context-menu',null,'div')
-  menu.dataset.interactive=''
-  menu.tabIndex=-1
-  menu.setAttribute('role','menu')
-  menu.setAttribute('aria-label','画布操作')
-  const enabled=[]
   const controller=new win.AbortController()
-  let current=-1, divider=false
+  const panels=[]
   const close=()=>{
     if(controller.signal.aborted)return
     controller.abort()
     if(active.get(doc)===close)active.delete(doc)
     signal?.removeEventListener('abort',close)
-    menu.remove()
+    while(panels.length)panels.pop().remove()
   }
   close.hide=close
   active.set(doc,close)
@@ -78,73 +75,173 @@ export function showContextMenu(root,event,items,signal) {
     const target=returnTo && root.contains(returnTo) ? returnTo : root
     target.focus?.({preventScroll:true})
   }
-  function choose(index,scroll=true) {
-    if(!enabled.length)return
-    if(current>=0)enabled[current].tabIndex=-1
-    current=(index+enabled.length)%enabled.length
-    const selected=enabled[current]
-    selected.tabIndex=0
-    selected.focus({preventScroll:true})
-    if(!scroll)return
-    // 只滚动菜单本身，不把宿主的工作区或分栏一起滚走。
-    const from=selected.offsetTop, to=from+selected.offsetHeight
-    if(from<menu.scrollTop)menu.scrollTop=from
-    else if(to>menu.scrollTop+menu.clientHeight)menu.scrollTop=to-menu.clientHeight
-  }
-  for(const item of items){
-    if(!item){
-      divider=Boolean(menu.childElementCount)
-      continue
+
+  const rect=root.getBoundingClientRect()
+  const viewportWidth=root.clientWidth||rect.width
+  const viewportHeight=root.clientHeight||rect.height
+  const kx=rect.width?(root.offsetWidth||viewportWidth)/rect.width:1
+  const ky=rect.height?(root.offsetHeight||viewportHeight)/rect.height:1
+
+  function buildPanel(list, label, parentTrigger = null, onBack = null) {
+    const menu=append(root, parentTrigger ? 'rc-context-menu rc-context-submenu' : 'rc-context-menu', null, 'div')
+    panels.push(menu)
+    menu.dataset.interactive=''
+    menu.tabIndex=-1
+    menu.setAttribute('role','menu')
+    menu.setAttribute('aria-label',label)
+    const enabled=[]
+    let current=-1, divider=false, childClose=null, childTrigger=null
+
+    function closeChild(refocus = false) {
+      if (!childClose) return
+      const trigger = childTrigger
+      const fn = childClose
+      childClose = null
+      childTrigger = null
+      trigger?.setAttribute('aria-expanded','false')
+      fn()
+      if (refocus) trigger?.focus({preventScroll:true})
     }
-    if(divider){
-      append(menu,'rc-context-separator').setAttribute('role','separator')
-      divider=false
+
+    function choose(index,scroll=true) {
+      if(!enabled.length)return
+      if(current>=0)enabled[current].tabIndex=-1
+      current=(index+enabled.length)%enabled.length
+      const selected=enabled[current]
+      selected.tabIndex=0
+      selected.focus({preventScroll:true})
+      if(!scroll)return
+      // 只滚动菜单本身，不把宿主的工作区或分栏一起滚走。
+      const from=selected.offsetTop, to=from+selected.offsetHeight
+      if(from<menu.scrollTop)menu.scrollTop=from
+      else if(to>menu.scrollTop+menu.clientHeight)menu.scrollTop=to-menu.clientHeight
     }
-    const button=append(menu,'rc-context-item',null,'button')
-    button.type='button';button.tabIndex=-1
-    button.dataset.icon=item.icon||'more'
-    button.dataset.danger=String(Boolean(item.danger))
-    button.setAttribute('role','menuitem')
-    button.setAttribute('aria-label',item.title)
-    button.title=item.title
-    button.append(menuIcon(doc,item.icon))
-    append(button,'rc-context-text',item.title,'span')
-    button.disabled=Boolean(item.disabled||typeof item.run!=='function')
-    button.setAttribute('aria-disabled',String(button.disabled))
-    if(button.disabled)continue
-    const index=enabled.push(button)-1
-    button.onpointermove=e=>{
-      if(e.pointerType!=='touch' && index!==current)choose(index,false)
+
+    function openSubmenu(trigger, item, focusFirst = false) {
+      if (childTrigger === trigger && childClose) {
+        if (focusFirst) childClose.focusFirst?.()
+        return
+      }
+      closeChild(false)
+      const sub = buildPanel(item.submenu, item.title, trigger, () => closeChild(true))
+      const parentLeft = Number.parseFloat(menu.style.left) || 0
+      const parentTop = Number.parseFloat(menu.style.top) || 0
+      const margin = Math.min(8, viewportWidth / 8)
+      const subW = sub.menu.offsetWidth, subH = sub.menu.offsetHeight
+      const rightX = parentLeft + menu.offsetWidth - 2
+      const leftX = parentLeft - subW + 2
+      const x = rightX + subW <= viewportWidth - margin ? rightX
+        : leftX >= margin ? leftX
+        : clamp(rightX, margin, Math.max(margin, viewportWidth - subW - margin))
+      const rawY = parentTop + trigger.offsetTop - (menu.scrollTop || 0) - 5
+      const y = clamp(rawY, margin, Math.max(margin, viewportHeight - subH - margin))
+      sub.menu.style.left = x + 'px'
+      sub.menu.style.top = y + 'px'
+      trigger.setAttribute('aria-expanded','true')
+      childTrigger = trigger
+      childClose = Object.assign(() => sub.destroy(), { focusFirst: sub.focusFirst })
+      if (focusFirst) sub.focusFirst()
     }
-    button.onclick=e=>{
+
+    for(const item of list){
+      if(!item){
+        divider=Boolean(menu.childElementCount)
+        continue
+      }
+      const isSubmenu = Array.isArray(item.submenu)
+      if (isSubmenu && !item.submenu.some(Boolean)) continue
+      if(divider){
+        append(menu,'rc-context-separator').setAttribute('role','separator')
+        divider=false
+      }
+      const button=append(menu,'rc-context-item',null,'button')
+      button.type='button';button.tabIndex=-1
+      button.dataset.icon=item.icon||'more'
+      button.dataset.danger=String(Boolean(item.danger))
+      button.setAttribute('role','menuitem')
+      button.setAttribute('aria-label',item.title)
+      button.title=item.title
+      button.append(menuIcon(doc,item.icon))
+      append(button,'rc-context-text',item.title,'span')
+      if (isSubmenu) {
+        button.setAttribute('aria-haspopup','menu')
+        button.setAttribute('aria-expanded','false')
+        const arrow=append(button,'rc-context-chevron',null,'span')
+        arrow.append(icon(doc,'right',14))
+      }
+      button.disabled=Boolean(item.disabled||(!isSubmenu&&typeof item.run!=='function'))
+      button.setAttribute('aria-disabled',String(button.disabled))
+      if(button.disabled)continue
+      const index=enabled.push(button)-1
+      button.onpointermove=e=>{
+        if(e.pointerType!=='touch' && index!==current)choose(index,false)
+        if(e.pointerType!=='touch') {
+          if (isSubmenu) openSubmenu(button, item, false)
+          else closeChild(false)
+        }
+      }
+      button.onclick=e=>{
+        e.stopPropagation()
+        if(controller.signal.aborted || button.disabled)return
+        if (isSubmenu) {
+          openSubmenu(button, item, true)
+          return
+        }
+        restore()
+        item.run()
+      }
+      button._submenuItem = isSubmenu ? item : null
+    }
+
+    menu.onkeydown=e=>{
       e.stopPropagation()
-      if(controller.signal.aborted || button.disabled)return
-      restore()
-      item.run()
+      if(e.isComposing)return
+      if(e.key==='Tab'){restore();return}
+      e.preventDefault()
+      switch(e.key){
+        case 'Escape':
+          if (onBack) onBack()
+          else restore()
+          break
+        case 'ArrowLeft':
+          if (onBack) onBack()
+          break
+        case 'ArrowRight': {
+          const activeBtn = enabled[current]
+          if (activeBtn?._submenuItem) openSubmenu(activeBtn, activeBtn._submenuItem, true)
+          break
+        }
+        case 'ArrowDown':closeChild(false);choose(current+1);break
+        case 'ArrowUp':closeChild(false);choose(current-1);break
+        case 'Home':closeChild(false);choose(0);break
+        case 'End':closeChild(false);choose(enabled.length-1);break
+        case 'Enter':case ' ':
+          if(!e.repeat)enabled[current]?.click()
+          break
+      }
     }
+    menu.oncontextmenu=e=>{e.preventDefault();e.stopPropagation()}
+    menu.onpointerdown=menu.onkeyup=menu.onwheel=e=>e.stopPropagation()
+
+    function destroy() {
+      closeChild(false)
+      const idx = panels.indexOf(menu)
+      if (idx >= 0) panels.splice(idx, 1)
+      menu.remove()
+    }
+    function focusFirst() {
+      if(enabled.length)choose(0)
+      else menu.focus({preventScroll:true})
+    }
+    return { menu, destroy, focusFirst }
   }
 
-  menu.onkeydown=e=>{
-    e.stopPropagation()
-    if(e.isComposing)return
-    if(e.key==='Tab'){restore();return}
-    e.preventDefault()
-    switch(e.key){
-      case 'Escape':restore();break
-      case 'ArrowDown':choose(current+1);break
-      case 'ArrowUp':choose(current-1);break
-      case 'Home':choose(0);break
-      case 'End':choose(enabled.length-1);break
-      case 'Enter':case ' ':
-        if(!e.repeat)enabled[current]?.click()
-        break
-    }
-  }
-  menu.oncontextmenu=e=>{e.preventDefault();e.stopPropagation()}
-  menu.onpointerdown=menu.onkeyup=menu.onwheel=e=>e.stopPropagation()
+  const rootPanel = buildPanel(items, '画布操作')
+  const menu = rootPanel.menu
   const capture={capture:true,signal:controller.signal}
   const outside=e=>{
-    if(e.composedPath?.().includes(menu)||menu.contains(e.target))return
+    const path=e.composedPath?.()
+    if(panels.some(p => path?.includes(p) || p.contains(e.target)))return
     // Windows 在 pointerup 之后才派发同一次鼠标手势的 contextmenu。
     // 它先到达 document 捕获监听，不能把刚打开的菜单当作外部点击关闭。
     if(e.type==='contextmenu' && event.button===2 &&
@@ -159,17 +256,12 @@ export function showContextMenu(root,event,items,signal) {
   for(const type of ['blur','resize','pagehide'])win.addEventListener(type,close,{signal:controller.signal})
   doc.addEventListener('visibilitychange',()=>{if(doc.hidden)close()},{signal:controller.signal})
 
-  const rect=root.getBoundingClientRect()
-  const width=root.clientWidth||rect.width, height=root.clientHeight||rect.height
-  const kx=rect.width?(root.offsetWidth||width)/rect.width:1
-  const ky=rect.height?(root.offsetHeight||height)/rect.height:1
   const position=contextPosition({
     x:(event.clientX-rect.left)*kx-(root.clientLeft||0),
     y:(event.clientY-rect.top)*ky-(root.clientTop||0),
-  },{width,height},{width:menu.offsetWidth,height:menu.offsetHeight})
+  },{width:viewportWidth,height:viewportHeight},{width:menu.offsetWidth,height:menu.offsetHeight})
   menu.style.left=position.x+'px'
   menu.style.top=position.y+'px'
-  if(enabled.length)choose(0)
-  else menu.focus({preventScroll:true})
+  rootPanel.focusFirst()
   return close
 }

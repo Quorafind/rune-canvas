@@ -128,7 +128,7 @@ export function mount(root,host,core,navigation={}) {
       updatePreferences(defaults)
     },
     reset(){overrides={};updatePreferences(defaults)}
-  }, historyHooks)
+  }, historyHooks, Boolean(host.revealFile))
   async function refreshHistory(showLoading=false){
     if(!host.history||!ui.history||signal.aborted)return
     const req=++historyRequest, token=docGeneration
@@ -232,8 +232,9 @@ export function mount(root,host,core,navigation={}) {
     const chosen=selectedNodes()
     const items=canvasMenuItems({edge,target:node,count:chosen.length+s.selectedInk.size,
       groups:chosen.filter(n=>n.type==='group').length,canPaste:!!clipboard,vault:!!host.pickVaultFile,
-      canEdit:node&&!isDrawing(node)&&(node.type!=='file'||markdown(node)||isBase(node)||isCanvas(node)||specOf(node))},name=>{
-      if(generation===docGeneration&&!signal.aborted)return action(name,undefined,at)
+      canReveal:Boolean(host.revealFile),
+      canEdit:node&&!isDrawing(node)&&(node.type!=='file'||markdown(node)||isBase(node)||isCanvas(node)||specOf(node))},(name,val)=>{
+      if(generation===docGeneration&&!signal.aborted)return action(name,val,at)
     })
     repaint()
     contextMenu=host.contextMenu?host.contextMenu(event,items):showContextMenu(root,event,items,signal)
@@ -737,6 +738,7 @@ export function mount(root,host,core,navigation={}) {
       if(s.gesture)gestures.cancel()
       switch(name) {
         case 'new':case 'open':await replace(name==='open');break
+        case 'reveal-file':await host.revealFile?.(value??null);break
         case 'save':await save();break
         case 'save-as':await save(s.format,true);break
         case 'save-canvas':case 'save-excalidraw':case 'save-excalidraw.md':await save(name.slice(5),true);break
@@ -910,7 +912,7 @@ export function mount(root,host,core,navigation={}) {
       view.draw(true)
       if(active){enteredAt=win.performance.now();view.stage.focus({preventScroll:true})}
     },
-    isRecovered:()=>restored,isOwnDirty:()=>dirty,
+    isRecovered:()=>restored,isOwnDirty:()=>dirty,flushEdit:()=>view.blur(),
     updatePreferences,preferences:()=>({...s.preferences}),canAutoSave,saveAuto:()=>save(s.format,false,true),
     refreshHistory:()=>ui.opened==='history'?refreshHistory(false):undefined,restoreBoard}
 }

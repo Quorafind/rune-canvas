@@ -90,15 +90,16 @@ test("现代设置搜索与旧版渲染提供同样的控件，显示时不写�
     }
   }
   assert.equal(rows.filter((row) => row.heading).length, 4);
-  assert.equal(new Set(keys).size, 16);
+  assert.equal(new Set(keys).size, 17);
   assert(!keys.includes("confirmDiscard"));
+  assert.equal(modern.rows.find((row) => row.name === "关闭画布时自动保存").control.value, true);
   assert.deepEqual(modern.rows.map((row) => row.name), rows.filter((row) => !row.heading).map((row) => row.name));
   assert.match(modern.rows[0].desc, /临时设置优先/);
   assert.equal(modern.rows.find((row) => row.name === "网格间距").control.value, "160");
   assert.equal(modern.rows.find((row) => row.name === "默认画布格式").control.value, "excalidraw.md");
   assert.match(modern.rows.find((row) => row.name === "保存方式").desc, /未命名.*恢复.*冲突.*录音/);
   tab.display();
-  assert.equal(rows.length, 21);
+  assert.equal(rows.length, 22);
   assert.equal(writes.length, 0);
 });
 
@@ -114,7 +115,8 @@ test("只有空闲保存启用等待时间，切换选项只写入变动字段",
   await control("显示网格").change(false);
   assert.equal(control("吸附到网格").value, true);
   await control("排列顺序").change("reverse");
-  assert.deepEqual(writes, [{ saveMode: "idle" }, { saveMode: "blur" }, { gridVisible: false }, { order: "reverse" }]);
+  await control("关闭画布时自动保存").change(false);
+  assert.deepEqual(writes, [{ saveMode: "idle" }, { saveMode: "blur" }, { gridVisible: false }, { order: "reverse" }, { saveOnClose: false }]);
 });
 
 test("数字字段按共享边界取整，清空或无效输入不会改动已有设置", async () => {

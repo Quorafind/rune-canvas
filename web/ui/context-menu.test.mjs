@@ -150,7 +150,7 @@ test('所有约定图标均落为 SVG 路径，外部文字不解析成 HTML，�
   const {root,action,event}=setup()
   const keys=['file-plus-2','square-dashed','link','image','sigma','workflow','file-text','clipboard-paste','scan',
     'maximize','settings','pencil','copy','copy-plus','group','ungroup','layout-grid','list-checks','palette',
-    'bring-to-front','send-to-back','trash-2','arrow-left','arrow-right']
+    'bring-to-front','send-to-back','trash-2','arrow-left','arrow-right','plus','layers','folder-search','database']
   const raw='<b>标题</b>'
   const close=showContextMenu(root,event,keys.map(icon=>action(raw,icon)))
   for(const button of root.children[0].children){
@@ -160,4 +160,39 @@ test('所有约定图标均落为 SVG 路径，外部文字不解析成 HTML，�
   close.hide()
   showContextMenu(root,event,[null])
   assert.equal(root.children.length,0)
+})
+
+test('共享菜单支持子菜单展开、键盘左右返回与触发关闭全部层级',()=>{
+  const {root,doc,action,event,actions}=setup()
+  const close=showContextMenu(root,event,[
+    action('新建卡片','file-plus-2'),
+    {title:'插入',icon:'plus',submenu:[
+      action('LaTeX 公式','sigma'),
+      null,
+      action('Mermaid 图表','workflow'),
+    ]},
+  ])
+  const main=root.children[0]
+  assert.equal(root.children.length,1)
+  const trigger=main.children[1]
+  assert.equal(trigger.attrs['aria-haspopup'],'menu')
+  assert.equal(trigger.attrs['aria-expanded'],'false')
+  main.onkeydown({key:'ArrowDown',stopPropagation(){},preventDefault(){}})
+  main.onkeydown({key:'ArrowRight',stopPropagation(){},preventDefault(){}})
+  assert.equal(root.children.length,2)
+  assert.equal(trigger.attrs['aria-expanded'],'true')
+  const sub=root.children[1]
+  assert.equal(doc.activeElement,sub.children[0])
+  sub.onkeydown({key:'ArrowLeft',stopPropagation(){},preventDefault(){}})
+  assert.equal(root.children.length,1)
+  assert.equal(trigger.attrs['aria-expanded'],'false')
+  assert.equal(doc.activeElement,trigger)
+  trigger.click()
+  assert.equal(root.children.length,2)
+  const reopened=root.children[1]
+  reopened.onkeydown({key:'ArrowDown',stopPropagation(){},preventDefault(){}})
+  reopened.onkeydown({key:'Enter',stopPropagation(){},preventDefault(){}})
+  assert.deepEqual(actions,['Mermaid 图表'])
+  assert.equal(root.children.length,0)
+  close()
 })

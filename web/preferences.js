@@ -2,7 +2,7 @@
 export const defaults=Object.freeze({
   gridVisible:true,gridSnap:true,gridSize:20,smartGuides:true,snapObjects:true,
   guideTolerance:6,snapPorts:true,zoomToPointer:true,
-  saveMode:'manual',saveDelay:5,newFormat:'canvas',
+  saveMode:'manual',saveDelay:5,saveOnClose:true,newFormat:'canvas',
   gap:24,padding:24,columns:0,fit:true,order:'visual',
 })
 

@@ -11,7 +11,7 @@ import { createVaultHistory } from "./history.js";
 import { nestedHost } from "./nested.js";
 import { mountBase, openBase } from "./bases.js";
 import { mountNativeNote } from "./native-note.js";
-import { installCanvasMenus, showCanvasMenu } from "./context-menu.js";
+import { installCanvasMenus, populateMenu, revealFileInExplorer, showCanvasMenu } from "./context-menu.js";
 import { installNoteEmbeds } from "./note-embeds.js";
 import { renderNoteCanvas } from "./note-preview.js";
 import { DRAWING_MD, VaultDocument, boardStem, canInsert, isBoard, isPdf, newPath, safePath, vaultLink } from "./vault.js";
@@ -501,7 +501,7 @@ class CanvasView extends ItemView {
     if (!this.isReady()) throw new Error("画布未完成加载，无法保存");
     if (this.busy) throw new Error("文件操作进行中，请稍后再试");
     this.busy = true;
-    try {
+    const task = (async () => {
       const doc = this.document;
       const copy = as || !doc.source || format !== doc.format;
       const target = copy ? await askPath(this.app, doc, format) : null;
@@ -509,9 +509,21 @@ class CanvasView extends ItemView {
       const result = await doc.save(board, format, target, drafts);
       this.app.workspace.requestSaveLayout();
       return result;
+    })();
+    this.savingTask = task;
+    try {
+      return await task;
     } finally {
+      if (this.savingTask === task) this.savingTask = null;
       this.busy = false;
     }
+  }
+
+  async revealFile(ref = null) {
+    if (!this.document) throw new Error("当前画布尚未加载");
+    const file = ref ? this.document.fileFor(ref) : this.document.source?.file;
+    if (!file) throw new Error(ref ? "库内未找到该文件" : "当前画布尚未保存到库内文件");
+    await revealFileInExplorer(this.app, file);
   }
 
   async pickVaultFile(baseOnly=false) {
@@ -529,20 +541,58 @@ class CanvasView extends ItemView {
   }
 
   onPaneMenu(menu, source) {
-    super.onPaneMenu?.(menu,source);
-    if(!this.isReady())return;
-    for(const [title,icon,command] of [
-      ["新建卡片","file-plus-2","note"],["插入库内文件","paperclip","vault-file"],
-      ["插入 Bases 数据库","database","base"],["适合窗口","maximize","fit"],
-      ["历史记录","history","history"],["画板快捷设置","settings","settings"],["保存画布","save","save"],
-    ])menu.addItem(item=>item.setTitle(title).setIcon(icon).onClick(run(()=>this.studio?.action(command))));
-    menu.addItem(item=>item.setTitle("Rune Canvas 全局设置").setIcon("sliders-horizontal").onClick(()=>this.plugin.openSettings()));
+    super.onPaneMenu?.(menu, source);
+    if (!this.isReady()) return;
+    const act = (command) => () => this.studio?.action(command);
+    const items = [];
+    if (this.document?.source?.file) {
+      items.push({ title: "在文件列表中显示", icon: "folder-search", run: () => this.revealFile() });
+      items.push(null);
+    }
+    items.push(
+      {
+        title: "插入",
+        icon: "plus",
+        submenu: [
+          { title: "新建卡片", icon: "file-plus-2", run: act("note") },
+          { title: "库内文件", icon: "paperclip", run: act("vault-file") },
+          { title: "Bases 数据库", icon: "database", run: act("base") },
+          null,
+          { title: "LaTeX 公式", icon: "sigma", run: act("formula") },
+          { title: "Mermaid 图表", icon: "workflow", run: act("mermaid") },
+          { title: "PDF 页面", icon: "file-text", run: act("pdf") },
+        ],
+      },
+      {
+        title: "另存为",
+        icon: "file-output",
+        submenu: [
+          { title: "JSON Canvas (.canvas)", icon: "file", run: act("save-canvas") },
+          { title: "Excalidraw (.excalidraw)", icon: "file", run: act("save-excalidraw") },
+          { title: "Excalidraw Markdown (.excalidraw.md)", icon: "file-text", run: act("save-" + DRAWING_MD) },
+        ],
+      },
+      null,
+      { title: "保存画布", icon: "save", run: act("save") },
+      { title: "适合窗口", icon: "maximize", run: act("fit") },
+      { title: "历史记录", icon: "history", run: act("history") },
+      {
+        title: "设置",
+        icon: "sliders-horizontal",
+        submenu: [
+          { title: "画板快捷设置", icon: "settings", run: act("settings") },
+          { title: "Rune Canvas 全局设置", icon: "sliders-horizontal", run: () => this.plugin.openSettings() },
+        ],
+      },
+    );
+    populateMenu(menu, items);
   }
 
   host() {
     const host={
       ...this.document.info,
       pickVaultFile: (baseOnly) => this.pickVaultFile(baseOnly),
+      revealFile: (ref) => this.revealFile(ref),
       openBase: node=>openBase(this,node),
       mountBase: (parent,node)=>mountBase(this,parent,node),
       mountNote: (parent,node,initial,hooks)=>mountNativeNote(this,parent,node,initial,hooks),
@@ -679,15 +729,35 @@ class CanvasView extends ItemView {
   }
 
   async onClose() {
-    this.closed = true;
+    if (this.closing) return;
+    this.closing = true;
     this.auto.destroy();
-    this.plugin.history?.dropMemory(this.unsavedHistoryKey);
-    this.signalMount();
     this.quickDrop?.cancel();
     stopDelay(this.contentEl?.ownerDocument, this.reloadTimer);
     try {
+      if (this.savingTask) await this.savingTask.catch(() => {});
+      this.studio?.flushEdit?.();
       if (this.studio?.isRecording()) notice("未结束的录音已取消");
-      if (this.studio?.isOwnDirty?.() ?? this.studio?.isDirty()) {
+      let dirty = Boolean(this.studio?.isOwnDirty?.() ?? this.studio?.isDirty());
+      const prefs = normalizePreferences(this.studio?.preferences?.() ?? this.plugin.preferences);
+      const canSaveOnClose = dirty && prefs.saveOnClose && this.loadedDocument && !this.loading &&
+        !this.busy && Boolean(this.document?.source?.file) &&
+        !this.studio?.isRecovered?.() && !this.studio?.isRecording() && !this.studio?.activeChild?.();
+      if (canSaveOnClose) {
+        try {
+          const board = this.studio.serialize();
+          const drafts = this.studio.drafts();
+          await this.document.save(board, this.document.format, null, drafts);
+          dirty = false;
+          const path = this.document.source?.path;
+          if (path && this.plugin.history?.record) {
+            await Promise.resolve(this.plugin.history.record(path, board, "auto", true)).catch(() => {});
+          }
+        } catch (error) {
+          report(error);
+        }
+      }
+      if (dirty && this.studio) {
         this.plugin.drafts.push({
           document: this.document,
           board: this.studio.serialize(),
@@ -696,6 +766,9 @@ class CanvasView extends ItemView {
         notice("画布尚未保存。退出或禁用插件前，可通过“恢复未保存的画布”找回本次编辑。");
       }
     } finally {
+      this.closed = true;
+      this.plugin.history?.dropMemory(this.unsavedHistoryKey);
+      this.signalMount();
       this.studio?.destroy();
       this.studio = null;
       this.core?.dispose();
@@ -849,6 +922,7 @@ export default class RuneCanvasPlugin extends Plugin {
         }
       });
     contextual("reload", "重新读取当前画布", () => activeView()?.document?.source && activeView(), (view) => view.refresh(true));
+    contextual("reveal-file", "在文件列表中显示当前画布", () => activeView()?.document?.source?.file && activeView(), (view) => view.revealFile());
     contextual("save-excalidraw-md", "另存为 Excalidraw Markdown", activeView, (view) => view.studio.action("save-" + DRAWING_MD));
     contextual("recover", "恢复未保存的画布", () => this.drafts.length, () => this.recover());
     contextual("insert-vault-file", "插入库内文件", activeView, (view) => view.insert());

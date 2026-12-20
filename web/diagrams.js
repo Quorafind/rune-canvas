@@ -1,5 +1,5 @@
 import katex from 'katex'
-import { renderMermaidSvg } from './mermaid-loader.js'
+import mermaid from 'mermaid'
 
 const svgNS = 'http://www.w3.org/2000/svg'
 const font = 'Inter, Microsoft YaHei UI, PingFang SC, Noto Sans CJK SC, system-ui, sans-serif'
@@ -13,7 +13,7 @@ let counter = 0
 
 function formulaSource(source) {
   for (const [open, close] of [['$$', '$$'], ['\\[', '\\]'], ['\\(', '\\)'], ['$', '$']]) {
-    if (source.startsWith(open) && source.endsWith(close)) {
+    if (source.startsWith(open) && source.endsWith(close) && source.length >= open.length + close.length) {
       source = source.slice(open.length, -close.length).trim()
       break
     }
@@ -69,9 +69,8 @@ function checkMermaid(source) {
 }
 
 // Mermaid 13 使用独立的 SVG 写入器，静态主题直接把颜色和字体写成属性。
-// 只将绘图原语送入宿主。Web 端丢弃 class 和内联样式；Obsidian 宿主内置版额外放行作用域样式与箭头 marker。
+// 只将绘图原语送入宿主，丢弃 class 和内联样式，隔离宿主主题和图内的自定义类名。
 const elements = new Set('svg g path rect circle ellipse polygon polyline line text tspan title desc defs linearGradient stop'.split(' '))
-const hostElements = new Set([...elements, 'marker', 'style'])
 const attributes = new Set([
   'xmlns', 'viewBox', 'width', 'height', 'preserveAspectRatio', 'role', 'aria-roledescription',
   'aria-label', 'aria-hidden', 'transform', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r',
@@ -81,43 +80,10 @@ const attributes = new Set([
   'font-style', 'text-anchor', 'dominant-baseline', 'text-decoration', 'letter-spacing',
   'xml:space', 'offset', 'stop-opacity', 'gradientUnits',
 ])
-const hostAttributes = new Set([
-  ...attributes, 'class', 'refX', 'refY', 'markerWidth', 'markerHeight', 'markerUnits', 'orient',
-])
 const paints = new Set(['fill', 'stroke', 'color', 'stop-color'])
-const markerRefs = new Set(['marker-start', 'marker-mid', 'marker-end'])
 const color = /^(?:#[0-9a-f]{3,8}|[a-z]+|(?:rgba?|hsla?|oklch|oklab)\([+\-.,% /0-9]+\))$/i
 
-function parsePositiveNumber(value) {
-  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : 0
-  if (typeof value !== 'string') return 0
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.endsWith('%')) return 0
-  const num = Number.parseFloat(trimmed)
-  return Number.isFinite(num) && num > 0 ? num : 0
-}
-
-function measureSvg(svg, width, height) {
-  let w = parsePositiveNumber(width)
-  let h = parsePositiveNumber(height)
-  if (!(w > 0 && h > 0)) {
-    const viewBox = svg.getAttribute('viewBox')
-    if (viewBox) {
-      const parts = viewBox.trim().split(/[\s,]+/).map(Number)
-      if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0) {
-        w = parts[2]
-        h = parts[3]
-      }
-    }
-  }
-  if (!(w > 0 && h > 0)) {
-    w = parsePositiveNumber(svg.getAttribute('width'))
-    h = parsePositiveNumber(svg.getAttribute('height'))
-  }
-  return { width: w, height: h }
-}
-
-function cleanSvg(doc, markup, id, hostManaged = false) {
+function cleanSvg(doc, markup, id) {
   // 先拦截任何资源元素，再用独立 XML 文档校验，不向画布写入未过滤的 HTML。
   if (/<(?:!|\?|(?:image|a|use|foreignObject|script|iframe|object|embed)\b)/i.test(markup)) {
     throw new Error('图表包含不支持的嵌入资源或链接')
@@ -125,8 +91,6 @@ function cleanSvg(doc, markup, id, hostManaged = false) {
   const parsed = new doc.defaultView.DOMParser().parseFromString(markup, 'image/svg+xml')
   const svg = parsed.documentElement
   if (svg.localName !== 'svg' || svg.namespaceURI !== svgNS) throw new Error('图表未生成有效 SVG')
-  const allowedElements = hostManaged ? hostElements : elements
-  const allowedAttributes = hostManaged ? hostAttributes : attributes
   const nodes = [svg, ...svg.querySelectorAll('*')]
   const ids = new Map()
   for (const node of nodes) {
@@ -134,15 +98,8 @@ function cleanSvg(doc, markup, id, hostManaged = false) {
     if (name) ids.set(name, node === svg ? id : id + '-' + ids.size)
   }
   for (const node of nodes) {
-    if (node.namespaceURI !== svgNS || !allowedElements.has(node.localName)) {
+    if (node.namespaceURI !== svgNS || !elements.has(node.localName)) {
       node.remove()
-      continue
-    }
-    if (node.localName === 'style') {
-      const cssText = node.textContent ?? ''
-      if (/@(?:import|font-face)\b|\burl\s*\(|expression\s*\(|javascript\s*:/i.test(cssText)) {
-        node.remove()
-      }
       continue
     }
     for (const {name, value} of [...node.attributes]) {
@@ -157,37 +114,40 @@ function cleanSvg(doc, markup, id, hostManaged = false) {
         const local = /^url\(#([\w-]+)\)$/.exec(value)
         if (!local || !ids.has(local[1])) throw new Error('图表引用了外部绘制资源')
         node.setAttribute(name, 'url(#' + ids.get(local[1]) + ')')
-      } else if (hostManaged && markerRefs.has(name)) {
-        const local = /^url\((?:"|')?#([\w-]+)(?:"|')?\)$/.exec(value.trim())
-        if (!local || !ids.has(local[1])) node.removeAttribute(name)
-        else node.setAttribute(name, 'url(#' + ids.get(local[1]) + ')')
-      } else if (!allowedAttributes.has(name) || /url\s*\(|[\\;{}]/i.test(value)) {
+      } else if (!attributes.has(name) || /url\s*\(|[\\;{}]/i.test(value)) {
         node.removeAttribute(name)
       }
     }
   }
-  const size = measureSvg(svg, 0, 0)
   svg.setAttribute('id', id)
   svg.setAttribute('class', 'rc-diagram-svg')
   svg.setAttribute('width', '100%')
   svg.setAttribute('height', '100%')
   svg.setAttribute('preserveAspectRatio', 'xMidYMid meet')
-  return { node: doc.importNode(svg, true), size }
+  return doc.importNode(svg, true)
 }
 
 async function chart(root, source, dark) {
   checkMermaid(source)
   const id = prefix + '-' + (++counter).toString(36)
-  // Web 端使用离线 Mermaid 13；Obsidian 端通过构建替换复用宿主 loadMermaid()。
-  const {svg, width, height, hostManaged} = await renderMermaidSvg(id, source, dark, limits, font)
-  const cleaned = cleanSvg(root.ownerDocument, svg, id, Boolean(hostManaged))
-  const finalWidth = parsePositiveNumber(width) || cleaned.size.width
-  const finalHeight = parsePositiveNumber(height) || cleaned.size.height
-  if (!Number.isFinite(finalWidth) || !Number.isFinite(finalHeight) || finalWidth <= 0 || finalHeight <= 0) {
+  // 独立 Web 与 Node 单元测试使用离线 Mermaid 13；Obsidian 端构建时整体替换为 obsidian/diagrams.js。
+  const {svg, width, height} = await mermaid.render(id, source, {
+    config: {
+      startOnLoad: false, securityLevel: 'stricter', linkSchemes: [], imageLabels: false,
+      limits, deterministic: true, fontFamily: font, output: {cssVariables: false, dataAst: false},
+      theme: dark ? 'dark' : 'base',
+      ...(!dark && {themeVariables: {
+        primaryColor: '#e4f1ec', primaryTextColor: '#213130', primaryBorderColor: '#4a8178',
+        lineColor: '#397469', secondaryColor: '#fff0dc', tertiaryColor: '#f3f7f5',
+        noteBkgColor: '#fff2de', noteTextColor: '#4b4238', noteBorderColor: '#c59059',
+      }}),
+    },
+  })
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     throw new Error('Mermaid 图表尺寸无效')
   }
-  root.append(cleaned.node)
-  return {width: Math.ceil(finalWidth), height: Math.ceil(finalHeight)}
+  root.append(cleanSvg(root.ownerDocument, svg, id))
+  return {width: Math.ceil(width), height: Math.ceil(height)}
 }
 
 /** parent 专用于图形。成功后一次性替换旧内容，返回未受画布相机影响的固有尺寸。 */

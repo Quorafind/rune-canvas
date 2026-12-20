@@ -34,9 +34,9 @@ function glyph(parent, name, size = 16) {
 }
 
 function saveSummary(prefs) {
-  if (prefs.saveMode === 'idle') return '停止编辑 ' + prefs.saveDelay + ' 秒后保存'
-  if (prefs.saveMode === 'blur') return '切换标签或分栏时保存'
-  return '手动保存'
+  const base = prefs.saveMode === 'idle' ? '停止编辑 ' + prefs.saveDelay + ' 秒后保存'
+    : prefs.saveMode === 'blur' ? '切换标签或分栏时保存' : '手动保存'
+  return prefs.saveOnClose ? base + ' · 关闭时保存' : base
 }
 
 /** 当前画布的临时覆盖值由宿主管理。面板只提交改动项，避免写回未修改的全局偏好。 */
@@ -72,7 +72,7 @@ export function quickSettings(root, {change, reset, global, close} = {}) {
         }
       } else if (next[key] !== prefs?.[key]) show(next[key])
     }
-    if (summary && (prefs?.saveMode !== next.saveMode || prefs?.saveDelay !== next.saveDelay)) {
+    if (summary && (prefs?.saveMode !== next.saveMode || prefs?.saveDelay !== next.saveDelay || prefs?.saveOnClose !== next.saveOnClose)) {
       summary.textContent = saveSummary(next)
     }
     prefs = next
@@ -96,7 +96,7 @@ export function quickSettings(root, {change, reset, global, close} = {}) {
     else fields.get(key)(next)
     if (previous === next) return
     prefs[key] = next
-    if (key === 'saveDelay' && summary) summary.textContent = saveSummary(prefs)
+    if ((key === 'saveDelay' || key === 'saveOnClose') && summary) summary.textContent = saveSummary(prefs)
     change?.({[key]:next})
   }
 
@@ -186,6 +186,9 @@ export function quickSettings(root, {change, reset, global, close} = {}) {
   const saving = section('save', '保存')
   toggle(saving, 'autoSave', '自动保存', '停止编辑后按间隔自动保存当前画布')
   stepper(saving, 'saveDelay', '保存间隔', 2, 120, '秒', '秒')
+  if (typeof global === 'function') {
+    toggle(saving, 'saveOnClose', '关闭时自动保存', '关闭画布标签页前自动保存已有文件的修改')
+  }
 
   if (typeof global === 'function') {
     const status = append(body, 'rc-qs-save')

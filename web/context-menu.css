@@ -80,9 +80,25 @@
   color:var(--ctx-icon);
 }
 .rc-studio .rc-context-menu .rc-context-text {
+  flex:1 1 auto;
+  min-width:0;
   overflow:hidden;
   text-overflow:ellipsis;
   white-space:nowrap;
+}
+.rc-studio .rc-context-menu .rc-context-chevron {
+  display:grid;
+  place-items:center;
+  flex:none;
+  margin-left:auto;
+  opacity:.65;
+}
+.rc-studio .rc-context-menu .rc-context-chevron svg {
+  width:14px;
+  height:14px;
+}
+.rc-studio .rc-context-menu.rc-context-submenu {
+  z-index:19;
 }
 .rc-studio .rc-context-menu .rc-context-item:focus {
   background:var(--ctx-hover);

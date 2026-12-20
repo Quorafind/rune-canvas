@@ -5,6 +5,9 @@ import { test } from "node:test";
 const stub = "data:text/javascript," + encodeURIComponent([
   "export class TFile { constructor(path, data, vault) { this.path = path; this.name = path.split('/').pop(); this.extension = this.name.split('.').pop(); this.data = data; this.vault = vault; } }",
   "export class Component {}",
+  "export class ItemView {}",
+  "export class Menu {}",
+  "export class Notice {}",
   "export const MarkdownRenderer = { render: (app, ...args) => app.render(...args) };",
   "export const normalizePath = s => s, arrayBufferToBase64 = null, base64ToArrayBuffer = null;",
 ].join("\n"));

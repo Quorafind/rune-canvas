@@ -43,6 +43,7 @@ const glyphs = {
   duplicate:'M9 9H20V20H9Z M5 15H3V3H15V5',
   front:'M5 15L12 8L19 15 M5 4H19 M12 8V21',back:'M5 9L12 16L19 9 M5 20H19 M12 16V3',
   start:'M4 12H20M11 5L4 12L11 19', end:'M4 12H20M13 5L20 12L13 19',
+  reveal:'M3 6H10L12 8H21V19H3Z M10.5 13.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M14.8 15.3L17 17.5',
   more:'M5 12h.5 M12 12h.5 M19 12h.5',
 }
 
@@ -76,7 +77,7 @@ const labels = {
 }
 const toolKeys = ['select','hand','|','pen','eraser','palette','|','rectangle','ellipse','diamond','arrow','line','|','note','group','|','undo','redo','help']
 
-export function chrome(root, dispatch, canPin, canPackage, settings, historyHooks) {
+export function chrome(root, dispatch, canPin, canPackage, settings, historyHooks, canReveal = false) {
   const doc = root.ownerDocument
   const refs = new Map()
   const register = (k, el) => { el.dataset.action=k; refs.set(k,el); return el }
@@ -124,8 +125,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   const gear=refs.get('settings')
   gear.setAttribute('aria-haspopup','dialog')
   gear.setAttribute('aria-expanded','false')
-  const save = button(admin,'save','save', labels.save,'rc-save')
-  append(save,'rc-save-label','保存','span')
+  button(admin,'save','save', labels.save,'rc-save')
   const tools = panel('tools','rc-glass')
   strip(tools,toolKeys)
   const zoom = panel('zoom','rc-glass')
@@ -143,6 +143,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   const menu = panel('menu','rc-glass')
   for (const [k,g,name,hint] of [
     ['new','new','新建画布','Ctrl+N'],['open','open','打开画布','Ctrl+O'],
+    ...(canReveal ? [['reveal-file','reveal','在文件列表中显示','定位']] : []),
     ['save-canvas','export','另存为 JSON Canvas','.canvas'],['save-excalidraw','export','另存为 Excalidraw','.excalidraw'],
     ['save-excalidraw.md','file','另存为 Excalidraw MD','.excalidraw.md'],
     ...(canPackage ? [['package','export','下载含附件的 ZIP','.zip']] : []),

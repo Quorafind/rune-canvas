@@ -130,6 +130,14 @@ mock.module("obsidian", () => ({
   arrayBufferToBase64: (bytes) => Buffer.from(bytes).toString("base64"),
   base64ToArrayBuffer: (data) => Uint8Array.from(Buffer.from(data, "base64")).buffer,
   loadMermaid: async () => (await import("mermaid")).default,
+  loadMathJax: async () => {},
+  renderMath: (source) => {
+    const el = new Element();
+    el.tag = "mjx-container";
+    el.text = source;
+    return el;
+  },
+  finishRenderMath: async () => {},
   loadPdfJs: async () => import("pdfjs-dist/legacy/build/pdf.mjs"),
 }));
 mock.module("../web/studio.js", () => ({
@@ -503,6 +511,8 @@ assert(saved.nodes.some((node) => node.runeInkProxy));
 assert.equal(saved.runeInk.length, 1);
 assert(!copy.data.includes(imageUri));
 
+// 1) 关闭 saveOnClose 时，关闭未保存画布仍保留恢复草稿且不自动写盘
+await plugin.updatePreferences({ saveOnClose: false });
 const beforeClose = vault.writes;
 studio.dirty = true;
 studio.notes = { [note.path]: "未提交的笔记" };
@@ -514,6 +524,19 @@ assert.deepEqual(workspace.active.studio.notes, studio.notes);
 assert(workspace.active.studio.isDirty());
 assert.equal(vault.writes, beforeClose);
 assert.equal(note.data, "\uFEFF新内容");
+
+// 2) 开启 saveOnClose（默认）时，关闭已修改的已保存画布自动落盘且不推入恢复草稿
+await plugin.updatePreferences({ saveOnClose: true });
+const autoCloseFile = vault.add("docs/关闭自动保存.canvas", JSON.stringify({ nodes: [], edges: [] }));
+const autoCloseView = await plugin.openTab(autoCloseFile);
+autoCloseView.studio.board = { nodes: [{ id: "n1", type: "text", x: 0, y: 0, width: 200, height: 120, text: "已保存" }], edges: [] };
+autoCloseView.studio.dirty = true;
+const draftsBeforeAutoClose = plugin.drafts.length;
+const writesBeforeAutoClose = vault.writes;
+await autoCloseView.onClose();
+assert.equal(vault.writes, writesBeforeAutoClose + 1);
+assert.equal(plugin.drafts.length, draftsBeforeAutoClose);
+assert.equal(JSON.parse(autoCloseFile.data).nodes[0].text, "已保存");
 
 const local = vault.add("docs/相对引用.canvas", JSON.stringify({
   nodes: [{ ...source.nodes[1], file: "./笔记.md" }],

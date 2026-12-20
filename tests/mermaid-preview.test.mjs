@@ -1,7 +1,7 @@
 import './env.mjs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {createPreviewBridge} from '../obsidian/mermaid-preview.js'
+import {createPreviewBridge, inlineSvgCssVars} from '../obsidian/mermaid-preview.js'
 
 const make = (fileId,mermaidText) => ({type:'image',fileId,customData:{mermaidText}})
 function scene(elements,files={}) {
@@ -62,4 +62,52 @@ test('加载中切换文件、原版已渲染或更改图元时丢弃延迟到�
     await bridge.fill(api,null,()=>open)
     assert.equal(api.calls.length,0)
   }
+})
+
+test('导出离屏 SVG 预览时将嵌套 CSS 变量内联到 SVG 根节点',()=>{
+  const styles = new Map()
+  const attrs = new Map([['style', 'fill:var(--pele-bg)']])
+  const svg = {
+    getAttribute: (name) => attrs.get(name) ?? null,
+    setAttribute: (name, value) => attrs.set(name, String(value)),
+  }
+  const appended = []
+  const doc = {
+    createElement() {
+      return {
+        attrs: new Map(),
+        setAttribute(k, v) { this.attrs.set(k, v) },
+        remove() { this.removed = true },
+      }
+    },
+    body: {
+      classList: { contains: (name) => name === 'theme-dark' },
+      append(node) { appended.push(node) },
+    },
+    defaultView: {
+      XMLSerializer: class {
+        serializeToString() {
+          return '<svg><rect fill="var(--pele-surface)" stroke="var(--pele-border)"/></svg>'
+        }
+      },
+      getComputedStyle() {
+        return {
+          getPropertyValue: (name) => styles.get(name) ?? '',
+        }
+      },
+    },
+  }
+  styles.set('--pele-surface', 'var(--background-secondary)')
+  styles.set('--background-secondary', '#1e2423')
+  styles.set('--pele-border', '#4a8178')
+
+  inlineSvgCssVars(doc, svg)
+  assert.equal(appended.length, 1)
+  assert.equal(appended[0].removed, true)
+  assert.equal(appended[0].attrs.get('data-tone'), 'dark')
+  assert.equal(appended[0].attrs.get('data-measuring'), '')
+  const inline = attrs.get('style')
+  assert.match(inline, /--pele-surface:var\(--background-secondary\)/)
+  assert.match(inline, /--background-secondary:#1e2423/)
+  assert.match(inline, /--pele-border:#4a8178/)
 })

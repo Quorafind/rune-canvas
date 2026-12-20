@@ -72,9 +72,10 @@ function tryLoadCmModules() {
  * 在 Obsidian 中无 iframe 直接挂载原生 Live Preview（阅读态 previewMode + 编辑态 CodeMirror 6 editMode）。
  * 文本修改全部托管给画布草稿缓冲（hooks.onChange），严格遵守插件的手动/空闲保存策略，不擅自写盘。
  */
-export function mountNativeNote(view, parent, node, initial, hooks) {
+export function mountNativeNote(view, parent, node, initial, hooks, options = {}) {
   const { app } = view;
   const doc = parent.ownerDocument;
+  const readOnly = Boolean(options?.readOnly);
   const WidgetEditorView = resolveWidgetEditorClass(app, doc);
   if (!WidgetEditorView) return null;
 
@@ -104,7 +105,7 @@ export function mountNativeNote(view, parent, node, initial, hooks) {
   class CanvasWidgetEditor extends WidgetEditorView {
     constructor() {
       super(app, hostEl, targetFile, { mode: "preview" });
-      this.editable = true;
+      this.editable = !readOnly;
       // 显式关闭 iframe，直接使用 Obsidian 内置 CodeMirror 6.18+ 原生 scaleX/scaleY 缩放。
       this.useIframe = false;
       this.scope = null;
@@ -209,7 +210,7 @@ export function mountNativeNote(view, parent, node, initial, hooks) {
   }
 
   function edit(event) {
-    if (disposed) return;
+    if (disposed || readOnly) return;
     if (editing) {
       widget.editMode?.focus?.();
       return;
@@ -259,10 +260,10 @@ export function mountNativeNote(view, parent, node, initial, hooks) {
     widget.editMode?.cm?.requestMeasure?.();
   }
 
-  // 预览态允许点击任务复选框与内部链接，其余点击交给画布选择和拖动。
+  // 预览态允许点击任务复选框、链接、折叠箭头与代码复制按钮，其余点击交给画布选择和拖动。
   hostEl.addEventListener("pointerdown", (event) => {
-    if (editing) return;
-    if (event.target?.closest?.("input.task-list-item-checkbox,a.internal-link,a.external-link,.callout-title")) {
+    if (editing || readOnly) return;
+    if (event.target?.closest?.("input.task-list-item-checkbox,a.internal-link,a.external-link,.callout-title,.collapse-indicator,.copy-code-button")) {
       event.stopPropagation();
     }
   });

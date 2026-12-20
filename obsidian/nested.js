@@ -1,5 +1,6 @@
 import { TFile } from "obsidian";
 import { mountBase, openBase } from "./bases.js";
+import { revealFileInExplorer } from "./context-menu.js";
 import { mountNativeNote } from "./native-note.js";
 import { VaultDocument, safePath } from "./vault.js";
 
@@ -113,6 +114,12 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
         if (!note) return null;
         mounted.add(note);
         return { ...note, destroy() { if (mounted.delete(note)) note.destroy(); } };
+      },
+      revealFile: async (ref = null) => {
+        check();
+        const file = ref ? child.fileFor(ref) : child.source?.file;
+        if (!file) throw new Error("库内未找到该文件");
+        await revealFileInExplorer(view.app, file);
       },
       openBase: (item) => read(() => openBase(baseView, item)),
       async importFiles(files) {

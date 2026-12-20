@@ -12,7 +12,7 @@ const MAX_MAIN_BYTES = 5 * 1024 * 1024
 
 function obsidianAliasPlugin() {
   const swaps = new Map([
-    [file('web/mermaid-loader.js'), file('obsidian/mermaid-loader.js')],
+    [file('web/diagrams.js'), file('obsidian/diagrams.js')],
     [file('web/pdf-loader.js'), file('obsidian/pdf-loader.js')],
     [file('web/ui/rune-surface.js'), file('obsidian/rune-surface-stub.js')],
   ])
@@ -65,6 +65,12 @@ export async function buildPlugin() {
   if (code.includes('LiberationSans-Regular.ttf')) {
     throw new Error('插件包不应内联 pdfjs-dist 资源，应复用 Obsidian 内置 loadPdfJs()')
   }
+  if (code.includes('KaTeX parse error') || code.includes('katex-mathml')) {
+    throw new Error('插件包不应内联 KaTeX，应复用 Obsidian 内置 MathJax 引擎')
+  }
+  if (code.includes('mermaidAPI') || code.includes('flowchart-elk')) {
+    throw new Error('插件包不应内联 Mermaid，应复用 Obsidian 内置 loadMermaid()')
+  }
   new Function(code)
 
   const bytes = Buffer.byteLength(code)
@@ -72,7 +78,10 @@ export async function buildPlugin() {
     throw new Error(`main.js 体积为 ${(bytes / 1024 / 1024).toFixed(2)} MiB，超过 5 MiB 同步上限`)
   }
 
-  const styles = (await buildSharedCss(root)) + '\n' + (await readUtf8(root, 'web/note-embeds.css'))
+  const styles = (await buildSharedCss(root, { includeMath: false })) + '\n' + (await readUtf8(root, 'web/note-embeds.css'))
+  if (styles.includes('RuneKaTeX_')) {
+    throw new Error('插件样式不应内联 KaTeX 字体，应复用 Obsidian 内置 MathJax 样式')
+  }
 
   await Promise.all([
     writeFile(file('main.js'), code),

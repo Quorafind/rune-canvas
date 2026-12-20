@@ -4,6 +4,7 @@ import '../../tests/env.mjs'
 import assert from 'node:assert/strict'
 import { Camera, curve } from './geometry.js'
 import { chrome } from './chrome.js'
+import { canvasMenuItems } from './menu-items.js'
 import { attachPlacement, placeSelection, selectionBounds, placeArrangement } from './placement.js'
 
 const box = (x,y,width,height)=>({x,y,width,height})
@@ -335,4 +336,28 @@ test('齿轮与调色、文档和排列互斥，当前设置与全局动作传�
   assert.equal(ui.opened,'')
   assert.ok(pane.hidden)
   ui.destroy()
+})
+
+test('顶栏保存按钮不显示文字标签；菜单按子菜单合并公共项并为单选文件卡提供定位入口',()=>{
+  const {ui,all}=mountControls()
+  assert.equal(all.some(el=>el.className==='rc-save-label'),false)
+  ui.destroy()
+
+  const invoked=[]
+  const blank=canvasMenuItems({count:0,groups:0,canPaste:false,vault:true,canReveal:true},(k,v)=>invoked.push([k,v]))
+  const insertGroup=blank.find(item=>item?.title==='插入')
+  assert.ok(Array.isArray(insertGroup?.submenu))
+  assert.ok(insertGroup.submenu.some(item=>item?.title==='LaTeX 公式'))
+  assert.ok(insertGroup.submenu.some(item=>item?.title==='Mermaid 图表'))
+
+  const fileCard=canvasMenuItems({
+    count:1,groups:0,canEdit:true,vault:true,canReveal:true,
+    target:{type:'file',file:'资料/笔记.md'},
+  },(k,v)=>invoked.push([k,v]))
+  const reveal=fileCard.find(item=>item?.title==='在文件列表中显示')
+  assert.ok(reveal)
+  reveal.run()
+  assert.deepEqual(invoked,[['reveal-file','资料/笔记.md']])
+  const layerGroup=fileCard.find(item=>item?.title==='层级')
+  assert.deepEqual(layerGroup?.submenu.map(i=>i.title),['移到最上层','移到最下层'])
 })

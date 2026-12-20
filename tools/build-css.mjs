@@ -35,9 +35,9 @@ export async function buildMathCss(root) {
       space + '.rc-diagram' + (selector === 'body' ? '' : ' ' + selector))
 }
 
-export async function buildSharedCss(root) {
+export async function buildSharedCss(root, { includeMath = true } = {}) {
   const parts = await Promise.all([
-    buildMathCss(root),
+    ...(includeMath ? [buildMathCss(root)] : []),
     ...CSS_MODULES.map(name => readUtf8(root, 'web/' + name + '.css')),
   ])
   return parts.join('\n')

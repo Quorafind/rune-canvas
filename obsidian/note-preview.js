@@ -3,6 +3,7 @@ import { createCore } from '../web/core.js'
 import { mount } from '../web/studio.js'
 import { VaultDocument } from './vault.js'
 import { mountBase } from './bases.js'
+import { mountNativeNote } from './native-note.js'
 import { nestedHost } from './nested.js'
 
 // 普通笔记预览只读，不与编辑视图共享草稿、相机或保存调度器。
@@ -29,7 +30,8 @@ export async function renderNoteCanvas(plugin,container,file,signal){
     signal.throwIfAborted()
     const host={preferences:plugin.preferences,resolve:path=>doc.resolve(path),
       readText:path=>doc.readText(path),readBinary:path=>doc.readBinary(path),
-      pdfPath:ref=>doc.pdfResource(ref).path,mountBase:(el,n)=>mountBase(view,el,n)}
+      pdfPath:ref=>doc.pdfResource(ref).path,mountBase:(el,n)=>mountBase(view,el,n),
+      mountNote:(el,n,initial,hooks)=>mountNativeNote(view,el,n,initial,hooks,{readOnly:true})}
     host.openNested=nestedHost(view,host)
     const el=container.ownerDocument.createElement('div')
     el.inert=true

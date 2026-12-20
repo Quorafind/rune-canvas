@@ -1,7 +1,50 @@
 import { renderDiagram } from "../web/diagrams.js";
 import { delayCall, hostGlobal, stopDelay } from "../web/timers.js";
 
-// 使用与画布相同的安全 SVG 子集。原版把 SVG 作为图片解码，必须保留固有宽高。
+// 脱离宿主文档的 data:image/svg+xml 无法访问外部样式表。
+// 当 Obsidian 内置引擎（如 Pele）使用 CSS 变量配色时，将已解析的变量值内联到离屏 SVG 根节点。
+export function inlineSvgCssVars(doc, svg, containerClass = "rc-diagram mermaid") {
+  const win = doc?.defaultView;
+  if (!win?.getComputedStyle || !win?.XMLSerializer || !doc?.body) return;
+  const xml = new win.XMLSerializer().serializeToString(svg);
+  const queue = [];
+  const seen = new Set();
+  const collect = (text) => {
+    for (const match of text.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)) {
+      if (!seen.has(match[1]) && seen.size < 64) {
+        seen.add(match[1]);
+        queue.push(match[1]);
+      }
+    }
+  };
+  collect(xml);
+  if (!queue.length) return;
+  const probe = doc.createElement("div");
+  probe.className = containerClass;
+  probe.setAttribute("data-measuring", "");
+  if (doc.body.classList?.contains("theme-dark")) probe.setAttribute("data-tone", "dark");
+  doc.body.append(probe);
+  try {
+    const computed = win.getComputedStyle(probe);
+    const decls = [];
+    for (let i = 0; i < queue.length; i++) {
+      const name = queue[i];
+      const value = computed.getPropertyValue(name)?.trim();
+      if (!value) continue;
+      decls.push(`${name}:${value}`);
+      collect(value);
+    }
+    if (decls.length) {
+      const existing = svg.getAttribute("style")?.trim() || "";
+      const prefix = existing ? (existing.endsWith(";") ? existing : existing + ";") : "";
+      svg.setAttribute("style", prefix + decls.join(";"));
+    }
+  } finally {
+    probe.remove();
+  }
+}
+
+// 复用画布相同的 Mermaid 渲染管线。原版把 SVG 作为图片解码，必须保留固有宽高与已解析主题变量。
 async function preview(doc, source, ratio) {
   const holder = doc.createElement("div");
   const size = await renderDiagram(holder, { type: "mermaid", source });
@@ -12,6 +55,7 @@ async function preview(doc, source, ratio) {
   const height = Math.max(1, Math.min(2048, 2048 / scale));
   svg.setAttribute("width", Math.max(1, Math.round(height * scale)));
   svg.setAttribute("height", Math.round(height));
+  inlineSvgCssVars(doc, svg, holder.firstElementChild?.className || "rc-diagram mermaid");
   const xml = new doc.defaultView.XMLSerializer().serializeToString(svg);
   const bytes = new TextEncoder().encode(xml);
   let binary = "";

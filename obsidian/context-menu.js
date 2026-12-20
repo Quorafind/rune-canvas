@@ -14,9 +14,27 @@ function invoke(action) {
   };
 }
 
-// 只为 Rune 自己的画布创建新菜单。宿主已有的菜单走 installCanvasMenus 追加入口。
-export function showCanvasMenu(app, event, items) {
-  const menu = new Menu();
+/** 在 Obsidian 左侧文件列表中展开并高亮指定文件。 */
+export async function revealFileInExplorer(app, file) {
+  if (!file) throw new Error("当前画布尚未保存到库内文件");
+  const leaves = app.workspace.getLeavesOfType?.("file-explorer") ?? [];
+  let leaf = leaves[0];
+  if (!leaf && typeof app.workspace.getLeftLeaf === "function") {
+    leaf = app.workspace.getLeftLeaf(false);
+    if (leaf) await leaf.setViewState({ type: "file-explorer", active: true });
+  }
+  if (!leaf?.view || typeof leaf.view.revealInFolder !== "function") {
+    throw new Error("未找到可用的文件列表视图，请先启用核心插件“文件列表”");
+  }
+  await app.workspace.revealLeaf?.(leaf);
+  leaf.view.revealInFolder(file);
+}
+
+/**
+ * 递归填充 Obsidian 原生菜单；包含 submenu 的项优先调用原生 MenuItem.setSubmenu()，
+ * 不支持 setSubmenu 的环境自动降级为带分组标题的平铺项。
+ */
+export function populateMenu(menu, items, section = null) {
   let populated = false;
   let separator = false;
   for (const item of items) {
@@ -24,17 +42,50 @@ export function showCanvasMenu(app, event, items) {
       separator = populated;
       continue;
     }
+    if (Array.isArray(item.submenu)) {
+      const hasContent = item.submenu.some(Boolean);
+      if (!hasContent) continue;
+      if (separator) menu.addSeparator();
+      separator = false;
+      let usedSubmenu = false;
+      menu.addItem((row) => {
+        if (section) row.setSection?.(section);
+        row.setTitle(item.title).setIcon(item.icon);
+        if (typeof row.setSubmenu === "function") {
+          const sub = row.setSubmenu();
+          if (sub?.addItem) {
+            populateMenu(sub, item.submenu);
+            usedSubmenu = true;
+            return;
+          }
+        }
+        row.setIsLabel?.(true);
+        if (!row.setIsLabel) row.setDisabled?.(true);
+      });
+      if (!usedSubmenu) {
+        populateMenu(menu, item.submenu, section);
+      }
+      populated = true;
+      continue;
+    }
     if (separator) menu.addSeparator();
     separator = false;
     menu.addItem((row) => {
+      if (section) row.setSection?.(section);
       row.setTitle(item.title).setIcon(item.icon);
       if (item.danger) row.setWarning(true);
       if (item.disabled) row.setDisabled(true);
-      else row.onClick(invoke(item.run));
+      else if (typeof item.run === "function") row.onClick(invoke(item.run));
     });
     populated = true;
   }
-  if (populated) {
+  return populated;
+}
+
+// 只为 Rune 自己的画布创建新菜单。宿主已有的菜单走 installCanvasMenus 追加入口。
+export function showCanvasMenu(app, event, items) {
+  const menu = new Menu();
+  if (populateMenu(menu, items)) {
     event.preventDefault();
     menu.showAtMouseEvent(event);
   }
@@ -51,31 +102,54 @@ export function installCanvasMenus(plugin) {
     return view?.getViewType() === RUNE && view.isReady() ? view : null;
   };
 
+  function makeOpenItem(file, path) {
+    return {
+      title: "用 Rune Canvas 打开",
+      icon: "layout-dashboard",
+      run: async () => {
+        if (file.path !== path || vault.getFileByPath(safePath(path)) !== file) {
+          throw new Error("文件已移动或删除，请重新选择");
+        }
+        await plugin.openTab(file);
+      },
+    };
+  }
+
+  function makeInsertItem(file, path, target, label = "插入当前画布") {
+    const document = target.document;
+    return {
+      title: label,
+      icon: "paperclip",
+      run: async () => {
+        if (file.path !== path || vault.getFileByPath(safePath(path)) !== file) {
+          throw new Error("文件已移动或删除，请重新选择");
+        }
+        if (current() !== target || target.document !== document || !canInsert(file, app)) {
+          throw new Error("当前画布或文件已变化，请重新选择");
+        }
+        target.studio.insertFiles([{ file: path }]);
+      },
+    };
+  }
+
   // 1.16.1 的同一菜单可能先收到节点事件，再收到卡片所引用文件的 file-menu。
   // 标签栏也会先后触发 file-menu 和 leaf-menu。优先采用画布自身的文件，每个菜单只追加一次。
-  function append(menu, file, section, target = null) {
+  function append(menu, file, section, target = null, dual = false) {
     if (!menu?.addItem || registered.has(menu)) return;
     const path = file.path;
-    const document = target?.document;
     registered.add(menu);
-    menu.addItem((row) => {
-      row.setSection?.(section);
-      row.setTitle(target ? "插入当前画布" : "用 Rune Canvas 打开")
-        .setIcon(target ? "paperclip" : "layout-dashboard")
-        .onClick(invoke(async () => {
-          if (file.path !== path || vault.getFileByPath(safePath(path)) !== file) {
-            throw new Error("文件已移动或删除，请重新选择");
-          }
-          if (!target) {
-            await plugin.openTab(file);
-            return;
-          }
-          if (current() !== target || target.document !== document || !canInsert(file, app)) {
-            throw new Error("当前画布或文件已变化，请重新选择");
-          }
-          target.studio.insertFiles([{ file: path }]);
-        }));
-    });
+    if (dual && target) {
+      populateMenu(menu, [{
+        title: "Rune Canvas",
+        icon: "layout-dashboard",
+        submenu: [
+          makeOpenItem(file, path),
+          makeInsertItem(file, path, target, "作为子画布插入当前画布"),
+        ],
+      }], section);
+      return;
+    }
+    populateMenu(menu, [target ? makeInsertItem(file, path, target) : makeOpenItem(file, path)], section);
   }
 
   function openCanvas(menu, view, section) {
@@ -87,10 +161,18 @@ export function installCanvasMenus(plugin) {
   listen("file-menu", (menu, file, source, leaf) => {
     if (leaf?.view?.getViewType?.() === RUNE &&
         ["tab-header", "more-options", "sidebar-context-menu"].includes(source)) return;
-    if (isBoard(file, app)) append(menu, file, "action");
-    else if (canInsert(file, app)) {
-      const target = current();
-      if (target) append(menu, file, "action", target);
+    const target = current();
+    if (isBoard(file, app)) {
+      const canEmbedSubcanvas = Boolean(
+        target &&
+        source === "file-explorer-context-menu" &&
+        target.document?.source?.file !== file &&
+        file.extension?.toLowerCase() === CANVAS &&
+        canInsert(file, app)
+      );
+      append(menu, file, "action", canEmbedSubcanvas ? target : null, canEmbedSubcanvas);
+    } else if (canInsert(file, app) && target) {
+      append(menu, file, "action", target);
     }
   });
   // 以下事件来自内置 Canvas 和标签菜单，未列入公开类型声明。只读取已知视图，

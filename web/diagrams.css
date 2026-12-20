@@ -12,13 +12,13 @@
   overflow:hidden;
   user-select:none;
   pointer-events:none;
-  color:#213130;
+  color:var(--text-normal, #213130);
   color-scheme:light;
 }
 
 .rc-diagram[data-tone=dark] {
-  color:#eef6f2;
-  background:#202927;
+  color:var(--text-normal, #eef6f2);
+  background:var(--background-primary, #202927);
   color-scheme:dark;
 }
 
@@ -44,6 +44,15 @@
 }
 .rc-diagram .rc-diagram-formula .katex-display { margin:0; padding:0; overflow:visible }
 .rc-diagram .rc-diagram-formula .katex { white-space:nowrap; color:inherit }
+.rc-diagram .rc-diagram-formula mjx-container,
+.rc-diagram .rc-diagram-formula mjx-container[display="true"] {
+  display:inline-block;
+  margin:0;
+  padding:0;
+  color:inherit;
+  text-align:center;
+}
+.rc-diagram .rc-diagram-formula mjx-math { white-space:nowrap }
 
 /* 在未被相机变换的文档中测量。不能用 display:none，否则分数、矩阵的尺寸会变成零。 */
 .rc-diagram[data-measuring] {
