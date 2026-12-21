@@ -38,6 +38,7 @@ export async function renderNoteCanvas(plugin,container,file,signal){
     container.replaceChildren(el)
     studio=mount(el,host,core,{inline:true,ancestors:[file.path]})
     studio.load(board,title,'canvas')
+    dispose.refreshTheme=()=>studio?.refreshTheme?.()
     return dispose
   }catch(e){dispose();throw e}
 }

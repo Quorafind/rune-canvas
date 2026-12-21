@@ -319,3 +319,123 @@
   .rc-studio .rc-ee-dialog {animation:rc-ee-open .19s cubic-bezier(.18,.86,.33,1)}
   @keyframes rc-ee-open {from {opacity:0;transform:translateY(6px) scale(.99)}}
 }
+.theme-dark .rc-studio .rc-ee-layer,
+.rc-studio.theme-dark .rc-ee-layer,
+.rc-studio[data-theme=dark] .rc-ee-layer {
+  background:rgba(0,0,0,.58);
+}
+.theme-dark .rc-studio .rc-ee-dialog,
+.rc-studio.theme-dark .rc-ee-dialog,
+.rc-studio[data-theme=dark] .rc-ee-dialog {
+  border-color:var(--rc-line);
+  background:var(--rc-card);
+  color:var(--rc-ink);
+  box-shadow:0 24px 68px rgba(0,0,0,.62),0 3px 12px rgba(0,0,0,.35);
+  color-scheme:dark;
+}
+.theme-dark .rc-studio .rc-ee-glyph,
+.rc-studio.theme-dark .rc-ee-glyph,
+.rc-studio[data-theme=dark] .rc-ee-glyph {
+  background:var(--rc-hover);
+  color:var(--rc-accent);
+}
+.theme-dark .rc-studio .rc-ee-button:hover:not(:disabled),
+.rc-studio.theme-dark .rc-ee-button:hover:not(:disabled),
+.rc-studio[data-theme=dark] .rc-ee-button:hover:not(:disabled) {
+  background:var(--rc-hover);
+}
+.theme-dark .rc-studio .rc-ee-close,
+.theme-dark .rc-studio .rc-ee-state,
+.theme-dark .rc-studio .rc-ee-hint,
+.theme-dark .rc-studio .rc-ee-shortcut,
+.theme-dark .rc-studio .rc-ee-pages,
+.theme-dark .rc-studio .rc-ee-label,
+.theme-dark .rc-studio .rc-ee-message,
+.rc-studio.theme-dark .rc-ee-close,
+.rc-studio.theme-dark .rc-ee-state,
+.rc-studio.theme-dark .rc-ee-hint,
+.rc-studio.theme-dark .rc-ee-shortcut,
+.rc-studio.theme-dark .rc-ee-pages,
+.rc-studio.theme-dark .rc-ee-label,
+.rc-studio.theme-dark .rc-ee-message,
+.rc-studio[data-theme=dark] .rc-ee-close,
+.rc-studio[data-theme=dark] .rc-ee-state,
+.rc-studio[data-theme=dark] .rc-ee-hint,
+.rc-studio[data-theme=dark] .rc-ee-shortcut,
+.rc-studio[data-theme=dark] .rc-ee-pages,
+.rc-studio[data-theme=dark] .rc-ee-label,
+.rc-studio[data-theme=dark] .rc-ee-message {
+  color:var(--rc-dim);
+}
+.theme-dark .rc-studio .rc-ee-dialog .rc-ee-source,
+.theme-dark .rc-studio .rc-ee-dialog input.rc-ee-number,
+.rc-studio.theme-dark .rc-ee-dialog .rc-ee-source,
+.rc-studio.theme-dark .rc-ee-dialog input.rc-ee-number,
+.rc-studio[data-theme=dark] .rc-ee-dialog .rc-ee-source,
+.rc-studio[data-theme=dark] .rc-ee-dialog input.rc-ee-number {
+  background:var(--rc-paper);
+  border-color:var(--rc-line);
+  color:var(--rc-ink);
+  caret-color:var(--rc-accent);
+}
+.theme-dark .rc-studio .rc-ee-dialog input.rc-ee-number:disabled,
+.rc-studio.theme-dark .rc-ee-dialog input.rc-ee-number:disabled,
+.rc-studio[data-theme=dark] .rc-ee-dialog input.rc-ee-number:disabled {
+  background:var(--rc-hover);
+  color:var(--rc-dim);
+}
+.theme-dark .rc-studio .rc-ee-dialog .rc-ee-source:focus,
+.theme-dark .rc-studio .rc-ee-dialog input.rc-ee-number:focus,
+.rc-studio.theme-dark .rc-ee-dialog .rc-ee-source:focus,
+.rc-studio.theme-dark .rc-ee-dialog input.rc-ee-number:focus,
+.rc-studio[data-theme=dark] .rc-ee-dialog .rc-ee-source:focus,
+.rc-studio[data-theme=dark] .rc-ee-dialog input.rc-ee-number:focus {
+  border-color:var(--rc-accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--rc-accent) 22%,transparent);
+}
+.theme-dark .rc-studio .rc-ee-matte,
+.theme-dark .rc-studio .rc-ee-message,
+.rc-studio.theme-dark .rc-ee-matte,
+.rc-studio.theme-dark .rc-ee-message,
+.rc-studio[data-theme=dark] .rc-ee-matte,
+.rc-studio[data-theme=dark] .rc-ee-message {
+  background:var(--rc-paper);
+  border-color:var(--rc-line);
+}
+.theme-dark .rc-studio .rc-ee-dialog[data-type=pdf] .rc-ee-matte,
+.rc-studio.theme-dark .rc-ee-dialog[data-type=pdf] .rc-ee-matte,
+.rc-studio[data-theme=dark] .rc-ee-dialog[data-type=pdf] .rc-ee-matte {
+  background:radial-gradient(circle,color-mix(in srgb,var(--rc-dim) 40%,transparent) 1px,transparent 1px) 0 0/14px 14px var(--rc-paper);
+}
+.theme-dark .rc-studio .rc-ee-nav .rc-ee-button,
+.theme-dark .rc-studio .rc-ee-croptitle,
+.theme-dark .rc-studio .rc-ee-footer,
+.theme-dark .rc-studio .rc-ee-cancel,
+.rc-studio.theme-dark .rc-ee-nav .rc-ee-button,
+.rc-studio.theme-dark .rc-ee-croptitle,
+.rc-studio.theme-dark .rc-ee-footer,
+.rc-studio.theme-dark .rc-ee-cancel,
+.rc-studio[data-theme=dark] .rc-ee-nav .rc-ee-button,
+.rc-studio[data-theme=dark] .rc-ee-croptitle,
+.rc-studio[data-theme=dark] .rc-ee-footer,
+.rc-studio[data-theme=dark] .rc-ee-cancel {
+  border-color:var(--rc-line);
+}
+.theme-dark .rc-studio .rc-ee-shortcut kbd,
+.rc-studio.theme-dark .rc-ee-shortcut kbd,
+.rc-studio[data-theme=dark] .rc-ee-shortcut kbd {
+  background:var(--rc-paper);
+  border-color:var(--rc-line);
+  color:var(--rc-ink);
+}
+.theme-dark .rc-studio .rc-ee-error,
+.rc-studio.theme-dark .rc-ee-error,
+.rc-studio[data-theme=dark] .rc-ee-error {
+  background:color-mix(in srgb,var(--rc-danger) 18%,var(--rc-paper));
+  color:var(--rc-danger);
+}
+.theme-dark .rc-studio .rc-ee-apply:hover:not(:disabled),
+.rc-studio.theme-dark .rc-ee-apply:hover:not(:disabled),
+.rc-studio[data-theme=dark] .rc-ee-apply:hover:not(:disabled) {
+  background:var(--rc-accent-hover);
+}

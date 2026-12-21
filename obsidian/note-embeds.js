@@ -232,6 +232,19 @@ export function installNoteEmbeds(plugin, render) {
   for (const event of ["layout-change", "file-open", "active-leaf-change"]) {
     plugin.registerEvent(workspace.on(event, sync));
   }
+  plugin.registerEvent(workspace.on("css-change", () => {
+    if (stopped) return;
+    for (const pane of panes.values()) {
+      for (const entry of pane.entries.values()) {
+        if (typeof entry.current?.dispose?.refreshTheme === "function") {
+          entry.current.dispose.refreshTheme();
+        } else if (entry.file) {
+          versions.set(entry.file, (versions.get(entry.file) ?? 0) + 1);
+          enqueue(pane);
+        }
+      }
+    }
+  }));
   for (const event of ["modify", "create", "rename", "delete"]) {
     plugin.registerEvent(vault.on(event, file => {
       if (file?.extension?.toLowerCase() !== "canvas" && event !== "rename") return;

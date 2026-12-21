@@ -58,18 +58,27 @@ export function dataBlob(uri) {
   return new Blob([array],{type:prefix[1]})
 }
 
-async function fileData(blob) {
+async function fileData(blob, fallbackType = '') {
+  const expected = fallbackType || blob.type || 'application/octet-stream'
+  if (blob.size === 0) return 'data:' + expected + ';base64,'
   if(typeof FileReader!=='undefined')return new Promise((resolve,reject)=>{
     const reader=new FileReader()
     reader.onerror=()=>reject(reader.error)
-    reader.onload=()=>resolve(reader.result)
+    reader.onload=()=>{
+      let result = String(reader.result || '')
+      // 某些浏览器对特殊或小 Blob 输出 application/octet-stream，按已知扩展名类型纠正。
+      if (fallbackType && result.startsWith('data:application/octet-stream;base64,')) {
+        result = 'data:' + fallbackType + ';base64,' + result.slice('data:application/octet-stream;base64,'.length)
+      }
+      resolve(result)
+    }
     reader.readAsDataURL(blob)
   })
   const bytes=new Uint8Array(await blob.arrayBuffer())
   const base64=[]
   // 片段长度取三的倍数，避免中间片段产生 Base64 填充符。
   for(let i=0;i<bytes.length;i+=24576)base64.push(btoa(String.fromCharCode(...bytes.subarray(i,i+24576))))
-  return 'data:'+blob.type+';base64,'+base64.join('')
+  return 'data:'+expected+';base64,'+base64.join('')
 }
 
 // 普通 .md 可能是附件，也可能是早期 Obsidian Excalidraw 文档。已有主文件时不扫描其余笔记。
@@ -275,7 +284,7 @@ export async function encodeBrowserDocument(core, board, format, drafts, assets,
     // .excalidraw 是自含 JSON。MD 包改用 wiki 引用和同目录附件，避免重复压缩媒体。
     if(archive&&!(format==='excalidraw'&&image))continue
     if((budget+=blob.size)>96*1024*1024)throw new Error('内嵌数据超过 96 MiB，请用 JSON Canvas 或 Excalidraw Markdown 格式下载含附件的 ZIP')
-    const uri=await fileData(blob.slice(0,blob.size,type))
+    const uri=await fileData(blob.slice(0,blob.size,type), type)
     if(image)for(const ref of aliases.get(path))images[ref]=uri
     if(!image||nested.has(path))embedded[safeName(key(path))]=uri
   }
@@ -301,7 +310,7 @@ export async function encodeBrowserDocument(core, board, format, drafts, assets,
       generatedInk.set(blob,identity)
       inkPath=assetPath(identity,svgPath)
       files.set(inkPath,blob)
-      if(!archive)embedded[inkPath]=await fileData(blob)
+      if(!archive)embedded[inkPath]=await fileData(blob, 'image/svg+xml')
     }
     body=core.stringifyCanvas(wrapped(canvas))
   }else throw new Error('不支持的画布文件格式')

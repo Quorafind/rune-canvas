@@ -188,6 +188,7 @@ export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,d
     get studio(){return child},
     update(visible){if(visible&&!loading)loading=load()},
     updatePreferences(values){child?.updatePreferences(values)},
+    refreshTheme(){child?.refreshTheme?.()},
     destroy(){
       stop()
       ctl.abort()

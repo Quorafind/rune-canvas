@@ -35,16 +35,16 @@
 .theme-dark .rc-studio .rc-history,
 .rc-studio.theme-dark .rc-history,
 .rc-studio[data-theme=dark] .rc-history {
-  --hs-surface:#202927;
-  --hs-ink:#eef6f3;
-  --hs-muted:#b2c5bf;
-  --hs-line:#3c4846;
-  --hs-soft:#2b3734;
-  --hs-hover:#364d47;
-  --hs-active:#72cfbb;
-  --hs-danger:#e98a7e;
-  --hs-danger-bg:#472a27;
-  --hs-shadow:0 16px 44px #03090859,0 3px 14px #0309082b;
+  --hs-surface:var(--background-primary,#202927);
+  --hs-ink:var(--text-normal,#eef6f3);
+  --hs-muted:var(--text-muted,#b2c5bf);
+  --hs-line:var(--background-modifier-border,#3c4846);
+  --hs-soft:var(--background-secondary,#2b3734);
+  --hs-hover:var(--background-modifier-hover,#364d47);
+  --hs-active:var(--rc-accent,#72cfbb);
+  --hs-danger:var(--rc-danger,#e98a7e);
+  --hs-danger-bg:color-mix(in srgb,var(--rc-danger,#e98a7e) 20%,var(--background-primary,#202927));
+  --hs-shadow:0 16px 44px rgba(0,0,0,.55),0 3px 14px rgba(0,0,0,.28);
   color-scheme:dark;
 }
 .rc-studio .rc-history .rc-hs-header,

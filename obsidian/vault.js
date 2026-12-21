@@ -49,14 +49,21 @@ function checkPdf(bytes) {
 }
 
 // 在 normalizePath 之前检查路径段，防止路径被折叠到意料之外的文件。
-export function safePath(input) {
+// 默认禁止一切隐藏目录；当 allowDotDir 为 true 时，允许用户自定义的库内附件隐藏目录（如 .assets / .attachments），
+// 但始终严禁系统敏感目录（.obsidian / .git / .trash 等）与上级目录穿越。
+const SYSTEM_DOT_DIRS = /^\.(?:obsidian|git|svn|hg|trash|ds_store)$/i;
+export function safePath(input, { allowDotDir = false } = {}) {
   if (typeof input !== "string" || !input || /[:*?"<>|]/.test(input) ||
       Array.from(input).some((ch) => ch.charCodeAt(0) < 32)) {
     throw new Error("请输入库内相对路径");
   }
   const path = input.replaceAll("\\", "/");
   const reserved = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
-  if (path.split("/").some((part) => !part || part.startsWith(".") || /[. ]$/.test(part) || reserved.test(part))) {
+  if (path.split("/").some((part) => {
+    if (!part || part === "." || part === ".." || /[. ]$/.test(part) || reserved.test(part)) return true;
+    if (part.startsWith(".")) return !allowDotDir || SYSTEM_DOT_DIRS.test(part);
+    return false;
+  })) {
     throw new Error("无法使用绝对路径、隐藏目录或上级目录");
   }
   return normalizePath(path);
@@ -77,16 +84,16 @@ export function vaultLink(app, ref, source) {
         if (part === "..") {
           if (!parts.length) return null;
           parts.pop();
-        } else parts.push(safePath(part));
+        } else parts.push(safePath(part, { allowDotDir: true }));
       }
-      const path = safePath(parts.join("/"));
+      const path = safePath(parts.join("/"), { allowDotDir: true });
       file = vault.getFileByPath(path) ?? vault.getFileByPath(path + ".md");
     } else {
-      const path = safePath(normalized);
+      const path = safePath(normalized, { allowDotDir: true });
       file = metadataCache.getFirstLinkpathDest(path, source) ?? vault.getFileByPath(path);
     }
     if (!isVaultFile(file)) return null;
-    return vault.getFileByPath(safePath(file.path)) === file ? file : null;
+    return vault.getFileByPath(safePath(file.path, { allowDotDir: true })) === file ? file : null;
   } catch {
     return null;
   }
@@ -95,7 +102,7 @@ export function vaultLink(app, ref, source) {
 export function newPath(vault, input, format) {
   if (!FORMATS.has(format)) throw new Error("未知画布格式");
   const name = boardStem(input.trim());
-  const path = safePath(`${name}.${format}`);
+  const path = safePath(`${name}.${format}`, { allowDotDir: true });
   const folder = directory(path);
   if (folder && !vault.getFolderByPath(folder.slice(0, -1))) {
     throw new Error("请选择库中已有的文件夹");
@@ -143,8 +150,15 @@ function unpackBrowser(input, assets) {
   return payload;
 }
 
-function conflict(path) {
-  return new Error(`${path} 已被修改、移动或删除。为保护原件，未覆盖此文件。`);
+function saveError(code, message, extra = {}) {
+  const err = new Error(message);
+  err.code = code;
+  Object.assign(err, extra);
+  return err;
+}
+
+function conflict(path, code = "FILE_CONFLICT") {
+  return saveError(code, `${path} 已被修改、移动或删除。为保护原件，未覆盖此文件。`, { path });
 }
 
 // 一个标签页使用独立的文件快照，关闭和恢复时保留同一基线。
@@ -169,22 +183,28 @@ export class VaultDocument {
   async read(file) {
     const format = boardFormat(file, this.app);
     if (!format) throw new Error("请选择 JSON Canvas 或 Excalidraw 画布");
-    const path = safePath(file.path);
+    const path = safePath(file.path, { allowDotDir: true });
     if (this.vault.getFileByPath(path) !== file) throw conflict(path);
     const raw = await this.vault.read(file);
     const assets = new Map();
     let parsed;
     if (format === DRAWING_MD) {
       const source = stripBom(raw);
-      if (!drawingName(path) && !this.core.isExcalidrawMarkdown(source)) {
-        throw new Error("未找到可识别的 Excalidraw 绘图区域");
+      if (!source.trim()) {
+        // 新建零字节 .excalidraw.md 文件初始化为空画布，保留原字节作为冲突检测基线。
+        parsed = { nodes: [], edges: [] };
+      } else {
+        if (!drawingName(path) && !this.core.isExcalidrawMarkdown(source)) {
+          throw new Error("未找到可识别的 Excalidraw 绘图区域");
+        }
+        parsed = unpackBrowser(await this.core.fromExcalidrawMarkdownAsync(source), assets);
       }
-      parsed = unpackBrowser(await this.core.fromExcalidrawMarkdownAsync(source), assets);
     } else {
       // Obsidian 可能先创建零字节文件，再异步填入空数组。打开期间保留原字节作为冲突检测基线。
-      const input = format === "canvas" && !raw.trim()
+      const input = !raw.trim()
         ? { nodes: [], edges: [] } : unpackBrowser(stripBom(raw), assets);
-      parsed = format === "canvas" ? this.core.parseCanvas(input) : this.core.fromExcalidraw(input);
+      parsed = format === "canvas" || !raw.trim()
+        ? this.core.parseCanvas(input) : this.core.fromExcalidraw(input);
     }
     const editable = this.core.removeSvgProxy(parsed);
     const images = Object.entries(this.core.embeddedImages(editable));
@@ -215,6 +235,42 @@ export class VaultDocument {
     return { board, ...this.info };
   }
 
+  onRename(file, oldPath) {
+    let affected = false;
+    let nextPath = null;
+    try {
+      nextPath = safePath(file.path, { allowDotDir: true });
+    } catch {
+      return false;
+    }
+    if (this.source?.file === file) {
+      this.source.path = nextPath;
+      affected = true;
+    }
+    if (oldPath && this.notes.has(oldPath)) {
+      const entry = this.notes.get(oldPath);
+      this.notes.delete(oldPath);
+      this.notes.set(nextPath, Promise.resolve(entry).then((snap) =>
+        snap ? { ...snap, path: nextPath, file } : snap
+      ));
+      affected = true;
+    }
+    for (const [ref, link] of this.links) {
+      if (link.file === file) {
+        this.links.set(ref, { path: nextPath, file });
+        affected = true;
+      }
+    }
+    for (const [ref, path] of this.relocated) {
+      if (path === oldPath) {
+        this.relocated.set(ref, nextPath);
+        affected = true;
+      }
+    }
+    if (this.preview === oldPath) this.preview = nextPath;
+    return affected;
+  }
+
   fileFor(ref) {
     if (/\.(base|canvas)$/i.test(ref) && this.embedded.has(assetKey(ref)) && !this.relocated.has(ref))
       throw new Error("请先将画布和附件另存到库内，再打开此嵌入");
@@ -224,7 +280,7 @@ export class VaultDocument {
       return link.file;
     }
     const local = /^\.([/\\])/.test(ref);
-    const path = safePath(local ? ref.slice(2) : ref);
+    const path = safePath(local ? ref.slice(2) : ref, { allowDotDir: true });
     const dir = directory(this.source?.path);
     const file = this.relocated.has(ref)
       ? this.vault.getFileByPath(this.relocated.get(ref))
@@ -299,41 +355,92 @@ export class VaultDocument {
     return stripBom(snapshot.raw);
   }
 
-  async prepareNotes(drafts) {
+  async prepareNotes(drafts, options = {}) {
+    const { forceOverwriteNotes = false, skipConflictingNotes = false } = options;
     const changes = new Map();
+    const skipped = [];
     for (const [ref, text] of Object.entries(drafts)) {
-      if (!isNote(ref) || typeof text !== "string") throw conflict(ref);
+      if (!isNote(ref) || typeof text !== "string") {
+        if (skipConflictingNotes) { skipped.push(ref); continue; }
+        throw conflict(ref, "NOTE_CONFLICT");
+      }
       let before = this.embedded.get(assetKey(ref));
       if (!before) {
-        const file = this.fileFor(ref);
+        let file;
+        try {
+          file = this.fileFor(ref);
+        } catch (error) {
+          if (skipConflictingNotes) { skipped.push(ref); continue; }
+          throw saveError("NOTE_CONFLICT", error?.message || `无法定位关联笔记 ${ref}`, { path: ref });
+        }
         if (isBoard(file, this.app)) throw new Error("不能将画布作为普通笔记写回");
         before = await this.notes.get(file.path);
-        if (before?.file !== file) throw conflict(ref);
+        if (before?.file !== file) {
+          if (forceOverwriteNotes) {
+            const raw = await this.vault.read(file);
+            before = { file, path: file.path, raw };
+            this.notes.set(file.path, Promise.resolve(before));
+          } else if (skipConflictingNotes) {
+            skipped.push(ref);
+            continue;
+          } else {
+            throw conflict(ref, "NOTE_CONFLICT");
+          }
+        }
       }
       const next = withBom(text, before.raw);
-      if (changes.has(before) && changes.get(before) !== next) throw conflict(ref);
+      if (changes.has(before) && changes.get(before) !== next) {
+        if (skipConflictingNotes) { skipped.push(ref); continue; }
+        throw conflict(ref, "NOTE_CONFLICT");
+      }
       changes.set(before, next);
     }
-    for (const [before, next] of changes) {
+    for (const [before, next] of [...changes]) {
       if (before.raw === next) changes.delete(before);
-      else if (before.file) await this.check(before);
+      else if (before.file && !forceOverwriteNotes) {
+        try {
+          await this.check(before, "NOTE_CONFLICT");
+        } catch (error) {
+          if (skipConflictingNotes) {
+            changes.delete(before);
+            skipped.push(before.path);
+          } else {
+            throw error;
+          }
+        }
+      }
     }
-    return changes;
+    return { changes, skipped };
   }
 
-  async check(snapshot) {
-    if (this.vault.getFileByPath(snapshot.path) !== snapshot.file ||
-        await this.vault.read(snapshot.file) !== snapshot.raw) {
-      throw conflict(snapshot.path);
+  async check(snapshot, conflictCode = "FILE_CONFLICT") {
+    if (this.vault.getFileByPath(snapshot.path) !== snapshot.file) {
+      throw conflict(snapshot.path, conflictCode === "NOTE_CONFLICT" ? "NOTE_CONFLICT" : "FILE_DELETED");
+    }
+    if (await this.vault.read(snapshot.file) !== snapshot.raw) {
+      throw conflict(snapshot.path, conflictCode);
     }
   }
 
-  async replace(snapshot, next) {
-    // 预检后同步工具仍可能改写文件。process 在实际提交时再次校验原文。
+  async replace(snapshot, next, { force = false, conflictCode = "FILE_CONFLICT" } = {}) {
+    // 预检后同步工具仍可能改写文件。非强制模式下 process 在实际提交时再次校验原文。
     const { file, path, raw } = snapshot;
+    if (force && this.vault.getFileByPath(path) !== file) {
+      const existing = this.vault.getFileByPath(path);
+      if (existing) {
+        const updated = await this.vault.process(existing, () => next);
+        snapshot.file = existing;
+        snapshot.raw = updated;
+        return;
+      }
+      const created = await this.vault.create(path, next);
+      snapshot.file = created;
+      snapshot.raw = next;
+      return;
+    }
     snapshot.raw = await this.vault.process(file, (current) => {
-      if (current !== raw || file.path !== path || this.vault.getFileByPath(path) !== file) {
-        throw conflict(path);
+      if (!force && (current !== raw || file.path !== path || this.vault.getFileByPath(path) !== file)) {
+        throw conflict(path, conflictCode);
       }
       return next;
     });
@@ -341,14 +448,17 @@ export class VaultDocument {
 
   async writeText(ref, text) {
     if (this.embedded.has(assetKey(ref))) throw new Error("请随画布一起保存内嵌笔记");
-    const changes = await this.prepareNotes({ [ref]: text });
-    for (const [before, next] of changes) await this.replace(before, next);
+    const { changes } = await this.prepareNotes({ [ref]: text });
+    for (const [before, next] of changes) await this.replace(before, next, { conflictCode: "NOTE_CONFLICT" });
   }
 
   async attach(name, source, bytes) {
     if (/[/\\]/.test(name) || !isAttachment(name)) throw new Error(`无法导入 ${name}`);
     if (isPdfPath(name)) checkPdf(bytes);
-    const path = safePath(await this.app.fileManager.getAvailablePathForAttachment(safePath(name), source));
+    const path = safePath(
+      await this.app.fileManager.getAvailablePathForAttachment(safePath(name), source),
+      { allowDotDir: true }
+    );
     const file = await this.vault.createBinary(path, bytes);
     return file.path;
   }
@@ -372,6 +482,7 @@ export class VaultDocument {
 
   async excalidrawJson(board) {
     const images = Object.create(null);
+    const missingImages = [];
     const refs = new Set((board.nodes ?? []).map((node) =>
       node.type === "file" ? node.file : node.type === "group" ? node.background : null
     ));
@@ -383,16 +494,26 @@ export class VaultDocument {
       if (!type) continue;
       if (this.embedded.has(assetKey(ref))) images[ref] = await this.resolve(ref);
       else {
-        const file = this.fileFor(ref);
+        let file;
+        try {
+          file = this.fileFor(ref);
+        } catch {
+          // 缺失或已移除的外部图片不应阻断整张画布保存，保留引用并记录警告。
+          missingImages.push(ref);
+          continue;
+        }
         remaining -= file.stat.size;
         if (file.stat.size > maxBytes || remaining < 0) {
-          throw new Error("内嵌图片超过单张 32 MiB 或合计 128 MiB 限制");
+          throw saveError("SIZE_LIMIT", "内嵌图片超过单张 32 MiB 或合计 128 MiB 限制");
         }
         const bytes = await this.vault.readBinary(file);
         images[ref] = `data:${type};base64,${arrayBufferToBase64(bytes)}`;
       }
     }
-    return JSON.stringify(this.core.toExcalidraw(board, images), null, 2);
+    return {
+      json: JSON.stringify(this.core.toExcalidraw(board, images), null, 2),
+      missingImages,
+    };
   }
 
   async extractAttachments(board, target, format, changes, relocated) {
@@ -465,42 +586,67 @@ export class VaultDocument {
   }
 
   // 有 target 表示创建副本，无 target 表示保存到原件。先预检全部，再逐个提交。
-  async save(board, format, target, drafts = {}) {
+  async save(board, format, target, drafts = {}, options = {}) {
+    const {
+      forceOverwrite = false,
+      skipConflictingNotes = false,
+      forceOverwriteNotes = false,
+      allowChangedLinks = false,
+    } = options;
     if (!target && (!this.source || format !== this.format)) throw new Error("请先选择另存为路径");
     const path = target ? newPath(this.vault, target, format) : this.source.path;
-    if (!target) await this.check(this.source);
+    if (!target && !forceOverwrite) await this.check(this.source, "FILE_CONFLICT");
     const refs = new Set((board.nodes ?? []).map((node) =>
       node.type === "file" ? node.file : node.type === "group" ? node.background : null
     ));
-    for (const [ref, link] of this.links) {
+    const sourcePath = this.source?.path ?? path;
+    for (const [ref, link] of [...this.links]) {
       if (!refs.has(ref) && !Object.hasOwn(drafts, ref)) continue;
+      const resolved = vaultLink(this.app, ref, sourcePath);
       if (this.vault.getFileByPath(link.path) !== link.file ||
-          (!this.relocated.has(ref) && vaultLink(this.app, ref, this.source.path) !== link.file)) {
-        throw new Error(`嵌入引用 ${ref} 的目标已变化，请重新打开画布核对`);
+          (!this.relocated.has(ref) && resolved !== link.file)) {
+        if (allowChangedLinks || forceOverwrite) {
+          if (resolved) this.links.set(ref, { path: resolved.path, file: resolved });
+          else this.links.delete(ref);
+        } else {
+          throw saveError("LINK_CHANGED", `嵌入引用 ${ref} 的目标已变化，请重新打开画布核对`, { path: ref });
+        }
       }
     }
-    const changes = await this.prepareNotes(drafts);
+    const { changes, skipped } = await this.prepareNotes(drafts, { forceOverwriteNotes, skipConflictingNotes });
     // 另存失败时，继续使用原文档的名称映射与冲突检测基线。
     const relocated = new Map(this.relocated);
     const copy = await this.extractAttachments(board, path, format, changes, relocated);
-    let data;
+    let data, missingImages = [];
     if (format === DRAWING_MD) data = await this.core.toExcalidrawMarkdownAsync(copy);
     else if (format === "canvas") data = await this.canvasJson(copy, path);
-    else data = await this.excalidrawJson(copy);
+    else {
+      const exported = await this.excalidrawJson(copy);
+      data = exported.json;
+      missingImages = exported.missingImages;
+    }
     for (const [before, next] of changes) {
-      if (before.file) await this.replace(before, next);
+      if (before.file) {
+        await this.replace(before, next, { force: forceOverwriteNotes, conflictCode: "NOTE_CONFLICT" });
+      }
     }
     if (target) {
       const file = await this.vault.create(path, data);
       this.source = { file, path, raw: data };
     } else {
-      await this.replace(this.source, withBom(data, this.source.raw));
+      await this.replace(this.source, withBom(data, this.source.raw), {
+        force: forceOverwrite,
+        conflictCode: "FILE_CONFLICT",
+      });
     }
     for (const [before, next] of changes) {
       if (!before.file) before.raw = next;
     }
     this.relocated = relocated;
     this.format = format;
-    return this.info;
+    const warnings = [];
+    if (skipped.length) warnings.push(`已跳过冲突的关联笔记：${skipped.join("、")}`);
+    if (missingImages.length) warnings.push(`以下图片未在库中找到，已跳过内嵌：${missingImages.join("、")}`);
+    return warnings.length ? { ...this.info, warnings } : this.info;
   }
 }

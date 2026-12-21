@@ -36,16 +36,16 @@
 .theme-dark .rc-studio .rc-quick-settings,
 .rc-studio.theme-dark .rc-quick-settings,
 .rc-studio[data-theme=dark] .rc-quick-settings {
-  --qs-surface:#202927;
-  --qs-ink:#eef6f3;
-  --qs-muted:#b2c5bf;
-  --qs-line:#3c4846;
-  --qs-soft:#2b3734;
-  --qs-hover:#364d47;
-  --qs-track:#61736e;
-  --qs-active:#72cfbb;
-  --qs-thumb:#153b34;
-  --qs-shadow:0 16px 44px #03090859,0 3px 14px #0309082b;
+  --qs-surface:var(--background-primary,#202927);
+  --qs-ink:var(--text-normal,#eef6f3);
+  --qs-muted:var(--text-muted,#b2c5bf);
+  --qs-line:var(--background-modifier-border,#3c4846);
+  --qs-soft:var(--background-secondary,#2b3734);
+  --qs-hover:var(--background-modifier-hover,#364d47);
+  --qs-track:color-mix(in srgb,var(--text-muted,#61736e) 55%,transparent);
+  --qs-active:var(--rc-accent,#72cfbb);
+  --qs-thumb:var(--background-primary,#153b34);
+  --qs-shadow:0 16px 44px rgba(0,0,0,.55),0 3px 14px rgba(0,0,0,.28);
   color-scheme:dark;
 }
 .rc-studio .rc-quick-settings .rc-qs-header,

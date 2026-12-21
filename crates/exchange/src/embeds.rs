@@ -49,7 +49,9 @@ impl Embed {
             }
             Self::Pdf { file, page, rect } => {
                 if !pdf_name(file)
-                    || file.contains(['\0', '\r', '\n', '[', ']', '|', '#'])
+                    || file.contains(['\0', '\r', '\n', '|', '#'])
+                    || file.contains("[[")
+                    || file.contains("]]")
                     || file.contains("://")
                 {
                     return Err("请输入有效的本地 PDF 文件名".into());
@@ -136,9 +138,16 @@ pub fn embed(node: &Node) -> Option<Embed> {
     let entry = node.extra.get(EMBED_KEY);
     let value = match &node.kind {
         NodeKind::Text { text } => match entry?["type"].as_str()? {
-            "latex" => Embed::Latex {
-                source: text.clone(),
-            },
+            "latex" => {
+                let trimmed = text.trim();
+                let source = trimmed
+                    .strip_prefix("$$")
+                    .and_then(|s| s.strip_suffix("$$"))
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty() && !s.contains("$$"))
+                    .unwrap_or_else(|| text.clone());
+                Embed::Latex { source }
+            }
             "mermaid" => Embed::Mermaid {
                 source: text.clone(),
             },

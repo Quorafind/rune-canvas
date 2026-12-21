@@ -23,6 +23,7 @@ precision highp float;
 precision highp sampler2DArray;
 uniform sampler2DArray images;
 uniform float pixels;
+uniform vec3 cardBg;
 in vec2 local;
 flat in vec4 tile;
 flat in vec4 fit;
@@ -33,7 +34,7 @@ void main(){
   vec2 edge=vec2(.5)/vec2(textureSize(images,0).xy);
   vec2 sampleAt=clamp(tile.xy+tile.zw*p,tile.xy+edge,tile.xy+tile.zw-edge);
   vec4 color=texture(images,vec3(sampleAt,fit.x));
-  vec3 rgb=any(greaterThan(abs(p-.5),vec2(.5))) ? vec3(1.) : mix(vec3(1.),color.rgb,color.a);
+  vec3 rgb=any(greaterThan(abs(p-.5),vec2(.5))) ? cardBg : mix(cardBg,color.rgb,color.a);
   float radius=min(14.,min(extent.x,extent.y)*.5);
   vec2 q=abs(local-.5)*extent-extent*.5+radius;
   float d=length(max(q,0.))+min(max(q.x,q.y),0.)-radius;
@@ -107,6 +108,23 @@ export function createImageAtlas(parent,host,{invalidate,error}={}) {
   const cameraLoc=gl.getUniformLocation(program,'camera')
   const viewportLoc=gl.getUniformLocation(program,'viewport')
   const pixelLoc=gl.getUniformLocation(program,'pixels')
+  const cardBgLoc=gl.getUniformLocation(program,'cardBg')
+  let cardBg=[1,1,1]
+  function resolveCardBg(){
+    const dark=Boolean(parent.closest?.('.theme-dark,[data-theme="dark"]')||doc.body?.classList?.contains('theme-dark'))
+    const fallback=dark?[35/255,41/255,40/255]:[1,1,1]
+    const style=win?.getComputedStyle?.(parent)
+    const raw=style?.getPropertyValue?.('--rc-card')?.trim()||style?.getPropertyValue?.('--background-primary')?.trim()||''
+    const hex=/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw)
+    if(hex){
+      let s=hex[1]; if(s.length===3)s=[...s].map(c=>c+c).join('')
+      return [parseInt(s.slice(0,2),16)/255,parseInt(s.slice(2,4),16)/255,parseInt(s.slice(4,6),16)/255]
+    }
+    const rgb=/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i.exec(raw)
+    if(rgb)return [+rgb[1]/255,+rgb[2]/255,+rgb[3]/255]
+    return fallback
+  }
+  cardBg=resolveCardBg()
   const quad=gl.createBuffer()
   gl.bindBuffer(gl.ARRAY_BUFFER,quad)
   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,0,1,0,0,1,1,1]),gl.STATIC_DRAW)
@@ -515,6 +533,7 @@ export function createImageAtlas(parent,host,{invalidate,error}={}) {
         gl.uniform3f(cameraLoc,x,y,z)
         gl.uniform2f(viewportLoc,w,h)
         gl.uniform1f(pixelLoc,z*scale)
+        gl.uniform3f(cardBgLoc,cardBg[0],cardBg[1],cardBg[2])
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,counts.loaded)
         if(!checked&&gl.getError()!==gl.NO_ERROR)throw new Error('无法绘制图片图集')
         checked=true
@@ -544,5 +563,5 @@ export function createImageAtlas(parent,host,{invalidate,error}={}) {
     gl.deleteBuffer(quad)
     gl.deleteProgram(program)
   }
-  return {canvas,sync,draw,pending,stats:()=>({...counts}),destroy}
+  return {canvas,sync,draw,pending,stats:()=>({...counts}),refreshTheme(){cardBg=resolveCardBg();dirty=true;raster=null;requestFrame()},destroy}
 }

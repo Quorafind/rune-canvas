@@ -76,6 +76,18 @@ function packNodes(s) {
   return compact(data,used)
 }
 
+function hasNativeEdgeStyle(edge) {
+  const raw = edge?.excalidraw
+  if (!raw) return false
+  return Boolean(
+    raw.elbowed ||
+    (Array.isArray(raw.points) && raw.points.length > 2) ||
+    (raw.strokeStyle && raw.strokeStyle !== 'solid') ||
+    (raw.startArrowhead && !['arrow', 'none'].includes(raw.startArrowhead)) ||
+    (raw.endArrowhead && !['arrow', 'none'].includes(raw.endArrowhead))
+  )
+}
+
 function packEdges(s,view) {
   const {x:ox,y:oy,z}=s.camera
   const items=s.edges
@@ -83,7 +95,7 @@ function packEdges(s,view) {
   let data=EMPTY,used=0
   for(let i=0;i<items.length;i++){
     const edge=items[i]
-    if (edge===moving || edge.fromNode===edge.toNode) continue
+    if (edge===moving || edge.fromNode===edge.toNode || hasNativeEdgeStyle(edge)) continue
     // 复用视图解析后的真实曲线，折叠组的代理端口与 SVG 拾取区保持一致。
     const path=view.getCurve(edge)
     if (!path) continue

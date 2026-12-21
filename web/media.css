@@ -85,7 +85,7 @@
   width: 100%;
   height: 20px;
   margin: 0;
-  accent-color: #2d7168;
+  accent-color: var(--rc-accent, #2d7168);
   cursor: pointer;
 }
 
@@ -155,10 +155,10 @@
   width: min(282px, calc(100vw - 44px));
   max-width: calc(100cqw - 44px);
   padding: 12px 14px 14px;
-  border: 1px solid #dbe5df;
+  border: 1px solid var(--rc-line, #dbe5df);
   border-radius: 16px;
   box-shadow: 0 12px 32px #162b2821, 0 2px 5px #162b280b;
-  background: #fffffff5;
+  background: var(--rc-card, #fffffff5);
   color: var(--rc-ink, #223432);
   font-size: 13px;
   user-select: none;
@@ -185,7 +185,7 @@
 
 .rc-studio .rc-record-meter i {
   flex: 1;
-  background: #2d7168;
+  background: var(--rc-accent, #2d7168);
   border-radius: 2px;
   transform: scaleY(.075);
 }
@@ -194,7 +194,19 @@
 .rc-studio .rc-recorder .rc-record-actions { justify-content: flex-end; margin-top: 8px; }
 .rc-studio .rc-recorder .rc-record-actions .rc-media-btn { width: auto; min-height: 34px; padding-inline: 12px; }
 .rc-studio .rc-recorder .rc-record-actions .rc-media-btn:last-child { flex: 1; background: var(--rc-accent, #2d7168); color: white; }
-.rc-studio .rc-recorder .rc-record-actions .rc-media-btn:last-child:hover { background: #215d56; }
+.rc-studio .rc-recorder .rc-record-actions .rc-media-btn:last-child:hover { background: var(--rc-accent-hover, #215d56); }
+
+.theme-dark .rc-studio .rc-media-audio,
+.rc-studio.theme-dark .rc-media-audio,
+.rc-studio[data-theme=dark] .rc-media-audio {
+  color: var(--rc-ink);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--rc-accent) 16%, var(--rc-card)), var(--rc-paper));
+}
+.theme-dark .rc-studio .rc-recorder,
+.rc-studio.theme-dark .rc-recorder,
+.rc-studio[data-theme=dark] .rc-recorder {
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .52), 0 2px 6px rgba(0, 0, 0, .28);
+}
 
 @media (prefers-reduced-motion: reduce) {
   .rc-studio .rc-media-video .rc-media-controls,

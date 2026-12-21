@@ -2,7 +2,9 @@ import {anchor,bounds,clamp,dist,contains,gridTarget,guideIndex,objectGuide,port
 import {transform} from '../ink.js'
 
 export const brushes = ['pen','pencil','highlighter','eraser']
-export const primitives = ['rectangle','ellipse','diamond','line','arrow']
+export const linearPrimitives = ['line','arrow','elbow-arrow','curve-arrow','polygon']
+export const boxPrimitives = ['rectangle','rounded-rectangle','ellipse','diamond','triangle','parallelogram','hexagon','star','block-arrow','cloud','stickynote','text']
+export const primitives = [...boxPrimitives,...linearPrimitives]
 export function installGestures(s, view, api, signal) {
   const {stage,ink}=view
   const on=(name,f,opts={})=>stage.addEventListener(name,f,{signal,...opts})
@@ -44,7 +46,7 @@ export function installGestures(s, view, api, signal) {
     (e.button??0)===0&&!e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey
   const atRest=()=>!cam.vx&&!cam.vy&&!cam.speed&&(!cam.anchor||cam.target===cam.z)
   const interactive=el=>el?.isContentEditable||el?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"]),[data-interactive]')
-  const control=el=>interactive(el)||el?.closest?.('[data-fold],[data-port],[data-resize],[data-ink-resize]')
+  const control=el=>interactive(el)||el?.closest?.('[data-fold],[data-port],[data-resize],[data-ink-resize],[data-vertex-index],[data-midpoint-index]')
   const nearby=(tap,here,time)=>tap&&time>=tap.time&&time-tap.time<=tapLimit&&
     dist(tap.here,here)<=(tap.type==='touch'?10:6)
   function releaseBlank(g,e,here) {
@@ -154,6 +156,86 @@ export function installGestures(s, view, api, signal) {
     }
     return Object.assign(g,{kind:'wire',end:'to',fixed:id,side})
   }
+  function snapCoord(value, altKey) {
+    return Math.round(altKey ? value : (gridTarget(value, s.preferences, cam.z) ?? value))
+  }
+  function snapPoint(world, e, origin = null) {
+    let x = snapCoord(world.x, e?.altKey)
+    let y = snapCoord(world.y, e?.altKey)
+    if (e?.shiftKey && origin) {
+      const dx = x - origin[0], dy = y - origin[1]
+      const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4)
+      const len = Math.hypot(dx, dy)
+      x = Math.round(origin[0] + len * Math.cos(angle))
+      y = Math.round(origin[1] + len * Math.sin(angle))
+    }
+    return [x, y]
+  }
+  function elbowStep(prev, next) {
+    const dx = next[0] - prev[0], dy = next[1] - prev[1]
+    if (Math.abs(dx) < 1e-3 || Math.abs(dy) < 1e-3) return [next]
+    // 保持直角折线：优先沿主轴方向先走再转折。
+    return Math.abs(dx) >= Math.abs(dy)
+      ? [[next[0], prev[1]], next]
+      : [[prev[0], next[1]], next]
+  }
+  function updatePolylineCursor(world, e) {
+    const poly = s.polyline
+    if (!poly) return
+    const last = poly.points.at(-1)
+    let pt = snapPoint(world, e, last)
+    poly.snapClose = false
+    const closable = poly.tool === 'line' || poly.tool === 'polygon'
+    if (closable && poly.points.length >= 3) {
+      const start = poly.points[0]
+      if (Math.hypot(pt[0] - start[0], pt[1] - start[1]) * cam.z <= 14) {
+        pt = [start[0], start[1]]
+        poly.snapClose = true
+      }
+    }
+    poly.cursor = pt
+  }
+  function finishPolyline(forceClose = false) {
+    const poly = s.polyline
+    if (!poly) return false
+    s.polyline = null
+    const pts = poly.points
+    if (pts.length < 2) {
+      api.repaint()
+      return false
+    }
+    const closed = poly.tool === 'polygon' || (poly.tool === 'line' && forceClose && pts.length >= 3)
+    const before = s.board
+    const node = api.makePolyline
+      ? api.makePolyline(poly.key, poly.tool, pts, {
+          closed,
+          elbowed: poly.tool === 'elbow-arrow',
+          curved: poly.tool === 'curve-arrow',
+        })
+      : api.makeShape(poly.key, pts[0][0], pts[0][1], pts.at(-1)[0] - pts[0][0], pts.at(-1)[1] - pts[0][1])
+    s.board = { ...before, nodes: [...(before.nodes || []), node] }
+    api.clear()
+    s.selected.add(node.id)
+    s.tool = 'select'
+    api.commit(before)
+    api.repaint()
+    return true
+  }
+  function cancelPolyline() {
+    if (!s.polyline) return false
+    s.polyline = null
+    api.repaint()
+    return true
+  }
+  function undoPolylinePoint() {
+    const poly = s.polyline
+    if (!poly) return false
+    if (poly.points.length <= 1) return cancelPolyline()
+    poly.points.pop()
+    poly.snapClose = false
+    api.repaint()
+    return true
+  }
   function cancel(keepTouches=false){
     blankTap=null
     guard=null
@@ -192,6 +274,40 @@ export function installGestures(s, view, api, signal) {
         return
       }
     }
+    // 若正处于逐点折线绘制会话中：左键加点或闭合/结束，右键立即提交，中键/空格允许平移。
+    if(s.polyline && !s.space && e.button!==1){
+      if(e.button===2){
+        finishPolyline(false)
+        rightRelease={here,origin:here,time:e.timeStamp}
+        return
+      }
+      if(e.button===0){
+        updatePolylineCursor(at,e)
+        const poly=s.polyline
+        const last=poly.points.at(-1)
+        const sameAsLast=Math.hypot(poly.cursor[0]-last[0],poly.cursor[1]-last[1])*cam.z<=6
+        const fastDouble=e.timeStamp-poly.lastClickTime<=350&&dist(here,poly.lastClickScreen)<=8
+        if(poly.snapClose){
+          finishPolyline(true)
+          return
+        }
+        if((sameAsLast||fastDouble)&&poly.points.length>=2){
+          finishPolyline(false)
+          return
+        }
+        if(!sameAsLast){
+          if(poly.tool==='elbow-arrow'){
+            for(const step of elbowStep(last,poly.cursor))poly.points.push(step)
+          }else{
+            poly.points.push(poly.cursor)
+          }
+        }
+        poly.lastClickTime=e.timeStamp
+        poly.lastClickScreen=here
+        api.repaint()
+        return
+      }
+    }
     const g={id:e.pointerId,origin:here,start:at,to:at,previous:here,time:e.timeStamp,before:s.board}
     s.gesture=g
     if(s.space||s.tool==='hand'||e.button===1||e.button===2) {
@@ -206,6 +322,25 @@ export function installGestures(s, view, api, signal) {
       ink.begin({brush:s.tool,color:s.color,width:s.width,opacity:s.opacity},sample(e))
     } else if(primitives.includes(s.tool)){
       g.kind='shape';api.clear();g.key=uid()
+    } else if(e.target.dataset.vertexIndex!=null) {
+      const nodeId=e.target.dataset.vertexNode
+      const index=Number(e.target.dataset.vertexIndex)
+      const info=api.getShapePoints?.(nodeId)
+      if(info&&Number.isInteger(index)&&index>=0&&index<info.points.length){
+        Object.assign(g,{kind:'vertex',nodeId,index,points:info.points.map(pt=>[...pt]),closed:info.closed})
+      }else g.kind='noop'
+    } else if(e.target.dataset.midpointIndex!=null) {
+      const nodeId=e.target.dataset.midpointNode
+      const after=Number(e.target.dataset.midpointIndex)
+      const info=api.getShapePoints?.(nodeId)
+      if(info&&Number.isInteger(after)&&after>=0&&after<info.points.length){
+        const pts=info.points.map(pt=>[...pt])
+        const a=pts[after], b=pts[(after+1)%pts.length]
+        const inserted=[(a[0]+b[0])/2,(a[1]+b[1])/2]
+        pts.splice(after+1,0,inserted)
+        Object.assign(g,{kind:'vertex',nodeId,index:after+1,points:pts,closed:info.closed,inserted:true})
+        api.applyShapePoints?.(nodeId,pts,info.closed)
+      }else g.kind='noop'
     } else if(e.target.dataset.port!=null) wire(g,e.target,e)
     else if(e.target.dataset.resize!=null) {
       g.kind='resize';g.key=e.target.dataset.resize
@@ -335,7 +470,7 @@ export function installGestures(s, view, api, signal) {
     const coordinate=value=>Math.round(e.altKey?value:(gridTarget(value,s.preferences,cam.z)??value))
     const x=coordinate(g.start.x),y=coordinate(g.start.y)
     let dx=coordinate(p.x)-x,dy=coordinate(p.y)-y
-    const segment=s.tool==='line'||s.tool==='arrow'
+    const segment=linearPrimitives.includes(s.tool)&&s.tool!=='polygon'
     if(!g.moved) {dx=160;dy=segment?0:116}
     if(lock&&segment){
       const angle=Math.round(Math.atan2(dy,dx)/(Math.PI/4))*(Math.PI/4),size=Math.hypot(dx,dy)
@@ -347,6 +482,14 @@ export function installGestures(s, view, api, signal) {
     const node=api.makeShape(g.key,x,y,dx,dy)
     g.guides=e.altKey||s.preferences?.smartGuides===false?null:{box:node}
     s.board={...g.before,nodes:[...(g.before.nodes||[]),node]}
+  }
+  function dragVertex(g,p,e) {
+    const prev=g.points[g.index>0?g.index-1:g.index+1]??null
+    const nextPt=snapPoint(p,e,prev)
+    const pts=g.points.map((pt,idx)=>idx===g.index?nextPt:pt)
+    g.points=pts
+    const updated=api.applyShapePoints?.(g.nodeId,pts,g.closed)
+    if(updated)g.guides=e.altKey||s.preferences?.smartGuides===false?null:{box:updated}
   }
   function move(e,releasing=false) {
     const g=s.gesture
@@ -389,6 +532,7 @@ export function installGestures(s, view, api, signal) {
         for(const n of s.nodes)if(!s.hidden.has(n.id)&&contains(g.marquee,s.display(n)))s.selected.add(n.id)
         for(const stroke of s.strokes)if(contains(g.marquee,ink.bounds(stroke)))s.selectedInk.add(stroke.id)
       } else if(g.kind==='shape') drawShape(g,p,e)
+      else if(g.kind==='vertex') dragVertex(g,p,e)
       else if(['move','resize','ink-size'].includes(g.kind)) sizeOrMove(g,p,e)
     }
     g.to=p
@@ -396,6 +540,10 @@ export function installGestures(s, view, api, signal) {
   }
   on('pointermove',e=>{
     if(blankTap&&!s.gesture&&!nearby(blankTap,screen(e),e.timeStamp))blankTap=null
+    if(s.polyline&&!s.gesture){
+      updatePolylineCursor(cam.world(screen(e)),e)
+      api.repaint(false)
+    }
     if(!s.gesture||s.gesture.kind==='erase'){
       ink.cursor(cam.world(screen(e)),{brush:s.tool,width:s.width,color:s.color,opacity:s.opacity},cam.z)
     }
@@ -432,8 +580,27 @@ export function installGestures(s, view, api, signal) {
       const stroke=ink.finish()
       if(stroke)s.board={...s.board,runeInk:[...s.strokes,stroke]}
     }else if(g.kind==='shape'){
+      if(!g.moved&&linearPrimitives.includes(s.tool)&&api.makePolyline){
+        // 点击点后进入 Excalidraw 风格的逐点折线/多边形绘制模式（拖动则保持快速两点绘制）。
+        const start=snapPoint(g.start,e)
+        s.polyline={
+          key:g.key,tool:s.tool,points:[start],cursor:start,
+          snapClose:false,lastClickTime:e.timeStamp,lastClickScreen:here
+        }
+        s.gesture=null
+        api.repaint()
+        return
+      }
       if(!g.moved)drawShape(g,g.to,e)
+      const created=s.nodes.find(n=>n.id===g.key)
       s.selected.add(g.key);s.tool='select'
+      if(created?.excalidraw?.type==='text'){
+        s.gesture=null
+        if(g.before&&s.board!==g.before)api.commit(g.before)
+        api.repaint()
+        void api.edit?.(created)
+        return
+      }
     }else if(g.kind==='wire'&&g.moved&&g.magnet&&g.magnet.id!==g.fixed) {
       const edge=g.edge?{...g.edge}:{id:uid(),fromNode:g.fixed,fromSide:g.side}
       edge[g.end+'Node']=g.magnet.id;edge[g.end+'Side']=g.magnet.side
@@ -471,6 +638,29 @@ export function installGestures(s, view, api, signal) {
   on('dblclick',e=>{
     const here=screen(e)
     blankTap=null
+    if(s.polyline){
+      e.preventDefault()
+      e.stopPropagation?.()
+      finishPolyline(false)
+      return
+    }
+    if(e.target?.dataset?.vertexIndex!=null){
+      e.preventDefault()
+      e.stopPropagation?.()
+      const nodeId=e.target.dataset.vertexNode
+      const index=Number(e.target.dataset.vertexIndex)
+      const info=api.getShapePoints?.(nodeId)
+      const minPts=info?.closed?3:2
+      if(info&&info.points.length>minPts&&Number.isInteger(index)&&index>=0&&index<info.points.length){
+        const before=s.board
+        const next=info.points.filter((_,i)=>i!==index)
+        if(api.applyShapePoints?.(nodeId,next,info.closed)){
+          api.commit(before)
+          api.repaint()
+        }
+      }
+      return
+    }
     if(nearby(guard,here,e.timeStamp)){
       e.preventDefault()
       e.stopPropagation?.()
@@ -505,5 +695,5 @@ export function installGestures(s, view, api, signal) {
     }
     api.repaint(false)
   },{passive:false})
-  return {cancel,screen}
+  return {cancel,screen,finishPolyline,cancelPolyline,undoPolylinePoint}
 }

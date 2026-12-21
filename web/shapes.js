@@ -1,4 +1,4 @@
-import { clamp, colorOf } from "./ui/geometry.js";
+import { adaptDarkColor, clamp, colorOf, isDarkSurface } from "./ui/geometry.js";
 
 // 元素只使用局部坐标。平移和缩放留给画布，浏览器可以直接重绘矢量路径和文字。
 const NS = "http://www.w3.org/2000/svg";
@@ -17,6 +17,37 @@ const opacity = raw => clamp(finite(raw.opacity, 100), 0, 100) / 100;
 
 export function isShape(node) {
     return node?.type === "text" && kinds.has(node.excalidraw?.type) && !node.excalidraw.isDeleted;
+}
+
+export function isEditablePolyline(node) {
+    return isShape(node) && (node.excalidraw.type === "line" || node.excalidraw.type === "arrow");
+}
+
+/** 提取 line / arrow 形状的可编辑世界坐标顶点列表与是否闭合。 */
+export function shapeWorldPoints(node, core) {
+    if (!isEditablePolyline(node)) return null;
+    const raw = node.excalidraw;
+    const w = Math.max(1, finite(node.width)), h = Math.max(1, finite(node.height));
+    const input = [node.x, node.y, w, h].every(Number.isInteger) ? node
+        : { ...node, x: 0, y: 0, width: 1, height: 1 };
+    const units = core?.normalizedPoints?.(input) ?? normalized(raw);
+    let local = units.map(([ux, uy]) => [finite(ux, 0.5) * w, finite(uy, 0.5) * h]);
+    local = local.filter((p, i, all) => i === 0 || length(p, all[i - 1]) > 1e-6);
+    if (local.length < 2) local = [[0, 0], [w, h]];
+    const loop = local.length > 2 && length(local[0], local.at(-1)) < 1e-6;
+    const closed = raw.type === "line" && (loop || raw.polygon === true);
+    if (closed && loop) local.pop();
+    const angle = finite(raw.angle);
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const cx = node.x + w / 2, cy = node.y + h / 2;
+    const points = local.map(([lx, ly]) => {
+        const dx = lx - w / 2, dy = ly - h / 2;
+        return [
+            Math.round((cx + dx * cos - dy * sin) * 100) / 100,
+            Math.round((cy + dx * sin + dy * cos) * 100) / 100,
+        ];
+    });
+    return { points, closed };
 }
 
 // 不把源文件中的 url(...)、CSS 变量、标记或事件处理器交给浏览器。
@@ -183,8 +214,9 @@ function pathData(g, roughness = 0, seed = 1) {
     return d + (g.closed ? "Z" : "");
 }
 
-function fillPaint(layer, raw, width) {
-    const fill = color(raw.backgroundColor, raw.type === "stickynote" ? "#fff3bf" : "none");
+function fillPaint(layer, raw, width, dark) {
+    const baseFill = color(raw.backgroundColor, raw.type === "stickynote" ? "#fff3bf" : "none");
+    const fill = adaptDarkColor(baseFill, dark, "fill");
     const style = raw.fillStyle;
     if (fill === "transparent" || fill === "none" || !["hachure", "cross-hatch", "zigzag"].includes(style)) return fill;
     const id = "rc-hatch-" + ++patternId, gap = Math.max(4, width * 4);
@@ -224,10 +256,10 @@ function arrowhead(layer, type, tip, next, stroke, width) {
     } else add(head, "path", { d: "M1 -.44L0 0L1 .44" });
 }
 
-function drawOutline(layer, g, stroke) {
+function drawOutline(layer, g, stroke, dark) {
     const { raw, points } = g;
     const width = clamp(finite(raw.strokeWidth, 1), 0, 512);
-    const fill = g.closed ? fillPaint(layer, raw, width) : "none";
+    const fill = g.closed ? fillPaint(layer, raw, width, dark) : "none";
     const dash = raw.strokeStyle === "dashed" ? [8, 5 + width] : raw.strokeStyle === "dotted" ? [0.08, 2.5 + width] : null;
     const roughness = g.pen || points.length > 4096 ? 0 : clamp(finite(raw.roughness, 1), 0, 3);
     const double = roughness > 0.4 && !dash && width > 0;
@@ -287,7 +319,7 @@ function wrap(text, width, ctx) {
     return lines;
 }
 
-function label(layer, node, g, stroke) {
+function label(layer, node, g, stroke, dark) {
     const { raw, w, h, linear } = g;
     const standalone = raw.type === "text";
     const style = standalone ? raw : node.excalidrawBoundText ?? {};
@@ -315,8 +347,9 @@ function label(layer, node, g, stroke) {
         g.label = { x: x - span / 2, y, width: span, height: block };
         add(layer, "rect", { ...g.label, rx: 3, fill: PAPER });
     }
+    const textColor = standalone ? stroke : adaptDarkColor(color(style.strokeColor, "#213130"), dark, "stroke");
     const text = add(layer, "text", {
-        fill: standalone ? stroke : color(style.strokeColor, "#213130"),
+        fill: textColor,
         "font-family": family, "font-size": font, "text-anchor": anchor, "dominant-baseline": "central",
         opacity: standalone ? 1 : opacity(style), "xml:space": "preserve",
     });
@@ -327,6 +360,7 @@ function label(layer, node, g, stroke) {
 
 export function renderShape(parent, node, core) {
     if (!isShape(node)) return false;
+    const dark = isDarkSurface(parent);
     const g = geometry(node, core);
     const { w, h, raw } = g;
     const svg = parent.ownerDocument.createElementNS(NS, "svg");
@@ -338,10 +372,10 @@ export function renderShape(parent, node, core) {
         transform: "rotate(" + finite(raw.angle) * 360 / TAU + " " + w / 2 + " " + h / 2 + ")",
         opacity: opacity(raw), "stroke-linecap": "round", "stroke-linejoin": "round",
     });
-    const stroke = color(node.color, color(raw.strokeColor, "#213130"));
+    const stroke = adaptDarkColor(color(node.color, color(raw.strokeColor, "#213130")), dark, "stroke");
     if (g.ink) add(layer, "path", { d: "M" + g.points.map(point).join(" ") + "Z", fill: stroke });
-    else if (g.segments.length) drawOutline(layer, g, stroke);
-    if (typeof node.text === "string" && node.text) label(layer, node, g, stroke);
+    else if (g.segments.length) drawOutline(layer, g, stroke, dark);
+    if (typeof node.text === "string" && node.text) label(layer, node, g, stroke, dark);
     geometryCache.set(node, { raw, w, h, points: g.points, label: g.label, closed: g.closed });
     parent.replaceChildren(svg);
     return true;

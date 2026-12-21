@@ -188,6 +188,33 @@ function is_excalidraw_md(source) {
   const ret = wasm.is_excalidraw_md(ptr0, len0);
   return ret !== 0;
 }
+function make_polyline(id, kind, points, closed, elbowed, curved, color) {
+  let deferred6_0;
+  let deferred6_1;
+  try {
+    const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(kind, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArrayF64ToWasm0(points, wasm.__wbindgen_malloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ptr3 = passStringToWasm0(color, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len3 = WASM_VECTOR_LEN;
+    const ret = wasm.make_polyline(ptr0, len0, ptr1, len1, ptr2, len2, closed, elbowed, curved, ptr3, len3);
+    var ptr5 = ret[0];
+    var len5 = ret[1];
+    if (ret[3]) {
+      ptr5 = 0;
+      len5 = 0;
+      throw takeFromExternrefTable0(ret[2]);
+    }
+    deferred6_0 = ptr5;
+    deferred6_1 = len5;
+    return getStringFromWasm0(ptr5, len5);
+  } finally {
+    wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+  }
+}
 function make_shape(id, kind, x, y, width, height, color) {
   let deferred5_0;
   let deferred5_1;
@@ -383,6 +410,29 @@ function toggle_task(source, index) {
     wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
   }
 }
+function update_shape_points(input, points, closed) {
+  let deferred4_0;
+  let deferred4_1;
+  try {
+    const ptr0 = passStringToWasm0(input, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayF64ToWasm0(points, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.update_shape_points(ptr0, len0, ptr1, len1, isLikeNone(closed) ? 16777215 : closed ? 1 : 0);
+    var ptr3 = ret[0];
+    var len3 = ret[1];
+    if (ret[3]) {
+      ptr3 = 0;
+      len3 = 0;
+      throw takeFromExternrefTable0(ret[2]);
+    }
+    deferred4_0 = ptr3;
+    deferred4_1 = len3;
+    return getStringFromWasm0(ptr3, len3);
+  } finally {
+    wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+  }
+}
 function __wbg_get_imports() {
   const import0 = {
     __proto__: null,
@@ -540,6 +590,7 @@ function initSync(module) {
   return __wbg_finalize_init(instance, module);
 }
 export {
+  update_shape_points,
   toggle_task,
   to_excalidraw_md,
   to_excalidraw,
@@ -550,6 +601,7 @@ export {
   normalized_points,
   make_svg,
   make_shape,
+  make_polyline,
   is_excalidraw_md,
   initSync,
   hit,

@@ -34,15 +34,15 @@
 .theme-dark .rc-studio .rc-context-menu,
 .rc-studio.theme-dark .rc-context-menu,
 .rc-studio[data-theme=dark] .rc-context-menu {
-  --ctx-paper:#202927;
-  --ctx-text:#edf7f3;
-  --ctx-icon:#a2c9c0;
-  --ctx-line:#3d4a47;
-  --ctx-hover:#344d47;
-  --ctx-accent:#adf1dd;
-  --ctx-danger:#ffafa6;
-  --ctx-warning:#4b302e;
-  --ctx-shadow:0 16px 42px #0309085c,0 3px 12px #03090824;
+  --ctx-paper:var(--background-primary,#202927);
+  --ctx-text:var(--text-normal,#edf7f3);
+  --ctx-icon:var(--text-muted,#a2c9c0);
+  --ctx-line:var(--background-modifier-border,#3d4a47);
+  --ctx-hover:var(--background-modifier-hover,#344d47);
+  --ctx-accent:var(--rc-accent,#adf1dd);
+  --ctx-danger:var(--rc-danger,#ffafa6);
+  --ctx-warning:color-mix(in srgb,var(--rc-danger,#ffafa6) 18%,var(--background-primary,#202927));
+  --ctx-shadow:0 16px 42px rgba(0,0,0,.55),0 3px 12px rgba(0,0,0,.28);
   color-scheme:dark;
 }
 .rc-studio .rc-context-menu .rc-context-item {

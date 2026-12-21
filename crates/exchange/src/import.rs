@@ -80,6 +80,9 @@ fn raw_style(raw: &Value, expected: &Value) -> Option<Value> {
         "groupIds",
         "points",
         "polygon",
+        "elbowed",
+        "fixedSegments",
+        "elbowVertical",
         "startArrowhead",
         "endArrowhead",
     ];

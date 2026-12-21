@@ -58,6 +58,40 @@ pub fn make_shape(
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn make_polyline(
+    id: &str,
+    kind: &str,
+    points: &[f64],
+    closed: bool,
+    elbowed: bool,
+    curved: bool,
+    color: &str,
+) -> Result<String, String> {
+    let (pairs, rest) = points.as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err("折线坐标对不完整".into());
+    }
+    json(&exchange::make_polyline(
+        id, kind, pairs, closed, elbowed, curved, color,
+    )?)
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn update_shape_points(
+    input: &str,
+    points: &[f64],
+    closed: Option<bool>,
+) -> Result<String, String> {
+    let (pairs, rest) = points.as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err("折线坐标对不完整".into());
+    }
+    let mut node: Node = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    exchange::update_shape_points(&mut node, pairs, closed)?;
+    json(&node)
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn normalized_points(input: &str) -> Result<Vec<f64>, String> {
     let node: Node = serde_json::from_str(input).map_err(|e| e.to_string())?;
     Ok(exchange::normalized_points(&node).into_flattened())

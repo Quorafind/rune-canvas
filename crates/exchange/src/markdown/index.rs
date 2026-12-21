@@ -343,6 +343,10 @@ pub fn rename(raw: &str, path: &str, fragment: Option<&str>) -> String {
     let Some((prefix, tail)) = raw.split_once("[[") else {
         return raw.to_owned();
     };
-    let post = tail.find(['|', ']']).unwrap_or(tail.len());
+    let post = [tail.find('|'), tail.find("]]")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(tail.len());
     format!("{prefix}[[{path}{next}{}", &tail[post..])
 }

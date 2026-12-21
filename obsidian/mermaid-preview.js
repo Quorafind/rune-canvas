@@ -98,9 +98,10 @@ export function createPreviewBridge(render = preview) {
     if (!memo) supplied.set(api, memo = new Map());
     const ratios = new Map(), before = diagrams(api, ratios);
     for (const id of memo.keys()) if (!before.has(id)) memo.delete(id);
+    const tone = doc?.body?.classList?.contains("theme-dark") ? "dark" : "light";
     const available = api.getFiles();
     const missing = (file, old, src, ratio) => !file?.dataURL ||
-      (old && file.dataURL === old.url && (old.source !== src || old.ratio !== ratio));
+      (old && file.dataURL === old.url && (old.source !== src || old.ratio !== ratio || old.tone !== tone));
     const batch = new Map();
     for (const [id, source] of before) {
       if (!valid()) return;
@@ -108,7 +109,7 @@ export function createPreviewBridge(render = preview) {
       if (!source || !missing(available[id], memo.get(id), source, ratio)) continue;
       try {
         const url = await render(doc, source, ratio);
-        batch.set(id, { url, source, ratio });
+        batch.set(id, { url, source, ratio, tone });
       } catch {
         // 无效语法也保留原图元，仍可在 Rune 中修正。
       }

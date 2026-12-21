@@ -14,8 +14,21 @@ const glyphs = {
   highlighter:'M5 13L14 4L20 10L11 19Z M7 15L3 19L6 19L8 17 M2 22H22',
   eraser:'M5 18L2 15L14 3Q15 2 16 3L21 8Q22 9 21 10L11 20H7Z M7 10L14 17 M10 20H21',
   rectangle:'M4 4H20Q21 4 21 5V19Q21 20 20 20H4Q3 20 3 19V5Q3 4 4 4Z',
+  'rounded-rectangle':'M7 4H17Q21 4 21 8V16Q21 20 17 20H7Q3 20 3 16V8Q3 4 7 4Z',
   diamond:'M12 2L22 12L12 22L2 12Z', ellipse:'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0',
-  arrow:'M4 20L20 4M9 4H20V15', line:'M4 20L20 4',
+  arrow:'M4 20L20 4M9 4H20V15', line:'M4 18L10 8L15 15L20 6',
+  'elbow-arrow':'M4 18H12V6H20 M15 2L20 6L15 10',
+  'curve-arrow':'M4 19Q9 4 20 6 M14 3L20 6L16 11',
+  polygon:'M6 5L18 4L21 13L13 20L4 15Z',
+  triangle:'M12 3L21 19H3Z',
+  parallelogram:'M6 5H21L18 19H3Z',
+  hexagon:'M7 3H17L22 12L17 21H7L2 12Z',
+  star:'M12 2.5L14.9 8.6L21.5 9.5L16.7 14.1L17.9 20.7L12 17.5L6.1 20.7L7.3 14.1L2.5 9.5L9.1 8.6Z',
+  'block-arrow':'M3 9H13V5L21 12L13 19V15H3Z',
+  cloud:'M7 18H17.5A4.2 4.2 0 0 0 18.2 9.7A5.5 5.5 0 0 0 7.6 8.3A4.3 4.3 0 0 0 7 18Z',
+  stickynote:'M4 4H20V15L15 20H4Z M15 20V15H20',
+  text:'M5 19L12 5L19 19 M7.8 14H16.2',
+  shapes:'M4 4H11V11H4Z M17.5 4.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7 M7.5 14L12 21H3Z M14 14L21 21',
   note:'M4 8V5H20V8 M12 5V20 M9 20H15',
   group:'M8 3H5Q3 3 3 5V8 M16 3H19Q21 3 21 5V8 M3 16V19Q3 21 5 21H8 M21 16V19Q21 21 19 21H16 M8 8H16V16H8Z',
   arrange:'M3 3H10V13H3Z M14 3H21V8H14Z M3 17H10V21H3Z M14 12H21V21H14Z',
@@ -68,14 +81,21 @@ export function append(parent, className, text, tag='div') {
 
 const labels = {
   select:'选择与框选 · V',hand:'平移 · H',pen:'钢笔 · P',pencil:'铅笔 · B',highlighter:'荧光笔 · M',eraser:'橡皮擦 · E',
-  rectangle:'矩形 · R',ellipse:'椭圆 · O',diamond:'菱形 · D',arrow:'箭头 · A',line:'直线 · L',note:'文本 · T',group:'分组 · G',
+  rectangle:'矩形 · R','rounded-rectangle':'圆角矩形',ellipse:'椭圆 · O',diamond:'菱形 · D',
+  arrow:'箭头（支持点击逐点折线） · A',line:'折线 / 直线（点击逐点，拖动两点） · L',
+  'elbow-arrow':'直角折线箭头','curve-arrow':'曲线箭头',polygon:'自由多边形（点击逐点闭合）',
+  triangle:'三角形',parallelogram:'平行四边形',hexagon:'六边形',star:'五角星',
+  'block-arrow':'方向宽箭头',cloud:'云朵',stickynote:'便签',text:'自由纯文本',
+  shapes:'更多 Excalidraw 形状',
+  note:'文本 · T',group:'分组 · G',
   undo:'撤销 · Ctrl+Z',redo:'重做 · Ctrl+Shift+Z',help:'操作指南 · ?',save:'保存 · Ctrl+S',palette:'颜色和笔触 · C',
   plus:'放大',minus:'缩小',fit:'适合窗口 · F',one:'回到 100%',import:'插入附件 · Ctrl+I',pin:'切换置顶',record:'录音',
   new:'新建画布',open:'打开画布',link:'添加链接',menu:'文档菜单',history:'历史记录',settings:'画布设置',duplicate:'复制所选 · Ctrl+D',delete:'删除所选',
   edit:'编辑 · Enter',front:'置于顶层',back:'置于底层',start:'切换起点箭头',end:'切换终点箭头',
   'group-selection':'将所选节点组合 · Ctrl+G',close:'关闭',more:'更多操作',
 }
-const toolKeys = ['select','hand','|','pen','eraser','palette','|','rectangle','ellipse','diamond','arrow','line','|','note','group','|','undo','redo','help']
+const toolKeys = ['select','hand','|','pen','eraser','palette','|','rectangle','ellipse','diamond','arrow','line','shapes','|','note','group','|','undo','redo','help']
+const extraShapeTools = ['rounded-rectangle','elbow-arrow','curve-arrow','polygon','triangle','parallelogram','hexagon','star','block-arrow','cloud','stickynote','text']
 
 export function chrome(root, dispatch, canPin, canPackage, settings, historyHooks, canReveal = false) {
   const doc = root.ownerDocument
@@ -110,7 +130,12 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   const formatLabel = append(trigger,'rc-format')
   trigger.append(icon(doc,'down',14))
   append(docbar,'rc-divider')
-  const status = append(docbar,'rc-status')
+  const status = append(docbar,'rc-status',null,'button')
+  status.type='button'
+  status.dataset.action='save-status'
+  status.title='画布保存状态'
+  status.setAttribute('aria-label','画布保存状态')
+  refs.set('save-status', status)
   const admin = panel('admin','rc-glass')
   const adminKeys = ['import','record']
   if (canPin) adminKeys.push('pin')
@@ -196,11 +221,91 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   }
   const width=slider('width','粗细',.5,48,.5)
   const opacity=slider('opacity','透明度',5,100,1)
+
+  // 扩展图形样式区（仅在选中形状或使用形状工具时显示）
+  const shapeStyleBox = append(colors, 'rc-shape-style')
+  const fillRow = append(shapeStyleBox, 'rc-style-group')
+  append(fillRow, 'rc-style-label', '填充颜色')
+  const fillSwatches = append(fillRow, 'rc-fill-swatches')
+  const fillColors = ['transparent','#e9ecef','#ffc9c9','#ffd8a8','#fff3bf','#b2f2bb','#a5d8ff','#d0bfff']
+  const fillRefs = new Map()
+  for (const bg of fillColors) {
+    const b = append(fillSwatches, 'rc-btn rc-fill-swatch' + (bg === 'transparent' ? ' rc-fill-none' : ''), null, 'button')
+    b.type = 'button'
+    b.title = bg === 'transparent' ? '无填充（透明）' : '填充色 ' + bg
+    b.setAttribute('aria-label', b.title)
+    if (bg !== 'transparent') b.style.setProperty('--swatch', bg)
+    b.onclick = () => dispatch('shape-style', { backgroundColor: bg })
+    fillRefs.set(bg, b)
+  }
+  const styleButtons = new Map()
+  function optionRow(labelText, key, choices) {
+    const row = append(shapeStyleBox, 'rc-style-group')
+    append(row, 'rc-style-label', labelText)
+    const seg = append(row, 'rc-seg-row')
+    const map = new Map()
+    for (const [val, caption] of choices) {
+      const b = append(seg, 'rc-btn rc-seg-btn', caption, 'button')
+      b.type = 'button'
+      b.onclick = () => dispatch('shape-style', { [key]: val })
+      map.set(String(val), b)
+    }
+    styleButtons.set(key, map)
+    return row
+  }
+  optionRow('填充风格', 'fillStyle', [['solid','实心'],['hachure','斜线'],['cross-hatch','交叉']])
+  optionRow('线条样式', 'strokeStyle', [['solid','实线'],['dashed','虚线'],['dotted','点线']])
+  optionRow('拐角与手绘', 'roughness', [[0,'工整'],[1,'自然'],[2,'手绘']])
+  const cornerRow = optionRow('圆角', 'roundness', [['sharp','锐角'],['round','圆角']])
+  const lineExtras = append(shapeStyleBox, 'rc-style-group rc-line-extras')
+  append(lineExtras, 'rc-style-label', '折线与箭头')
+  const lineSeg = append(lineExtras, 'rc-seg-row')
+  const togglePolygonBtn = append(lineSeg, 'rc-btn rc-seg-btn', '闭合', 'button')
+  togglePolygonBtn.type = 'button'
+  togglePolygonBtn.onclick = () => dispatch('shape-style', { togglePolygon: true })
+  const toggleElbowBtn = append(lineSeg, 'rc-btn rc-seg-btn', '直角', 'button')
+  toggleElbowBtn.type = 'button'
+  toggleElbowBtn.onclick = () => dispatch('shape-style', { toggleElbowed: true })
+  const endHeadBtn = append(lineSeg, 'rc-btn rc-seg-btn', '箭头头', 'button')
+  endHeadBtn.type = 'button'
+  endHeadBtn.title = '循环切换终点箭头样式（无 / 箭头 / 三角 / 圆点 / 菱形 / 竖线）'
+  endHeadBtn.onclick = () => dispatch('shape-style', { cycleEndHead: true })
+  const startHeadBtn = append(lineSeg, 'rc-btn rc-seg-btn', '起点头', 'button')
+  startHeadBtn.type = 'button'
+  startHeadBtn.title = '循环切换起点箭头样式'
+  startHeadBtn.onclick = () => dispatch('shape-style', { cycleStartHead: true })
+
+  // 更多 Excalidraw 形状弹出面板
+  const shapesPanel = panel('shapes', 'rc-glass')
+  const shapesHead = append(shapesPanel, 'rc-panel-title', '更多形状')
+  button(shapesHead, 'shapes-close', 'close', '关闭')
+  const shapeSections = [
+    ['折线与箭头（单击逐点 / 拖动两点）', [
+      ['line', '折线'], ['arrow', '折线箭头'], ['elbow-arrow', '直角折线'], ['curve-arrow', '曲线箭头'], ['polygon', '自由多边形'],
+    ]],
+    ['几何与流程图（Excalidraw 兼容）', [
+      ['rounded-rectangle', '圆角矩形'], ['triangle', '三角形'], ['parallelogram', '平行四边形'],
+      ['hexagon', '六边形'], ['star', '五角星'], ['block-arrow', '宽箭头'], ['cloud', '云朵'],
+      ['stickynote', '便签'], ['text', '自由文本'],
+    ]],
+  ]
+  for (const [secTitle, items] of shapeSections) {
+    append(shapesPanel, 'rc-shape-sec-title', secTitle)
+    const grid = append(shapesPanel, 'rc-shape-grid')
+    for (const [key, caption] of items) {
+      const b = button(grid, 'shape-pick-' + key, key, labels[key] || caption, 'rc-shape-tile')
+      append(b, 'rc-shape-caption', caption, 'span')
+    }
+  }
+  append(shapesPanel, 'rc-shape-tip', '提示：选折线或多边形后，单击可逐点绘制，双击或 Enter 结束，Backspace 撤点；选中后可拖动顶点或中点。')
+
   const tips=panel('help','rc-glass')
   const tipHead=append(tips,'rc-panel-title','画布操作')
   button(tipHead,'tips-close','close','关闭')
   for (const [left,right] of [
     ['缩放 / 平移','滚轮 / 空格拖动 / 中键'],['框选 / 多选','拖空白 / Shift 点选'],
+    ['折线与多边形','单击逐点 / 双击或 Enter 结束 / Backspace 撤点'],
+    ['编辑折线顶点','选中后拖动顶点，拖中点插点，双击顶点删点'],
     ['绘图 / 擦除','P 钢笔  B 铅笔  M 荧光笔  E 橡皮'],['变更颜色或笔宽','C 调色板'],
     ['编辑笔记或折叠组','双击 / Enter'],['添加图片、媒体或笔记','拖入文件 / Ctrl+I'],
     ['创建连线 / 重连','拖圆点 / Shift 拖动端点'],['吸附方形或直线','按住 Shift 绘制'],
@@ -215,7 +320,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   const notice=panel('notice')
   notice.setAttribute('role','status')
   let timer
-  notice.hidden=menu.hidden=tips.hidden=colors.hidden=choice.hidden=true
+  notice.hidden=menu.hidden=tips.hidden=colors.hidden=choice.hidden=shapesPanel.hidden=true
   const arrangement=createArrangement(root,dispatch,closeArrange,{append,icon,svg})
   const quick=quickSettings(root,{
     ...settings,
@@ -227,11 +332,11 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     ...historyHooks,
     close(){toggle('');historyBtn?.focus?.({preventScroll:true})},
   }) : null
-  const obstacles = [docbar,admin,count,tools,zoom,menu,colors,tips,notice,quick.element]
+  const obstacles = [docbar,admin,count,tools,zoom,menu,colors,shapesPanel,tips,notice,quick.element]
   if (historyUi) obstacles.push(historyUi.element)
   const placement=attachPlacement(root,choice,obstacles,arrangement.element)
   const pressed = (k,v) => refs.get(k)?.setAttribute('aria-pressed',String(Boolean(v)))
-  const panes={menu,help:tips,palette:colors}
+  const panes={menu,help:tips,palette:colors,shapes:shapesPanel}
   let open='',current=null,paletteAnchor=null
   function positionColors() {
     if(colors.hidden)return
@@ -299,11 +404,12 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   }
   for(const [key,b] of refs) {
     b.onclick=()=>{
-      if (key==='arrange'||key==='settings'||key==='history')toggle(key)
+      if (key==='arrange'||key==='settings'||key==='history'||key==='shapes')toggle(key)
+      else if (key==='shapes-close'||key==='close'||key==='tips-close') toggle('')
+      else if (key.startsWith('shape-pick-')) { toggle(''); dispatch(key.slice(11)) }
       else if (key.startsWith('color-')) dispatch('color',key==='color-reset'?null:key.slice(6))
       else if(key==='choice-color'){ paletteAnchor=b; dispatch('palette') }
       else if(key==='palette'){ paletteAnchor=b; dispatch('palette') }
-      else if(key==='close'||key==='tips-close') toggle('')
       else if(key.startsWith('menu-'))dispatch(key.slice(5))
       else if(key.startsWith('brush-')) dispatch(key.slice(6))
       else dispatch(key)
@@ -328,14 +434,43 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       formatLabel.textContent=s.format==='excalidraw.md'?'MD':'EX'
       formatLabel.hidden=s.format==='canvas'
       formatLabel.title='.'+s.format
-      status.textContent = s.loading ? '读取中' : s.saving ? '保存中' : s.dirty ? '未保存' : '已保存'
-      status.classList.toggle('rc-dirty',s.dirty)
+      status.textContent = s.loading ? '读取中' : s.saving ? '保存中' : s.saveError ? '保存失败' : s.dirty ? '未保存' : '已保存'
+      status.classList.toggle('rc-dirty', Boolean(s.dirty && !s.saveError))
+      status.classList.toggle('rc-save-error', Boolean(s.saveError))
+      status.title = s.saveError ? ('保存失败：' + s.saveError.message + '（点击查看详情并重试）') : status.textContent
+      status.setAttribute('aria-label', status.title)
       refs.get('save').disabled=s.saving
       pressed('pin',s.pinned)
       pressed('record',s.recording)
-      for(const key of toolKeys) if(!['|','help','palette'].includes(key))
+      for(const key of toolKeys) if(!['|','help','palette','shapes'].includes(key))
         pressed(key,key===s.tool || key==='pen' && ['pencil','highlighter'].includes(s.tool))
+      pressed('shapes', open==='shapes' || extraShapeTools.includes(s.tool))
+      for(const key of [...extraShapeTools,'line','arrow']) pressed('shape-pick-'+key, key===s.tool)
       for(const key of ['pen','pencil','eraser','highlighter']) pressed('brush-'+key,key===s.tool)
+      const showShapeStyle = Boolean(s.shapeStyleTarget || s.isShapeTool)
+      shapeStyleBox.hidden = !showShapeStyle
+      if (showShapeStyle) {
+        const st = s.shapeStyleTarget || s.shapeStyle || {}
+        const bg = (st.backgroundColor || 'transparent').toLowerCase()
+        for (const [val, btn] of fillRefs) btn.setAttribute('aria-pressed', String(bg === val))
+        for (const [val, btn] of styleButtons.get('fillStyle')) btn.setAttribute('aria-pressed', String((st.fillStyle || 'solid') === val))
+        for (const [val, btn] of styleButtons.get('strokeStyle')) btn.setAttribute('aria-pressed', String((st.strokeStyle || 'solid') === val))
+        const rough = String(st.roughness ?? 1)
+        for (const [val, btn] of styleButtons.get('roughness')) btn.setAttribute('aria-pressed', String(rough === val))
+        const roundVal = st.roundness ? 'round' : 'sharp'
+        for (const [val, btn] of styleButtons.get('roundness')) btn.setAttribute('aria-pressed', String(roundVal === val))
+        cornerRow.hidden = st.type === 'ellipse' || st.type === 'text'
+        const isLine = st.type === 'line' || st.type === 'arrow'
+        lineExtras.hidden = !isLine
+        if (isLine) {
+          togglePolygonBtn.hidden = st.type !== 'line'
+          togglePolygonBtn.setAttribute('aria-pressed', String(Boolean(st.polygon)))
+          toggleElbowBtn.hidden = st.type !== 'arrow'
+          toggleElbowBtn.setAttribute('aria-pressed', String(Boolean(st.elbowed)))
+          endHeadBtn.setAttribute('aria-pressed', String(Boolean(st.endArrowhead && st.endArrowhead !== 'none')))
+          startHeadBtn.setAttribute('aria-pressed', String(Boolean(st.startArrowhead && st.startArrowhead !== 'none')))
+        }
+      }
       refs.get('undo').disabled=!s.undo
       refs.get('redo').disabled=!s.redo
       choice.hidden=!s.selection || s.editing
@@ -363,11 +498,17 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       this.zoom(s.zoom)
     },
     zoom(z) { refs.get('one').textContent = Math.round(z*100)+'%' },
-    notice(message) {
+    notice(message, options = {}) {
+      const isError = Boolean(options?.error)
       stopDelay(doc, timer)
       notice.hidden=false
+      notice.classList.toggle('rc-notice-error', isError)
+      notice.setAttribute('role', isError ? 'alert' : 'status')
       notice.textContent=message
-      timer=delayCall(doc, ()=>notice.hidden=true, 3800)
+      timer=delayCall(doc, ()=>{
+        notice.hidden=true
+        notice.classList.remove('rc-notice-error')
+      }, isError ? 9000 : 3800)
     },
     destroy(){stopDelay(doc, timer);placement.destroy();quick.destroy();historyUi?.destroy();current=null}
   }

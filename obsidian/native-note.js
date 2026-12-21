@@ -1,6 +1,7 @@
 import { TFile } from "obsidian";
 
 const cachedWidgetClass = new WeakMap();
+const attachedCmViews = new WeakSet();
 
 /**
  * 从 Obsidian 原生 Markdown 嵌入注册表解析纯内存 WidgetEditorView 基类，
@@ -126,7 +127,24 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
       if (scope === this.scope) return;
       if (this.scope) app.keymap?.popScope?.(this.scope);
       this.scope = scope;
-      if (scope) app.keymap?.pushScope?.(scope);
+      if (scope) {
+        // 确保编辑原生 Markdown 卡片时按 Ctrl/Cmd+S 先同步草稿，再触发画布保存，不被编辑器 Scope 吞掉。
+        if (typeof scope.register === "function" && !scope._runeSaveBound) {
+          scope._runeSaveBound = true;
+          for (const [mods, as] of [[["Mod"], false], [["Mod", "Shift"], true]]) {
+            scope.register(mods, "s", (event) => {
+              if (event?.defaultPrevented) return;
+              event?.preventDefault?.();
+              event?.stopPropagation?.();
+              const latest = readCmDoc();
+              if (latest !== null) emitChange(latest);
+              void view.studio?.action?.(as ? "save-as" : "save");
+              return false;
+            });
+          }
+        }
+        app.keymap?.pushScope?.(scope);
+      }
     }
     onunload() {
       this.requestSave?.cancel?.();
@@ -170,8 +188,8 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
     };
 
     // 优先挂接原生 CM6 EditorView.updateListener 零延迟捕获文档变更（含 IME、粘贴、表格编辑、撤销）。
-    let hasCmListener = false;
-    const cmMods = tryLoadCmModules();
+    let hasCmListener = attachedCmViews.has(cm);
+    const cmMods = !hasCmListener ? tryLoadCmModules() : null;
     if (cmMods && typeof cm.dispatch === "function") {
       try {
         cm.dispatch({
@@ -181,6 +199,7 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
             })
           ),
         });
+        attachedCmViews.add(cm);
         hasCmListener = true;
       } catch { /* CM6 扩展挂接失败时退回 DOM 输入监听 */ }
     }
@@ -193,6 +212,14 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
         }
       }
       dom.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.isComposing &&
+            event.key?.toLowerCase?.() === "s") {
+          event.preventDefault();
+          event.stopPropagation();
+          sync();
+          void view.studio?.action?.(event.shiftKey ? "save-as" : "save");
+          return;
+        }
         if (event.key === "Escape" && !event.isComposing) {
           // 补全弹窗开启时先让 Obsidian 关闭弹窗，否则退出编辑返回画布。
           if (doc.querySelector?.(".suggestion-container")) return;

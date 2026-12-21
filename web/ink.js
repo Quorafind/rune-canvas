@@ -1,5 +1,5 @@
 // SVG 和 Rust 共用世界坐标。文档只保存原始采样，轮廓、选中描边和预览不写入文件。
-import {clamp, colorOf, uid} from './ui/geometry.js'
+import {adaptDarkColor, clamp, colorOf, isDarkSurface, uid} from './ui/geometry.js'
 
 import { hostGlobal } from './timers.js'
 const NS = 'http://www.w3.org/2000/svg'
@@ -104,12 +104,13 @@ export function createInk(svg, core) {
       path.setAttribute('d', g.d)
       drawn.set(path, g)
     }
-    const fill = colorOf(stroke.color, '#213130')
+    const dark = isDarkSurface(svg)
+    const fill = adaptDarkColor(colorOf(stroke.color, '#213130'), dark, 'stroke')
     const opacity = String(clamp(stroke.opacity ?? 1, 0, 1))
     if (path.getAttribute('fill') !== fill) path.setAttribute('fill', fill)
     if (path.getAttribute('fill-opacity') !== opacity) path.setAttribute('fill-opacity', opacity)
     if (selected && !path.hasAttribute('stroke')) {
-      path.setAttribute('stroke', '#22675e')
+      path.setAttribute('stroke', 'var(--rc-accent, #22675e)')
       path.setAttribute('stroke-width', '1.4')
       path.setAttribute('stroke-linejoin', 'round')
       path.setAttribute('vector-effect', 'non-scaling-stroke')
@@ -156,14 +157,15 @@ export function createInk(svg, core) {
       tip.setAttribute('display', 'none')
       return
     }
+    const dark = isDarkSurface(svg)
     const [width, opacity] = erase ? [24, .4] : nibs[style.brush]
     const radius = Math.max((style.width ?? width) / 2, (erase ? 4 : 1.5) / zoom)
     tip.setAttribute('cx', point.x)
     tip.setAttribute('cy', point.y)
     tip.setAttribute('r', radius)
-    tip.setAttribute('fill', erase ? '#ffffff' : colorOf(style.color, '#213130'))
+    tip.setAttribute('fill', erase ? 'var(--rc-card, #ffffff)' : adaptDarkColor(colorOf(style.color, '#213130'), dark, 'stroke'))
     tip.setAttribute('fill-opacity', erase ? opacity : style.opacity ?? opacity)
-    tip.setAttribute('stroke', erase ? '#22675e' : '#21313080')
+    tip.setAttribute('stroke', erase ? 'var(--rc-accent, #22675e)' : 'var(--rc-ink, #213130)')
     tip.removeAttribute('display')
   }
 

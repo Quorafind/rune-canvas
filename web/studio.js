@@ -6,10 +6,10 @@ import { canvasMenuItems } from './ui/menu-items.js'
 import { installTooltips } from './ui/tooltips.js'
 import {isCanvas,nestedCard} from './nested.js'
 import {isDrawing} from './ui/drawing-file.js'
-import { brushes, primitives, installGestures } from './ui/gestures.js'
+import { brushes, linearPrimitives, primitives, installGestures } from './ui/gestures.js'
 import { createRecorder, mediaKind } from './media.js'
 import { transform } from './ink.js'
-import { isShape } from './shapes.js'
+import { isEditablePolyline, isShape, shapeWorldPoints } from './shapes.js'
 import {specOf,withSpec} from './embedded.js'
 import {editEmbed} from './embedded-editor.js'
 import {arrangeSelection,contents} from './arrangement.js'
@@ -44,6 +44,8 @@ export function mount(root,host,core,navigation={}) {
     preferences:normalizePreferences(host.preferences),
     board:{},title:host.title||'未命名',format:host.format||'canvas',camera:new Camera(),
     w:root.clientWidth,h:root.clientHeight, tool:'select',color:'#22675e',width:4,opacity:1,
+    shapeStyle:{backgroundColor:'transparent',fillStyle:'solid',strokeStyle:'solid',roughness:1,roundness:null},
+    polyline:null,
     selected:new Set(),selectedInk:new Set(),edge:null,active:null,hidden:new Map(),collapsed:new Map(),
     drafts:new Map(), originals:new Map(), saving:false,locked:false,pinned:false,
     get nodes(){return this.board.nodes||[]},
@@ -57,10 +59,11 @@ export function mount(root,host,core,navigation={}) {
   let shouldFit=true
   let layoutRequest=0,historyRequest=0,defaults=normalizePreferences(host.preferences),overrides={}
   let restored=false,composing=false
+  let saveError=null,activeSavePromise=null,assetVersion=0
   const {depth=0,ancestors=[],leave,inline=false}=navigation
   let expanded=null,returnScale=0,enteredAt=0,assetDirty=false
   if(inline)root.classList.add('rc-inline-view')
-  if(host.openNested)host.nestedChanged=()=>{assetDirty=dirty=true;repaint()}
+  if(host.openNested)host.nestedChanged=()=>{assetDirty=dirty=true;assetVersion++;notify()}
   function updatePreferences(values){
     const previous=s.preferences
     defaults=normalizePreferences(values)
@@ -122,6 +125,7 @@ export function mount(root,host,core,navigation={}) {
   } : null
   const ui=chrome(root,action,Boolean(host.pin),typeof host.package==='function',{
     global:host.openSettings,
+    nested:Boolean(leave||host.nested),
     change(patch){
       const values=normalizePreferences({...s.preferences,...patch})
       for(const key of Object.keys(patch))if(Object.hasOwn(defaults,key))overrides[key]=values[key]
@@ -208,7 +212,7 @@ export function mount(root,host,core,navigation={}) {
     }catch(e){error(e)}
     finally{if(!signal.aborted)ui.history.setBusy(false)}
   }
-  const gestures=installGestures(s,view,{clear,hideMenu,fold,edit,addNote,repaint,commit,makeShape,members,context,nestedWheel},signal)
+  const gestures=installGestures(s,view,{clear,hideMenu,fold,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
   if(leave&&!inline){
     const back=append(root,'rc-sub-back','← 返回上一级  ·  第 '+depth+' 层','button')
     back.dataset.interactive=''
@@ -244,25 +248,79 @@ export function mount(root,host,core,navigation={}) {
   mic.dataset.interactive=''
   drop.hidden=true
 
-  function error(value) {
+  function error(value, isError = true) {
     if(signal.aborted)return
     const message=value?.message||String(value)
-    if(host.notice)host.notice(message)
-    else ui.notice(message)
+    if(host.notice)host.notice(message, isError)
+    else ui.notice(message, {error: isError})
+  }
+  function explainSaveError(value) {
+    let raw = (value?.message || String(value || '未知错误')).trim()
+    raw = raw.replace(/^(?:自动)?保存失败[：:]\s*/, '')
+    if(/EACCES|EPERM|read-?only|permission/i.test(raw)) return `${raw}（文件可能只读或无写入权限）`
+    if(/ENOSPC|QuotaExceededError/i.test(raw)) return `${raw}（磁盘或本地存储空间不足）`
+    return raw || '未知错误'
+  }
+  function reportSaveError(value, automatic = false) {
+    if(signal.aborted)return
+    const reason = explainSaveError(value)
+    saveError = { message: reason, automatic, time: Date.now() }
+    const prefix = automatic ? '自动保存失败：' : '保存失败：'
+    const suffix = automatic ? '（自动保存已暂停，点击顶栏「保存失败」或按 Ctrl+S 可重试）' : ''
+    error(prefix + reason + suffix, true)
+    chromeUpdate()
+  }
+  async function showSaveErrorDialog() {
+    if(!saveError||s.locked||signal.aborted)return
+    s.locked=true
+    try{
+      const layer=append(root,'rc-dialog-cover')
+      layer.dataset.interactive=''
+      const box=append(layer,'rc-popup rc-glass',null,'div')
+      box.setAttribute('role','alertdialog')
+      box.setAttribute('aria-label','保存失败详情')
+      append(box,'rc-panel-title',saveError.automatic?'自动保存失败':'保存失败')
+      append(box,'rc-save-error-detail',saveError.message,'p')
+      append(box,'rc-prompt-tip rc-save-error-tip','请检查目标文件权限、外部修改或存储空间后重试，也可先另存为新副本避免丢失更改。')
+      const row=append(box,'rc-dialog-actions')
+      const closeBtn=append(row,'rc-btn rc-word','关闭','button')
+      closeBtn.type='button'
+      let saveAsBtn=null
+      if(!leave&&!host.nested){
+        saveAsBtn=append(row,'rc-btn rc-word','另存为','button')
+        saveAsBtn.type='button'
+      }
+      const retryBtn=append(row,'rc-btn rc-word rc-save','重试保存','button')
+      retryBtn.type='button'
+      const choice=await new Promise(resolve=>{
+        const finish=v=>{layer.remove();resolve(v)}
+        closeBtn.onclick=()=>finish(null)
+        if(saveAsBtn)saveAsBtn.onclick=()=>finish('save-as')
+        retryBtn.onclick=()=>finish('retry')
+        layer.onkeydown=e=>{if(e.key==='Escape')finish(null)}
+        retryBtn.focus()
+      })
+      s.locked=false
+      if(choice==='retry')await save()
+      else if(choice==='save-as')await save(s.format,true)
+    }finally{s.locked=false;if(!signal.aborted)view.stage.focus({preventScroll:true})}
   }
   function chromeUpdate(){
     const edge=s.edges.find(b=>b.id===s.edge)
     const target=s.selected.size?s.nodes.find(n=>s.selected.has(n.id)):null
     const selectedGroups=s.selected.size>1?s.nodes.reduce((sum,n)=>sum+Number(n.type==='group'&&s.selected.has(n.id)),0):Number(target?.type==='group')
+    const selectedShapes = selectedNodes().filter(isShape)
+    const shapeStyleTarget = selectedShapes.length ? selectedShapes[0].excalidraw : null
     ui.update({
       preferences:s.preferences,
-      title:s.title,format:s.format,saving:s.saving,loading,dirty,pinned:s.pinned,recording:!!recorder,
+      title:s.title,format:s.format,saving:s.saving,loading,dirty,saveError,pinned:s.pinned,recording:!!recorder,
       tool:s.space?'hand':s.tool,selection:s.selected.size+s.selectedInk.size+(edge?1:0),
       selectedNodes:s.selected.size,selectedGroups,selectedInk:s.selectedInk.size,edge,target,editing:s.active!=null,
       canEdit:!!edge||s.selected.size===1&&target&&!isDrawing(target)&&(target.type!=='file'||markdown(target)||isBase(target)||isCanvas(target)),
       undo:!!past.length,redo:!!future.length,zoom:s.camera.z,
       nodeCount:s.nodes.length,edgeCount:s.edges.filter(e=>e.fromNode!==e.toNode).length,inkCount:s.strokes.length,
-      color:s.color,width:s.width,opacity:s.opacity
+      color:s.color,width:s.width,opacity:s.opacity,
+      shapeStyleTarget,shapeStyle:s.shapeStyle,isShapeTool:primitives.includes(s.tool)
     })
   }
   function repaint(all=true) {
@@ -370,12 +428,14 @@ export function mount(root,host,core,navigation={}) {
     revision=item.revision
     clear();refreshFolds();notify()
   }
-  function leftEdit(){editGroup=null;repaint()}
+  function leftEdit(){composing=false;editGroup=null;repaint()}
   function editText(id,text) {
     const node=s.nodes.find(n=>n.id===id)
     if(!node)return
     const prev=snapshot()
     if(markdown(node)||isBase(node)){
+      const current=s.drafts.get(node.file)??s.originals.get(node.file)
+      if(current===text)return
       s.drafts=new Map(s.drafts)
       if(s.originals.get(node.file)===text)s.drafts.delete(node.file)
       else s.drafts.set(node.file,text)
@@ -483,13 +543,79 @@ export function mount(root,host,core,navigation={}) {
     view.draw(true)
     view.edit(item.id)
   }
-  function makeShape(id,x,y,w,h){
-    const n=core.makeShape(id,s.tool,x,y,w,h,colorOf(s.color))
-    if(n.excalidraw) {
-      n.excalidraw.strokeWidth=s.width
-      n.excalidraw.opacity=s.opacity*100
+  function applyDefaultShapeStyle(n, tool) {
+    if(!n?.excalidraw)return n
+    n.excalidraw.strokeWidth=s.width
+    n.excalidraw.opacity=s.opacity*100
+    n.excalidraw.strokeStyle=s.shapeStyle.strokeStyle||'solid'
+    n.excalidraw.roughness=s.shapeStyle.roughness??1
+    if(tool!=='stickynote'&&n.excalidraw.type!=='text'){
+      n.excalidraw.backgroundColor=s.shapeStyle.backgroundColor||'transparent'
+      n.excalidraw.fillStyle=s.shapeStyle.fillStyle||'solid'
+    }
+    if(s.shapeStyle.roundness && !['ellipse','text','elbow-arrow','cloud','rounded-rectangle','curve-arrow'].includes(tool)){
+      n.excalidraw.roundness={type:linearPrimitives.includes(tool)?2:3}
     }
     return n
+  }
+  function makeShape(id,x,y,w,h){
+    const n=core.makeShape(id,s.tool,x,y,w,h,colorOf(s.color))
+    return applyDefaultShapeStyle(n, s.tool)
+  }
+  function makePolyline(id,kind,points,opts={}){
+    const n=core.makePolyline(id,kind,points,{...opts,color:colorOf(s.color)})
+    return applyDefaultShapeStyle(n, kind)
+  }
+  function getShapePoints(nodeId){
+    const node=s.nodes.find(n=>n.id===nodeId)
+    return node&&isEditablePolyline(node)?shapeWorldPoints(node,core):null
+  }
+  function applyShapePoints(nodeId,points,closed){
+    const idx=s.nodes.findIndex(n=>n.id===nodeId)
+    if(idx<0)return null
+    const updated=core.updateShapePoints(s.nodes[idx],points,closed)
+    const nodes=s.nodes.slice()
+    nodes[idx]=updated
+    s.board={...s.board,nodes}
+    return updated
+  }
+  const ARROWHEADS=[null,'arrow','triangle','dot','diamond','bar']
+  function nextArrowhead(current){
+    const norm=!current||current==='none'?null:current
+    const idx=ARROWHEADS.indexOf(norm)
+    return ARROWHEADS[(idx+1)%ARROWHEADS.length]
+  }
+  function applyShapeProp(patch){
+    if(!patch||typeof patch!=='object')return
+    const directKeys=['backgroundColor','fillStyle','strokeStyle','roughness']
+    for(const k of directKeys)if(Object.hasOwn(patch,k))s.shapeStyle[k]=patch[k]
+    if(Object.hasOwn(patch,'roundness')){
+      s.shapeStyle.roundness=patch.roundness==='round'?{type:3}:patch.roundness==='sharp'?null:patch.roundness
+    }
+    const selectedShapes=selectedNodes().filter(isShape)
+    if(!selectedShapes.length){repaint();return}
+    const nextNodes=s.nodes.map(n=>{
+      if(!s.selected.has(n.id)||!isShape(n))return n
+      const raw={...n.excalidraw}
+      for(const k of directKeys)if(Object.hasOwn(patch,k))raw[k]=patch[k]
+      if(Object.hasOwn(patch,'roundness')){
+        const isLin=raw.type==='line'||raw.type==='arrow'
+        raw.roundness=patch.roundness==='round'?{type:isLin?2:3}:patch.roundness==='sharp'?null:patch.roundness
+      }
+      if(Object.hasOwn(patch,'polygon')&&raw.type==='line')raw.polygon=Boolean(patch.polygon)
+      if(patch.togglePolygon&&raw.type==='line')raw.polygon=!raw.polygon
+      if(Object.hasOwn(patch,'elbowed')&&raw.type==='arrow')raw.elbowed=Boolean(patch.elbowed)
+      if(patch.toggleElbowed&&raw.type==='arrow')raw.elbowed=!raw.elbowed
+      if(patch.cycleEndHead&&(raw.type==='line'||raw.type==='arrow')){
+        const cur=raw.endArrowhead===undefined&&raw.type==='arrow'?'arrow':raw.endArrowhead
+        raw.endArrowhead=nextArrowhead(cur)
+      }
+      if(patch.cycleStartHead&&(raw.type==='line'||raw.type==='arrow')){
+        raw.startArrowhead=nextArrowhead(raw.startArrowhead)
+      }
+      return {...n,excalidraw:raw}
+    })
+    change({nodes:nextNodes})
   }
   function groupSelection(){
     const box=bounds(selectedNodes())
@@ -626,10 +752,11 @@ export function mount(root,host,core,navigation={}) {
     if(recorder)throw new Error('请先停止录音')
     const next=core.removeSvgProxy?core.removeSvgProxy(board):clone(board)
     drop.hidden=true
+    gestures.cancelPolyline?.()
     gestures.cancel()
     view.reset();clear()
     if(s.title!==title||s.format!==format){overrides={};s.preferences={...defaults}}
-    restored=unsaved;composing=false;assetDirty=false
+    restored=unsaved;composing=false;assetDirty=false;saveError=null
     docGeneration++;s.board=next;s.active=null;s.title=title;s.format=format
     s.drafts=new Map(Object.entries(draft||{}));s.originals.clear()
     s.collapsed.clear();s.hidden.clear()
@@ -641,56 +768,102 @@ export function mount(root,host,core,navigation={}) {
     view.draw()
     chromeUpdate()
   }
-  function canAutoSave(){return !restored&&!expanded&&!composing&&!s.locked&&!loading&&!s.saving&&!s.gesture&&!recorder&&!signal.aborted}
-  async function save(format=s.format,as=format!==s.format,automatic=false){
-    if(automatic&&(!canAutoSave()||!dirty))return false
-    if(s.saving||s.locked||s.gesture||signal.aborted)return false
-    if(recorder){error('请先停止录音');return false}
+  function canAutoSave(){return !restored&&!expanded&&!composing&&!s.locked&&!loading&&!s.saving&&!s.gesture&&!s.polyline&&!recorder&&!signal.aborted}
+  async function save(format=s.format,as=format!==s.format,automatic=false,options={}){
+    if(signal.aborted)return false
+    if(automatic){
+      if(!dirty||!canAutoSave())return false
+    } else {
+      gestures.finishPolyline?.()
+      if(s.saving){ui.notice('正在保存中，请稍候…');return false}
+      if(loading){reportSaveError('画布仍在加载中，请等待加载完成后再保存');return false}
+      if(s.locked){reportSaveError('请先关闭当前弹窗或输入框后再保存');return false}
+      if(recorder){reportSaveError('当前正在录音，请先停止录音后再保存');return false}
+      if(s.gesture)gestures.cancel()
+    }
     if(!automatic)view.blur()
     editGroup=null
-    const mark=revision,token=docGeneration
+    const mark=revision,markAsset=assetVersion,token=docGeneration
     const files=drafts(), board=serialize()
     s.saving=true;chromeUpdate()
-    try{
-      const result=await host.save(board,format,as,files,automatic)
-      if(result===false||token!==docGeneration||signal.aborted)return false
-      if(!host.saveWithNotes)for(const [file,text] of Object.entries(files)) await host.writeText(file,text)
-      if(token!==docGeneration||signal.aborted)return false
-      s.title=result?.title||s.title
-      s.format=result?.format||format
-      // 只标记实际写入的版本。撤销回该版本即为干净，撤销后再编辑会产生新编号。
-      savedRevision=mark
-      assetDirty=false
-      if(result?.nested)ui.notice('子画布已更新，请下载主画布或附件包以保留更改')
-      dirty=revision!==savedRevision
-      if(!automatic)restored=false
-      // 草稿映射中缺少某个键意味着使用当时的磁盘原文。保存结束后，当前编辑与
-      // 两个历史栈都要切换到新的基准，否则等待保存时的撤销会被下次保存吞掉。
-      const written=Object.entries(files)
-      if(written.length){
-        for(const state of [s,...past,...future]){
-          const next=new Map(state.drafts)
-          for(const [file,text] of written){
-            const content=state.drafts.get(file)??s.originals.get(file)
-            if(content===text)next.delete(file)
-            else if(content!=null)next.set(file,content)
+    let conflictError=null
+    const runTask=(async()=>{
+      try{
+        const result=await host.save(board,format,as,files,automatic,options)
+        if(result===false||token!==docGeneration||signal.aborted)return false
+        if(!host.saveWithNotes)for(const [file,text] of Object.entries(files)) await host.writeText(file,text)
+        if(token!==docGeneration||signal.aborted)return false
+        s.title=result?.title||s.title
+        s.format=result?.format||format
+        // 只标记实际写入的版本。撤销回该版本即为干净，撤销后再编辑会产生新编号。
+        savedRevision=mark
+        if(assetVersion===markAsset)assetDirty=false
+        saveError=null
+        if(result?.nested)ui.notice('子画布已更新，请下载主画布或附件包以保留更改')
+        if(result?.warnings?.length)error('已保存画布（注意：'+result.warnings.join('；')+'）',false)
+        dirty=assetDirty||revision!==savedRevision
+        if(!automatic)restored=false
+        // 草稿映射中缺少某个键意味着使用当时的磁盘原文。保存结束后，当前编辑与
+        // 两个历史栈都要切换到新的基准，否则等待保存时的撤销会被下次保存吞掉。
+        const written=Object.entries(files)
+        if(written.length&&!options?.skipConflictingNotes){
+          for(const state of [s,...past,...future]){
+            const next=new Map(state.drafts)
+            for(const [file,text] of written){
+              const content=state.drafts.get(file)??s.originals.get(file)
+              if(content===text)next.delete(file)
+              else if(content!=null)next.set(file,content)
+            }
+            state.drafts=next
           }
-          state.drafts=next
+          for(const [file,text] of written)s.originals.set(file,text)
         }
-        for(const [file,text] of written)s.originals.set(file,text)
+        if(!automatic)host.onManualSave?.()
+        if(host.history?.record){
+          const savedToken=docGeneration
+          void Promise.resolve(host.history.record(board,automatic?'auto':'manual')).then(result=>{
+            if(savedToken===docGeneration&&!signal.aborted&&ui.opened==='history'&&result?.entries){
+              ui.history?.setEntries(result.entries)
+            }
+          }).catch(()=>{})
+        }
+        return true
+      }catch(e){
+        if(!automatic&&!options._resolved&&host.resolveSaveConflict&&
+          ['FILE_CONFLICT','FILE_DELETED','NOTE_CONFLICT','LINK_CHANGED'].includes(e?.code)){
+          conflictError=e
+          return false
+        }
+        reportSaveError(e,automatic)
+        return false
+      }finally{
+        s.saving=false
+        if(!signal.aborted)chromeUpdate()
       }
-      if(!automatic&&!dirty)host.onManualSave?.()
-      if(host.history?.record){
-        const savedToken=docGeneration
-        void Promise.resolve(host.history.record(board,automatic?'auto':'manual')).then(result=>{
-          if(savedToken===docGeneration&&!signal.aborted&&ui.opened==='history'&&result?.entries){
-            ui.history?.setEntries(result.entries)
-          }
-        }).catch(()=>{})
+    })()
+    activeSavePromise=runTask
+    const ok=await runTask
+    if(activeSavePromise===runTask)activeSavePromise=null
+    if(conflictError&&!signal.aborted&&token===docGeneration){
+      const choice=await host.resolveSaveConflict(conflictError,{nested:Boolean(leave||host.nested),format})
+      if(choice?.action==='retry'){
+        return save(format,as,false,{...options,...choice.options,_resolved:true})
       }
-      return true
-    }catch(e){error(e);return false}
-    finally{s.saving=false;if(!signal.aborted)chromeUpdate()}
+      if(choice?.action==='save-as'){
+        return save(format,true,false)
+      }
+      if(choice?.action==='reload'&&host.reloadFromDisk){
+        try{
+          await host.reloadFromDisk()
+          saveError=null
+          chromeUpdate()
+          ui.notice('已重新读取磁盘上的最新画布')
+        }catch(err){reportSaveError(err,false)}
+        return false
+      }
+      reportSaveError(conflictError,false)
+    }
+    return ok
   }
   async function replace(open,files=null){
     if(recorder||s.saving){error('请等待保存或录音完成');return}
@@ -710,6 +883,7 @@ export function mount(root,host,core,navigation={}) {
     }
   }
   function switchTool(name) {
+    gestures.finishPolyline?.()
     gestures.cancel()
     view.ink.cursor(null)
     s.tool=name
@@ -729,9 +903,21 @@ export function mount(root,host,core,navigation={}) {
     if(leave&&['open','new','save-as','package','save-canvas','save-excalidraw','save-excalidraw.md'].includes(name)){
       error('请先返回主画布，再使用文档菜单');return
     }
-    if(signal.aborted||loading||s.locked)return
+    if(signal.aborted)return
+    if(loading||s.locked){
+      if(['save','save-as','save-canvas','save-excalidraw','save-excalidraw.md'].includes(name)){
+        reportSaveError(loading?'画布仍在加载中，请等待加载完成后再保存':'请先关闭当前弹窗后再保存')
+      }
+      return
+    }
     try{
-      if(['menu','help','palette','settings','history'].includes(name)||name==='arrange'&&!value?.mode) {ui.toggle(name);return}
+      if(name==='save-status'){
+        if(saveError)await showSaveErrorDialog()
+        else if(dirty)await save()
+        return
+      }
+      if(['menu','help','palette','shapes','settings','history'].includes(name)||name==='arrange'&&!value?.mode) {ui.toggle(name);return}
+      if(name==='shape-style'){applyShapeProp(value);return}
       if(ui.opened!=='palette')ui.toggle('')
       view.blur()
       if(tools.includes(name)){switchTool(name);return}
@@ -743,7 +929,12 @@ export function mount(root,host,core,navigation={}) {
         case 'save-as':await save(s.format,true);break
         case 'save-canvas':case 'save-excalidraw':case 'save-excalidraw.md':await save(name.slice(5),true);break
         case 'package':
-          if(!s.saving&&!recorder&&host.package)await host.package(serialize(),s.format,drafts())
+          if(s.saving){ui.notice('正在保存中，请稍候…');break}
+          if(recorder){reportSaveError('当前正在录音，请先停止录音后再导出 ZIP');break}
+          if(host.package){
+            ui.notice('正在打包 ZIP…')
+            await host.package(serialize(),s.format,drafts())
+          }
           break
         case 'import':importAt=at;fileInput.click();break
         case 'vault-file':case 'base':{
@@ -800,11 +991,20 @@ export function mount(root,host,core,navigation={}) {
   }
   function keydown(e) {
     if(expanded||inline)return
-    if(e.target.closest?.('.rc-arrange,.rc-quick-settings,.rc-history,.rc-context-menu,.rc-base-content'))return
     const mod=e.ctrlKey||e.metaKey
     const key=e.key.toLowerCase()
+    const inPanel=e.target.closest?.('.rc-arrange,.rc-quick-settings,.rc-history,.rc-context-menu,.rc-base-content')
+    if(inPanel&&!(mod&&key==='s'))return
     const input=e.target.closest?.('input,textarea,[contenteditable=true],[contenteditable=plaintext-only],.rc-native-editing')
-    if(s.locked||e.isComposing||input&&!(mod&&(key==='s'||key==='m'&&e.shiftKey)))return
+    if(e.isComposing)return
+    if(s.locked){
+      if(mod&&key==='s'){
+        e.preventDefault();e.stopPropagation()
+        reportSaveError('请先关闭当前弹窗后再保存')
+      }
+      return
+    }
+    if(input&&!(mod&&(key==='s'||key==='m'&&e.shiftKey)))return
     const order=mod&&e.shiftKey?({arrowleft:'left',arrowright:'right',arrowup:'top',arrowdown:'bottom'})[key]:
       e.altKey&&!mod?({h:'distribute-x',v:'distribute-y'})[key]:null
     if(order&&s.selected.size+s.selectedInk.size){
@@ -819,15 +1019,23 @@ export function mount(root,host,core,navigation={}) {
     if(mod&&key==='l'&&e.shiftKey)command='arrange'
     if(mod&&key==='s'&&e.shiftKey)command='save-as'
     if(mod&&key==='m'&&e.shiftKey)command='save-excalidraw.md'
-    if(!mod && ['delete','backspace'].includes(key))command='delete'
+    if(!mod && ['delete','backspace'].includes(key)){
+      if(s.polyline){e.preventDefault();e.stopPropagation();gestures.undoPolylinePoint?.();return}
+      command='delete'
+    }
     if(!mod && key==='enter') {
+      if(s.polyline){e.preventDefault();e.stopPropagation();gestures.finishPolyline?.();return}
       const node=selectedNodes()[0]
       if(node?.type==='group'){fold(node.id);e.preventDefault();return}
       command='edit'
     }
     if(!mod && key==='escape') {
       e.preventDefault()
-      if(s.gesture)gestures.cancel()
+      if(s.polyline){
+        if(s.polyline.points.length>=2)gestures.finishPolyline?.()
+        else gestures.cancelPolyline?.()
+      }
+      else if(s.gesture)gestures.cancel()
       else if(ui.opened)ui.toggle('')
       else if(leave&&s.tool==='select'&&!s.selected.size&&!s.selectedInk.size&&!s.edge)leave()
       else if(s.tool!=='select')switchTool('select')
@@ -845,7 +1053,8 @@ export function mount(root,host,core,navigation={}) {
   listen(root,'keyup',e=>{if(e.key===' ')unspace()},{capture:true})
   listen(root,'compositionstart',()=>{composing=true}, {capture:true})
   listen(root,'compositionend',()=>{composing=false}, {capture:true})
-  listen(win,'blur',()=>{unspace();gestures.cancel()})
+  listen(win,'blur',()=>{composing=false;unspace();gestures.cancel()})
+  if(doc.addEventListener)listen(doc,'visibilitychange',()=>{if(doc.hidden)composing=false})
   listen(view.stage,'pointerdown',()=>{shouldFit=false},{capture:true})
   listen(view.stage,'wheel',()=>{shouldFit=false},{capture:true,passive:true})
   const fileInput=append(root,'',null,'input')
@@ -905,7 +1114,7 @@ export function mount(root,host,core,navigation={}) {
   load({},s.title,s.format)
   if(doc.activeElement===doc.body&&root.parentNode===doc.body)view.stage.focus({preventScroll:true})
   return {destroy,load,serialize,drafts,fit,save,action,insertFiles,isDirty:()=>dirty||!!expanded?.studio.isDirty(),isRecording:()=>!!recorder||!!expanded?.studio.isRecording(),
-    activeChild:()=>!!expanded,isBusy:()=>s.saving||s.locked||!!s.gesture||!!expanded,notify:error,
+    activeChild:()=>!!expanded,isBusy:()=>s.saving||s.locked||!!s.gesture||!!s.polyline||!!expanded,notify:error,
     refit(active=false){
       resize();fit()
       // 调整视口和重绘在同一次布局内完成，避免浏览器先展示重置尺寸后的空帧。
@@ -913,6 +1122,12 @@ export function mount(root,host,core,navigation={}) {
       if(active){enteredAt=win.performance.now();view.stage.focus({preventScroll:true})}
     },
     isRecovered:()=>restored,isOwnDirty:()=>dirty,flushEdit:()=>view.blur(),
+    rename(nextTitle,nextFormat=s.format){s.title=nextTitle;s.format=nextFormat;chromeUpdate()},
+    refreshTheme(){view.refreshTheme?.();expanded?.studio?.refreshTheme?.();repaint()},
+    waitSaving:()=>activeSavePromise,
+    cancelGesture:()=>{gestures.cancelPolyline?.();gestures.cancel()},
+    reportSaveError,
+    lastSaveError:()=>saveError,
     updatePreferences,preferences:()=>({...s.preferences}),canAutoSave,saveAuto:()=>save(s.format,false,true),
     refreshHistory:()=>ui.opened==='history'?refreshHistory(false):undefined,restoreBoard}
 }

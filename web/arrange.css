@@ -11,10 +11,10 @@
 }
 .theme-dark .rc-studio .rc-arrange, .rc-studio.theme-dark .rc-arrange,
 .rc-studio[data-theme=dark] .rc-arrange {
-  --ar-surface:#202927; --ar-soft:#2b3734; --ar-faint:#26312f; --ar-line:#3c4846;
-  --ar-text:#eef6f3; --ar-muted:#b2c5bf; --ar-icon:#98cfc4;
-  --ar-touch:#364d47; --ar-accent:#72cfbb;
-  --ar-shadow:0 16px 44px #03090859,0 3px 14px #0309082b;
+  --ar-surface:var(--background-primary,#202927); --ar-soft:var(--background-secondary,#2b3734); --ar-faint:var(--background-primary-alt,#26312f); --ar-line:var(--background-modifier-border,#3c4846);
+  --ar-text:var(--text-normal,#eef6f3); --ar-muted:var(--text-muted,#b2c5bf); --ar-icon:var(--rc-accent,#98cfc4);
+  --ar-touch:var(--background-modifier-hover,#364d47); --ar-accent:var(--rc-accent,#72cfbb);
+  --ar-shadow:0 16px 44px rgba(0,0,0,.55),0 3px 14px rgba(0,0,0,.28);
   color-scheme:dark;
 }
 .rc-studio .rc-arrange .rc-ar-panel {

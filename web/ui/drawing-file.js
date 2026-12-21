@@ -1,4 +1,4 @@
-import {colorOf} from './geometry.js'
+import {adaptDarkColor, colorOf, isDarkSurface} from './geometry.js'
 import {svg} from './chrome.js'
 
 export const isDrawing=n=>['file','draw'].includes(n?.type)&&/\.draw\.json$/i.test(n.file)
@@ -12,16 +12,17 @@ function arrowhead(surface,doc,from,to,color,width){
 }
 
 // 宿主画笔文件只是数据。只接受本地路径和数值坐标，绝不把原文插入 SVG。
-export function drawFile(doc,raw){
+export function drawFile(doc,raw,container=null){
   if(typeof raw!=='string'||raw.length>16777216)throw Error('笔迹文件超过限制')
   const data=JSON.parse(raw.replace(/^\uFEFF/,''))
   if(data?.type!=='draw'||!Array.isArray(data.elements)||data.elements.length>20000||
     ![data.width,data.height].every(n=>finite(n)&&n>0))throw Error('笔迹格式无效')
+  const dark=isDarkSurface(container||doc?.body)
   const surface=svg(doc,'svg',{class:'rc-draw-file',viewBox:'0 0 '+data.width+' '+data.height,
     preserveAspectRatio:'none',width:'100%',height:'100%',fill:'none','stroke-linecap':'round','stroke-linejoin':'round'})
   let budget=500000,painted=0
   for(const pen of data.elements){
-    const color=colorOf(pen?.stroke,'#223432')
+    const color=adaptDarkColor(colorOf(pen?.stroke,'#223432'),dark,'stroke')
     if(pen?.type==='text'&&typeof pen.text==='string'&&finite(pen.x)&&finite(pen.y)){
       const size=Math.min(1024,Math.max(1,finite(pen.fontSize)?pen.fontSize:18))
       const text=svg(doc,'text',{x:pen.x,y:pen.y,'font-size':size,fill:color,'dominant-baseline':'text-before-edge',

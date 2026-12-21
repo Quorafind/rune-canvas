@@ -1,5 +1,6 @@
 import {createCore} from './core.js'
 import {mount} from './studio.js'
+import {ask} from './ui/chrome.js'
 import {normalizePreferences} from './preferences.js'
 import {createBrowserHistoryStore, hashDocKey} from './history.js'
 import {projectZip, safeName} from './zip.js'
@@ -183,18 +184,38 @@ export async function start(demo, media, title='Studio') {
   const prefKey='rune-canvas:preferences:v1'
   const draftKey='rune-canvas:autosave:v1:'+(location.hash||'#studio')
   const readStorage=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}}
-  const writeStorage=(k,v)=>{try{const s=JSON.stringify(v);if(s.length<=4_000_000)localStorage.setItem(k,s)}catch{ /* 存储配额满或禁用时忽略 */ }}
+  const writeStorage=(k,v)=>{
+    try{
+      const s=JSON.stringify(v)
+      if(s.length>4_000_000)return {ok:false,reason:'画布数据超过浏览器本地自动保存上限（4 MB），请手动点击保存下载文件'}
+      localStorage.setItem(k,s)
+      return {ok:true}
+    }catch(error){
+      const reason=error?.name==='QuotaExceededError'
+        ?'浏览器本地存储空间已满，无法自动保存草稿，请手动点击保存下载文件'
+        :'浏览器限制了本地存储写入（'+(error?.message||error)+'），请手动点击保存下载文件'
+      return {ok:false,reason}
+    }
+  }
   const clearDraft=()=>{try{localStorage.removeItem(draftKey)}catch{ /* 忽略存储异常 */ }}
   let savedPrefs=normalizePreferences(readStorage(prefKey))
   const historyStore=createBrowserHistoryStore()
-  let editor, pop, format='canvas', autoTimer=null, latestDraft=null
+  let editor, pop, format='canvas', autoTimer=null, latestDraft=null, storageWarned=false
   const historyKey=()=>hashDocKey((location.hash||'#studio')+'::'+(session?.identity||title+'.'+format))
   function cancelAuto(){clearTimeout(autoTimer);autoTimer=null}
   function flushAuto(){
     cancelAuto()
     if(!latestDraft||savedPrefs.saveMode==='manual')return
     const snapshot=latestDraft
-    writeStorage(draftKey,{title,format,...snapshot})
+    const written=writeStorage(draftKey,{title,format,...snapshot})
+    if(!written.ok){
+      if(!storageWarned){
+        storageWarned=true
+        editor?.reportSaveError?.(written.reason, true)
+      }
+      return
+    }
+    storageWarned=false
     latestDraft=null
     void historyStore.record(historyKey(),snapshot.board,'auto').then(()=>{
       editor?.refreshHistory?.()
@@ -257,13 +278,13 @@ export async function start(demo, media, title='Studio') {
       return files.length?openFiles(files):null
     },
     async save(board,ext,as,drafts) {
-      const next=as?prompt('文件名',title):title
+      const next=as?await ask(root,'另存为文件名',title,'保存'):title
       if(!next?.trim())return false
       const name=safeName(stem(next.trim())).replaceAll('/','-')
       const commit=session.notes(drafts)
       const {doc}=await encode(board,ext,drafts,false,name+'.'+ext)
       commit()
-      cancelAuto();latestDraft=null;clearDraft()
+      cancelAuto();latestDraft=null;storageWarned=false;clearDraft()
       download(name+'.'+ext,doc)
       title=name;format=ext
       session.identity=name+'.'+ext
@@ -294,6 +315,7 @@ export async function start(demo, media, title='Studio') {
   const recovered=savedPrefs.saveMode!=='manual'?readStorage(draftKey):null
   if(recovered?.board){
     title=recovered.title||title;format=recovered.format||format
+    session.identity=title+'.'+format
     document.title=title+' · Rune Canvas'
     editor.load(recovered.board,title,format,recovered.drafts||{},true)
   }else{

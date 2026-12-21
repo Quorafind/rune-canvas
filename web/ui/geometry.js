@@ -3,6 +3,98 @@ export const palette = ['#d45151', '#dc8746', '#c69b29', '#43916c', '#348eaf', '
 export const colorOf = (value, fallback = '#22675e') =>
   /^[1-6]$/.test(value) ? palette[+value - 1] :
   /^#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})$/i.test(value) ? value : fallback
+
+export function isDarkSurface(el) {
+  if (!el) return false
+  if (el.closest?.('.theme-dark,[data-theme="dark"]')) return true
+  const doc = el.ownerDocument
+  return Boolean(doc?.body?.classList?.contains('theme-dark') ||
+    doc?.documentElement?.classList?.contains('theme-dark'))
+}
+
+function parseColorRgba(value) {
+  if (typeof value !== 'string') return null
+  const raw = value.trim().toLowerCase()
+  if (raw === 'black') return [0, 0, 0, 1]
+  if (raw === 'white') return [255, 255, 255, 1]
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(raw)
+  if (hex) {
+    let s = hex[1]
+    if (s.length <= 4) s = [...s].map(c => c + c).join('')
+    return [
+      parseInt(s.slice(0, 2), 16),
+      parseInt(s.slice(2, 4), 16),
+      parseInt(s.slice(4, 6), 16),
+      s.length === 8 ? parseInt(s.slice(6, 8), 16) / 255 : 1,
+    ]
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i.exec(raw)
+  if (rgb) return [+rgb[1], +rgb[2], +rgb[3], rgb[4] == null ? 1 : +rgb[4]]
+  return null
+}
+
+function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255
+  const max = Math.max(r, g, b), min = Math.min(r, g, b)
+  const l = (max + min) / 2
+  if (max === min) return [0, 0, l]
+  const d = max - min
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
+  let h = max === r ? (g - b) / d + (g < b ? 6 : 0)
+    : max === g ? (b - r) / d + 2 : (r - g) / d + 4
+  return [h / 6, s, l]
+}
+
+function hslToRgb(h, s, l) {
+  if (s === 0) {
+    const v = Math.round(l * 255)
+    return [v, v, v]
+  }
+  const hue = (p, q, t) => {
+    if (t < 0) t += 1
+    if (t > 1) t -= 1
+    if (t < 1 / 6) return p + (q - p) * 6 * t
+    if (t < 1 / 2) return q
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6
+    return p
+  }
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s
+  const p = 2 * l - q
+  return [
+    Math.round(hue(p, q, h + 1 / 3) * 255),
+    Math.round(hue(p, q, h) * 255),
+    Math.round(hue(p, q, h - 1 / 3) * 255),
+  ]
+}
+
+/**
+ * 暗色画布渲染层墨水色自适应（仅影响视觉显示，绝不修改源文件色值）。
+ * 保持原始色相，对过暗的描边/文字提亮，对刺眼纯白或亮底填充柔化。
+ */
+export function adaptDarkColor(value, dark, kind = 'stroke') {
+  if (!dark || typeof value !== 'string') return value
+  const lower = value.trim().toLowerCase()
+  if (!lower || lower === 'none' || lower === 'transparent' || lower.startsWith('var(')) return value
+  const rgba = parseColorRgba(lower)
+  if (!rgba) return value
+  const [r, g, b, a] = rgba
+  const [h, s, l] = rgbToHsl(r, g, b)
+  let nextL = l
+  let nextS = s
+  if (kind === 'fill') {
+    if (l > 0.82) {
+      nextL = s < 0.15 ? 0.22 : 0.26
+      nextS = Math.min(s, 0.45)
+    } else return value
+  } else if (l < 0.34) {
+    nextL = clamp(0.92 - l * 0.55, 0.72, 0.93)
+    if (s > 0.15) nextS = clamp(s * 0.9, 0.15, 0.78)
+  } else {
+    return value
+  }
+  const [nr, ng, nb] = hslToRgb(h, nextS, nextL)
+  return a < 1 ? `rgba(${nr},${ng},${nb},${Math.round(a * 1000) / 1000})` : `rgb(${nr},${ng},${nb})`
+}
 export const clamp = (n, a, b) => Math.max(a, Math.min(b, n))
 export const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
 export const center = r => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })

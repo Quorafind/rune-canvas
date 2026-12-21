@@ -16,9 +16,11 @@
   color-scheme:light;
 }
 
+.theme-dark .rc-diagram,
+.rc-studio.theme-dark .rc-diagram,
+.rc-studio[data-theme=dark] .rc-diagram,
 .rc-diagram[data-tone=dark] {
   color:var(--text-normal, #eef6f2);
-  background:var(--background-primary, #202927);
   color-scheme:dark;
 }
 

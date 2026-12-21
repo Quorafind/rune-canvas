@@ -27,7 +27,7 @@ function canvasPath(vault, file) {
       typeof file.getRealPath === "function" || (file.vault && file.vault !== vault)) {
     throw new Error("只能嵌入当前库内的 .canvas 文件");
   }
-  const path = safePath(file.path);
+  const path = safePath(file.path, { allowDotDir: true });
   if (vault.getFileByPath(path) !== file) throw new Error("子画布已移动、删除或被替换");
   return path;
 }
@@ -86,11 +86,12 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
 
     let saving = false;
     const host = {
-      title, format, saveWithNotes: true,
+      title, format, saveWithNotes: true, nested: true,
       preferences: { ...(view.plugin?.preferences ?? parentHost.preferences), saveMode: "manual" },
       notice: parentHost.notice,
       contextMenu: parentHost.contextMenu,
       openSettings: parentHost.openSettings,
+      resolveSaveConflict: parentHost.resolveSaveConflict,
       // 不继承父编辑器的 onChange、自动保存、文档切换或写入函数。
       open: async () => mainOnly(),
       new: async () => mainOnly(),
@@ -129,7 +130,7 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
         check();
         return result;
       },
-      async save(data, targetFormat = "canvas", as = false, notes = {}, automatic = false) {
+      async save(data, targetFormat = "canvas", as = false, notes = {}, automatic = false, options = {}) {
         if (automatic) return false;
         if (as || targetFormat !== "canvas") mainOnly();
         check();
@@ -137,7 +138,7 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
         saving = true;
         try {
           // 固定原件，不接收外部目标路径。子文档自行预检关联笔记和原文，再通过 Vault.process 提交。
-          return await child.save(data, "canvas", null, notes);
+          return await child.save(data, "canvas", null, notes, options);
         } finally {
           saving = false;
         }

@@ -5,7 +5,9 @@
 .rc-studio .rc-embed-caption{position:absolute;top:7px;right:8px;padding:3px 6px;font:500 11px/1.35 system-ui,sans-serif;border-radius:6px;color:white;background:#173b35d6;opacity:0;transition:opacity .16s;pointer-events:none}
 .rc-studio .rc-node:hover .rc-embed-caption,.rc-studio .rc-node.rc-selected .rc-embed-caption{opacity:1}
 .rc-studio .rc-embed-status{position:absolute;left:10px;right:10px;bottom:9px;color:#94502c;background:#fff5e4e8;padding:5px 8px;border-radius:7px;font:13px/1.4 system-ui,sans-serif;max-height:70%;overflow:hidden;overflow-wrap:anywhere}
+.theme-dark .rc-studio .rc-embed-status,.rc-studio.theme-dark .rc-embed-status,.rc-studio[data-theme=dark] .rc-embed-status{color:#f6ba86;background:rgba(46,32,20,.92);border:1px solid rgba(246,186,134,.28)}
 .rc-studio .rc-node.rc-embed{overflow:hidden;border-radius:10px;box-shadow:0 2px 10px #1f363611;}
+.theme-dark .rc-studio .rc-node.rc-embed,.rc-studio.theme-dark .rc-node.rc-embed,.rc-studio[data-theme=dark] .rc-node.rc-embed{box-shadow:0 4px 16px rgba(0,0,0,.38);}
 /* 页码放在边框外，避免压住整页或裁剪区域中的原始文字。只裁切 PDF 内容。 */
 .rc-studio .rc-node.rc-embed:not(.rc-draw-node)>.rc-node-body[data-embed="pdf"]{
   overflow:visible;

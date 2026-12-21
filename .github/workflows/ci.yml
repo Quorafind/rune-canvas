@@ -92,6 +92,7 @@ jobs:
           tests/obsidian-settings.test.mjs
           tests/quick-settings.test.mjs
           tests/rune-frame.test.mjs
+          tests/theme-shapes-save.test.mjs
           tests/tooltips.test.mjs
           tests/viewport-plan.test.mjs
           tests/zip.test.mjs

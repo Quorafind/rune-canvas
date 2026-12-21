@@ -89,6 +89,11 @@ export function createEmbed(parent,host) {
       if(!requested)queue(size,true)
       else if(size!==requested&&(size>requested||px<requested*.44))queue(size,false)
     },
+    refreshTheme(){
+      if(dead||!spec||spec.type==='pdf')return
+      requested=0
+      queue(1,true)
+    },
     destroy(){
       dead=true; ++token;stopDelay(doc, timer);controller?.abort()
       last?.destroy?.()

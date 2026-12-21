@@ -26,7 +26,9 @@ pub use markdown::{
     excalidraw_md_json, excalidraw_md_references, from_excalidraw_md, is_excalidraw_md,
     to_excalidraw_md, to_excalidraw_md_with_images, to_excalidraw_md_with_options,
 };
-pub use shapes::{bound_text, element, make_shape, normalized_points};
+pub use shapes::{
+    bound_text, element, make_polyline, make_shape, normalized_points, update_shape_points,
+};
 
 use canvas_schema::{Canvas, Color, Node};
 use serde_json::{Value, json};

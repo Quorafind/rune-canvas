@@ -65,3 +65,10 @@
   .rc-studio .rc-tooltip {animation:rc-tooltip-appear .11s ease-out}
   @keyframes rc-tooltip-appear {from {opacity:0}to {opacity:1}}
 }
+.theme-dark .rc-studio .rc-tooltip,
+.rc-studio.theme-dark .rc-tooltip,
+.rc-studio[data-theme=dark] .rc-tooltip {
+  --rc-tip-bg:var(--background-primary-alt,#2e3635);
+  color:var(--rc-ink,#f2f8f5);
+  box-shadow:0 6px 20px rgba(0,0,0,.52),0 2px 6px rgba(0,0,0,.32),inset 0 0 0 1px rgba(255,255,255,.14);
+}

@@ -35,6 +35,18 @@ export function canvasMenuItems({edge,target,count,groups,canPaste,canEdit,vault
   if((canReveal||vault)&&count===1&&target?.type==='file'&&target.file){
     menu.push(item('在文件列表中显示','folder-search','reveal-file',{value:target.file}))
   }
+  if(count===1&&target?.excalidraw&&['line','arrow'].includes(target.excalidraw.type)){
+    const raw=target.excalidraw
+    const shapeOps=[]
+    if(raw.type==='line'){
+      shapeOps.push(item(raw.polygon?'取消闭合多边形':'闭合为多边形','hexagon','shape-style',{value:{polygon:!raw.polygon}}))
+    }
+    if(raw.type==='arrow'){
+      shapeOps.push(item(raw.elbowed?'切换为自由折线':'切换为直角折线','elbow-arrow','shape-style',{value:{elbowed:!raw.elbowed}}))
+    }
+    shapeOps.push(item(raw.roundness?'切换为锐角折线':'切换为平滑曲线','curve-arrow','shape-style',{value:{roundness:raw.roundness?null:{type:2}}}))
+    menu.push(group('折线样式','line',shapeOps))
+  }
   const layoutItems=[]
   if(groups===1&&count===1)layoutItems.push(item('选择组内对象','list-checks','select-contents'))
   if(groups||count>=2)layoutItems.push(item('排列与布局','layout-grid','arrange'))

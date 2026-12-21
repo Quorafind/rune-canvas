@@ -63,7 +63,10 @@ pub fn make_svg(input: &str, file: &str) -> Result<String, String> {
     let strokes = ink::read(&canvas).map_err(|e| e.to_string())?;
     ink::remove_svg_proxy(&mut canvas);
     let svg = if let Some((rect, xml)) = ink::svg(&strokes) {
-        if !file.ends_with(".svg") {
+        if !std::path::Path::new(file)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+        {
             return Err("笔迹预览附件须使用 .svg 后缀".into());
         }
         ink::add_svg_proxy(&mut canvas, rect, file.to_owned());

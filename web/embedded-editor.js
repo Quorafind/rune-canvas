@@ -86,13 +86,32 @@ function codeControls(panel, spec, ui) {
     : '首行指定图表类型，Enter 换行。'
   append(panel, 'rc-ee-hint', tip)
   let composing = false
+  function cleanLatex(raw) {
+    const trimmed = raw.trim()
+    const match = trimmed.match(/^\$\$([\s\S]*)\$\$$/) ||
+      trimmed.match(/^\\\[([\s\S]*)\\\]$/)
+    return match ? match[1].trim() : raw
+  }
   function refresh(delay = 0) {
     const hasSource = Boolean(area.value.trim())
     example.hidden = hasSource
     area.removeAttribute('aria-invalid')
     if (hasSource) {
-      const source = area.value === normalized ? original :
+      let source = area.value === normalized ? original :
         original.includes('\r\n') ? area.value.replaceAll('\n', '\r\n') : area.value
+      if (spec.type === 'latex') {
+        source = cleanLatex(source)
+        if (!source.trim()) {
+          area.setAttribute('aria-invalid', 'true')
+          ui.invalid('公式内容不能为空（无需输入外层 $$ 分隔符）。')
+          return
+        }
+        if (source.includes('$$')) {
+          area.setAttribute('aria-invalid', 'true')
+          ui.invalid('LaTeX 公式正文内部不能包含 $$ 分隔符，否则会导致 Excalidraw Markdown 保存失败。')
+          return
+        }
+      }
       ui.render({...spec, source}, delay)
     } else {
       ui.invalidate('输入源码或填入示例，即可查看预览。')

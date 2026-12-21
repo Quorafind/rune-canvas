@@ -24,9 +24,66 @@ const LABELS = {
   excalidraw: "Excalidraw JSON",
   [DRAWING_MD]: "Excalidraw Markdown",
 };
-const notice = (message) => new Notice(String(message), 6000);
-const report = (error) => notice(error instanceof Error ? error.message : error);
+const notice = (message, duration = 6000) => new Notice(String(message), duration);
+const report = (error) => notice(error instanceof Error ? error.message : error, 9000);
 const run = (callback) => () => Promise.resolve().then(callback).catch(report);
+
+function askConflictResolution(app, error, { nested = false } = {}) {
+  const code = error?.code;
+  if (!["FILE_CONFLICT", "FILE_DELETED", "NOTE_CONFLICT", "LINK_CHANGED"].includes(code)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (choice) => {
+      if (settled) return;
+      settled = true;
+      resolve(choice);
+    };
+    const modal = new Modal(app);
+    const titles = {
+      FILE_CONFLICT: "保存遇到文件冲突",
+      FILE_DELETED: "原画布文件已被移除",
+      NOTE_CONFLICT: "关联笔记存在外部修改",
+      LINK_CHANGED: "嵌入文件引用已变化",
+    };
+    modal.titleEl.setText(titles[code] || "保存遇到冲突");
+    modal.contentEl.createEl("p", { text: error?.message || "目标文件与上次读取时不一致。" });
+    const hints = {
+      FILE_CONFLICT: "请选择处理方式：覆盖原文件将以当前画布为准写回磁盘；另存为副本可同时保留两个版本。",
+      FILE_DELETED: "原文件已被移动或删除。可以直接在原路径重新创建文件，或另存为新路径。",
+      NOTE_CONFLICT: "关联 Markdown 笔记已被其他视图修改。可以跳过冲突笔记先保存画布本身，或强制覆盖笔记。",
+      LINK_CHANGED: "画布中引用的库内文件已移动或删除。忽略变化后仍可正常保存当前画布。",
+    };
+    modal.contentEl.createEl("p", { text: hints[code] || "" });
+    const buttons = modal.contentEl.createDiv({ cls: "modal-button-container" });
+    const addButton = (text, choice, cls = "") => {
+      const btn = buttons.createEl("button", { text, type: "button", cls });
+      btn.onclick = () => {
+        finish(choice);
+        modal.close();
+      };
+    };
+    if (code === "FILE_CONFLICT") {
+      addButton("强制覆盖原文件", { action: "retry", options: { forceOverwrite: true } }, "mod-warning");
+      if (!nested) addButton("另存为副本", { action: "save-as" }, "mod-cta");
+      if (!nested) addButton("重新读取磁盘文件", { action: "reload" });
+    } else if (code === "FILE_DELETED") {
+      addButton("重新创建并保存", { action: "retry", options: { forceOverwrite: true } }, "mod-cta");
+      if (!nested) addButton("另存为新路径", { action: "save-as" });
+    } else if (code === "NOTE_CONFLICT") {
+      addButton("仅保存画布（跳过冲突笔记）", { action: "retry", options: { skipConflictingNotes: true } }, "mod-cta");
+      addButton("强制覆盖笔记并保存", { action: "retry", options: { forceOverwriteNotes: true } }, "mod-warning");
+      if (!nested) addButton("另存为副本", { action: "save-as" });
+    } else if (code === "LINK_CHANGED") {
+      addButton("忽略引用变化并保存", { action: "retry", options: { allowChangedLinks: true } }, "mod-cta");
+      if (!nested) addButton("另存为副本", { action: "save-as" });
+    }
+    addButton("取消", null);
+    modal.onClose = () => finish(null);
+    modal.open();
+  });
+}
 
 function choose(app, title, items) {
   if (!items.length) {
@@ -448,6 +505,18 @@ class CanvasView extends ItemView {
     this.studio?.load(data.board, data.title, data.format);
   }
 
+  onFileRenamed(file, oldPath) {
+    if (this.closed) return;
+    if (this.pending?.path === oldPath) this.pending = { ...this.pending, path: file.path };
+    const affected = this.document?.onRename?.(file, oldPath);
+    if (!affected) return;
+    if (this.document?.source?.file === file) {
+      this.studio?.rename?.(this.document.info.title, this.document.format);
+      this.leaf?.updateHeader?.();
+      this.app.workspace.requestSaveLayout();
+    }
+  }
+
   onFileChanged(file) {
     const doc = this.contentEl?.ownerDocument;
     if (!this.closed && !this.loadedDocument && this.pending?.path === file.path) {
@@ -497,7 +566,7 @@ class CanvasView extends ItemView {
     this.plugin.charts?.schedule(leaf);
   }
 
-  async save(board, format, as, drafts) {
+  async save(board, format, as, drafts, automatic = false, options = {}) {
     if (!this.isReady()) throw new Error("画布未完成加载，无法保存");
     if (this.busy) throw new Error("文件操作进行中，请稍后再试");
     this.busy = true;
@@ -506,7 +575,7 @@ class CanvasView extends ItemView {
       const copy = as || !doc.source || format !== doc.format;
       const target = copy ? await askPath(this.app, doc, format) : null;
       if (!this.studio || (copy && !target)) return false;
-      const result = await doc.save(board, format, target, drafts);
+      const result = await doc.save(board, format, target, drafts, options);
       this.app.workspace.requestSaveLayout();
       return result;
     })();
@@ -599,7 +668,19 @@ class CanvasView extends ItemView {
       contextMenu:(event,items)=>showCanvasMenu(this.app,event,items),
       preferences: this.plugin.preferences,
       openSettings: () => this.plugin.openSettings(),
-      onManualSave: () => this.auto.reset(),
+      onManualSave: () => {
+        this.auto.reset();
+        // 手动保存期间若用户继续编辑导致仍有未保存改动，立刻恢复自动保存计时。
+        if (this.studio?.isDirty?.()) this.auto.changed();
+      },
+      resolveSaveConflict: (error, context) => askConflictResolution(this.app, error, context),
+      reloadFromDisk: async () => {
+        const file = this.document?.source?.file;
+        if (!file) return false;
+        const data = await this.switchDocument(file);
+        this.studio?.load(data.board, data.title, data.format);
+        return true;
+      },
       onPreferencesChange: (next, prev) => {
         if (!prev || next.saveMode !== prev.saveMode || next.saveDelay !== prev.saveDelay) this.auto.reset();
       },
@@ -656,7 +737,7 @@ class CanvasView extends ItemView {
         return pinned;
       },
       onChange: () => { this.revision++; this.auto.changed(); },
-      notice,
+      notice: (message, isError = false) => notice(message, isError ? 10_000 : 6000),
     };
     host.openNested=nestedHost(this,host);
     return host;
@@ -706,6 +787,14 @@ class CanvasView extends ItemView {
     };
     this.registerDomEvent(surface, "dragenter", accept, true);
     this.registerDomEvent(surface, "dragover", accept, true);
+    if (surface !== root) {
+      this.registerDomEvent(surface, "blur", () => this.auto.leave());
+    }
+    if (root.ownerDocument?.addEventListener) {
+      this.registerDomEvent(root.ownerDocument, "visibilitychange", () => {
+        if (root.ownerDocument.hidden) this.auto.leave();
+      });
+    }
     this.registerDomEvent(surface, "drop", (event) => {
       this.quickDrop.disarm();
       if (!inside(event)) return;
@@ -736,6 +825,8 @@ class CanvasView extends ItemView {
     stopDelay(this.contentEl?.ownerDocument, this.reloadTimer);
     try {
       if (this.savingTask) await this.savingTask.catch(() => {});
+      await this.studio?.waitSaving?.()?.catch?.(() => {});
+      this.studio?.cancelGesture?.();
       this.studio?.flushEdit?.();
       if (this.studio?.isRecording()) notice("未结束的录音已取消");
       let dirty = Boolean(this.studio?.isOwnDirty?.() ?? this.studio?.isDirty());
@@ -743,6 +834,7 @@ class CanvasView extends ItemView {
       const canSaveOnClose = dirty && prefs.saveOnClose && this.loadedDocument && !this.loading &&
         !this.busy && Boolean(this.document?.source?.file) &&
         !this.studio?.isRecovered?.() && !this.studio?.isRecording() && !this.studio?.activeChild?.();
+      let closeSaveError = null;
       if (canSaveOnClose) {
         try {
           const board = this.studio.serialize();
@@ -754,16 +846,26 @@ class CanvasView extends ItemView {
             await Promise.resolve(this.plugin.history.record(path, board, "auto", true)).catch(() => {});
           }
         } catch (error) {
-          report(error);
+          closeSaveError = error;
+          notice("关闭时自动保存失败：" + (error instanceof Error ? error.message : String(error)), 10_000);
         }
       }
       if (dirty && this.studio) {
         this.plugin.drafts.push({
           document: this.document,
+          path: this.document?.source?.path ?? null,
+          format: this.document?.format ?? "canvas",
           board: this.studio.serialize(),
           notes: this.studio.drafts(),
         });
-        notice("画布尚未保存。退出或禁用插件前，可通过“恢复未保存的画布”找回本次编辑。");
+        void this.plugin.persistEmergencyDrafts?.();
+        const reason = closeSaveError
+          ? "自动保存失败（" + (closeSaveError.message || closeSaveError) + "）"
+          : !this.document?.source?.file ? "新画布尚未指定保存路径"
+          : this.studio?.activeChild?.() ? "子画布处于展开状态"
+          : !prefs.saveOnClose ? "已关闭“关闭时自动保存”"
+          : "存在未提交更改";
+        notice(`画布尚未保存（${reason}）。可通过命令“恢复未保存的画布”找回本次编辑。`, 9000);
       }
     } finally {
       this.closed = true;
@@ -800,8 +902,48 @@ export default class RuneCanvasPlugin extends Plugin {
     }
   }
 
+  async persistEmergencyDrafts() {
+    try {
+      const compact = [];
+      let budget = 2 * 1024 * 1024;
+      for (const item of this.drafts.slice(-5)) {
+        const entry = {
+          path: item.path ?? item.document?.source?.path ?? null,
+          format: item.format ?? item.document?.format ?? "canvas",
+          board: item.board,
+          notes: item.notes ?? {},
+          savedAt: Date.now(),
+        };
+        const size = JSON.stringify(entry).length;
+        if (size <= budget) {
+          compact.push(entry);
+          budget -= size;
+        }
+      }
+      const nextData = { ...this.savedData, emergencyDrafts: compact.length ? compact : undefined };
+      if (!compact.length) delete nextData.emergencyDrafts;
+      await this.saveData(nextData);
+      this.savedData = nextData;
+    } catch { /* 插件数据写入失败时至少保留内存草稿 */ }
+  }
+
   onunload() {
-    for (const {view} of this.app.workspace.getLeavesOfType(VIEW)) view.auto?.destroy();
+    for (const { view } of this.app.workspace.getLeavesOfType(VIEW)) {
+      view.auto?.destroy();
+      if (view instanceof CanvasView && !view.closed && view.studio?.isOwnDirty?.()) {
+        try {
+          view.studio.flushEdit?.();
+          this.drafts.push({
+            document: view.document,
+            path: view.document?.source?.path ?? null,
+            format: view.document?.format ?? "canvas",
+            board: view.studio.serialize(),
+            notes: view.studio.drafts(),
+          });
+        } catch { /* 卸载清理不阻断 */ }
+      }
+    }
+    if (this.drafts?.length) void this.persistEmergencyDrafts();
     this.nativeEditor?.abort();
     this.charts?.cancel();
     this.charts = null;
@@ -837,11 +979,23 @@ export default class RuneCanvasPlugin extends Plugin {
     if (!draft) return;
     try {
       const view = await this.openTab();
-      view.document = draft.document;
-      view.document.core = view.core;
+      if (draft.document) {
+        view.document = draft.document;
+        view.document.core = view.core;
+      } else {
+        const doc = new VaultDocument(this.app, view.core, draft.format || "canvas");
+        if (draft.path) {
+          const file = this.app.vault.getFileByPath(draft.path);
+          if (file) {
+            try { await doc.read(file); } catch { /* 保留未绑定快照，手动另存即可 */ }
+          }
+        }
+        view.document = doc;
+      }
       const { title, format } = view.document.info;
       view.studio.load(draft.board, title, format, draft.notes, true);
       this.app.workspace.requestSaveLayout();
+      void this.persistEmergencyDrafts();
     } catch (error) {
       this.drafts.push(draft);
       throw error;
@@ -853,7 +1007,9 @@ export default class RuneCanvasPlugin extends Plugin {
     this.preferences = normalizePreferences(this.savedData.preferences);
     this.history = createVaultHistory(this);
     installSettings(this);
-    this.drafts = [];
+    this.drafts = Array.isArray(this.savedData.emergencyDrafts)
+      ? this.savedData.emergencyDrafts.filter((item) => item && typeof item.board === "object")
+      : [];
     this.charts = createPreviewBridge();
     this.openRequests = new WeakMap();
     this.registerView(VIEW, (leaf) => new CanvasView(leaf, this));
@@ -866,6 +1022,12 @@ export default class RuneCanvasPlugin extends Plugin {
       this.charts?.schedule(leaf);
     }));
     this.registerEvent(workspace.on("file-open", () => this.charts.schedule(workspace.activeLeaf)));
+    this.registerEvent(workspace.on("css-change", () => {
+      for (const leaf of workspace.getLeavesOfType(VIEW)) {
+        if (leaf.view instanceof CanvasView) leaf.view.studio?.refreshTheme?.();
+      }
+      this.charts?.schedule(workspace.activeLeaf);
+    }));
     workspace.onLayoutReady?.(() => this.charts?.schedule(workspace.activeLeaf));
     const activeView = () => {
       const view = workspace.getActiveViewOfType(CanvasView);
@@ -887,6 +1049,9 @@ export default class RuneCanvasPlugin extends Plugin {
     }));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
       if (isBoard(file, this.app)) void this.history.rename(oldPath, file.path);
+      for (const leaf of workspace.getLeavesOfType(VIEW)) {
+        if (leaf.view instanceof CanvasView) leaf.view.onFileRenamed(file, oldPath);
+      }
     }));
     installCanvasMenus(this);
     installNoteEmbeds(this,(container,file,signal)=>renderNoteCanvas(this,container,file,signal));

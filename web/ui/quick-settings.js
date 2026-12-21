@@ -33,14 +33,15 @@ function glyph(parent, name, size = 16) {
   parent.append(svg)
 }
 
-function saveSummary(prefs) {
+function saveSummary(prefs, nested = false) {
+  if (nested) return '子画布仅支持手动保存（Ctrl+S）'
   const base = prefs.saveMode === 'idle' ? '停止编辑 ' + prefs.saveDelay + ' 秒后保存'
     : prefs.saveMode === 'blur' ? '切换标签或分栏时保存' : '手动保存'
   return prefs.saveOnClose ? base + ' · 关闭时保存' : base
 }
 
 /** 当前画布的临时覆盖值由宿主管理。面板只提交改动项，避免写回未修改的全局偏好。 */
-export function quickSettings(root, {change, reset, global, close} = {}) {
+export function quickSettings(root, {change, reset, global, close, nested = false} = {}) {
   const element = append(root, 'rc-chrome rc-quick-settings')
   element.hidden = true
   element.dataset.interactive = ''
@@ -65,15 +66,19 @@ export function quickSettings(root, {change, reset, global, close} = {}) {
     // 画布还会因平移和选择变化而刷新。相同参数不重写输入框，保留尚未提交的草稿。
     for (const [key, show] of fields) {
       if (key === 'autoSave') {
-        if (prefs?.saveMode !== next.saveMode) show(next.saveMode !== 'manual')
+        if (nested) show(false, true)
+        else if (prefs?.saveMode !== next.saveMode) show(next.saveMode !== 'manual', false)
       } else if (key === 'saveDelay') {
-        if (prefs?.saveDelay !== next.saveDelay || prefs?.saveMode !== next.saveMode) {
+        if (nested) show(next.saveDelay, true)
+        else if (prefs?.saveDelay !== next.saveDelay || prefs?.saveMode !== next.saveMode) {
           show(next.saveDelay, next.saveMode !== 'idle')
         }
+      } else if (key === 'saveOnClose' && nested) {
+        show(false, true)
       } else if (next[key] !== prefs?.[key]) show(next[key])
     }
-    if (summary && (prefs?.saveMode !== next.saveMode || prefs?.saveDelay !== next.saveDelay || prefs?.saveOnClose !== next.saveOnClose)) {
-      summary.textContent = saveSummary(next)
+    if (summary && (nested || prefs?.saveMode !== next.saveMode || prefs?.saveDelay !== next.saveDelay || prefs?.saveOnClose !== next.saveOnClose)) {
+      summary.textContent = saveSummary(next, nested)
     }
     prefs = next
   }
@@ -118,7 +123,10 @@ export function quickSettings(root, {change, reset, global, close} = {}) {
     row.title = tip
     append(row, '', label, 'span')
     append(row, 'rc-qs-track', null, 'span').setAttribute('aria-hidden', 'true')
-    fields.set(key, value => row.setAttribute('aria-checked', String(value)))
+    fields.set(key, (value, disabled = false) => {
+      row.setAttribute('aria-checked', String(value))
+      row.disabled = disabled
+    })
   }
 
   function stepper(group, key, label, min, max, unit, shortUnit = 'px') {
@@ -184,10 +192,10 @@ export function quickSettings(root, {change, reset, global, close} = {}) {
   const view = section('zoom', '视图')
   toggle(view, 'zoomToPointer', '以指针为中心缩放', '关闭后以画布视口中心缩放')
   const saving = section('save', '保存')
-  toggle(saving, 'autoSave', '自动保存', '停止编辑后按间隔自动保存当前画布')
+  toggle(saving, 'autoSave', '自动保存', nested ? '子画布需使用 Ctrl+S 手动保存' : '停止编辑后按间隔自动保存当前画布')
   stepper(saving, 'saveDelay', '保存间隔', 2, 120, '秒', '秒')
   if (typeof global === 'function') {
-    toggle(saving, 'saveOnClose', '关闭时自动保存', '关闭画布标签页前自动保存已有文件的修改')
+    toggle(saving, 'saveOnClose', '关闭时自动保存', nested ? '子画布需先手动保存再关闭' : '关闭画布标签页前自动保存已有文件的修改')
   }
 
   if (typeof global === 'function') {

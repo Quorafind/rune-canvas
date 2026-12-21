@@ -55,16 +55,33 @@ export function autosave(view) {
     pending = undefined;
     saving = true;
     let saved = false;
+    let unexpectedError = null;
     try {
       saved = await studio.saveAuto();
-    } catch {
-      // 失败提示由保存入口统一处理，定时器不能泄露未捕获的异步异常。
+    } catch (error) {
+      // 定时器不能泄露未捕获的异步异常，同时交给视图展示明确的失败原因。
+      unexpectedError = error;
     } finally {
       saving = false;
     }
     if (!saved && current(job)) {
+      const transient = !unexpectedError && !studio.lastSaveError?.() &&
+        (view.busy || studio.isRecording() || studio.isBusy?.() || !studio.canAutoSave());
+      if (transient) {
+        if (!pending) {
+          pending = job;
+          schedule(job.wait);
+          job.wait = Math.min(5000, job.wait * 2);
+        } else if (pending.due) {
+          schedule(0);
+        }
+        return;
+      }
       paused = true;
       cancel();
+      if (unexpectedError) {
+        studio.reportSaveError?.(unexpectedError, true);
+      }
     } else if (pending?.due) {
       // 只补上已经到期的请求，保留保存期间末次输入尚未走完的等待时间。
       schedule(0);
@@ -96,5 +113,5 @@ export function autosave(view) {
     reset();
   }
 
-  return { changed, leave, reset, destroy };
+  return { changed, leave, reset, destroy, isPaused: () => paused };
 }

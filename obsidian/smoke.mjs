@@ -991,6 +991,56 @@ try {
   assert.equal(widget.previewText, "撤销回滚");
   nativeNote.destroy();
   assert.equal(children.size, 0);
+  // 验证新修复的 Obsidian 保存可靠性场景：重命名跟踪、隐藏附件目录 .assets、零字节 .excalidraw.md、冲突覆盖/跳过笔记、断链图片容错。
+  const renamedFile = vault.add("docs/重命名前.canvas", JSON.stringify({ nodes: [], edges: [] }));
+  const renameView = await plugin.openTab(renamedFile);
+  const oldPath = renamedFile.path;
+  vault.files.delete(oldPath);
+  renamedFile.path = "docs/重命名后.canvas";
+  renamedFile.name = "重命名后.canvas";
+  vault.files.set(renamedFile.path, renamedFile);
+  vault.rename(renamedFile, oldPath);
+  renameView.studio.board = { nodes: [{ id: "r1", type: "text", x: 0, y: 0, width: 120, height: 80, text: "改名后保存" }], edges: [] };
+  await renameView.studio.host.save(renameView.studio.board, "canvas", false);
+  assert.equal(JSON.parse(renamedFile.data).nodes[0].text, "改名后保存");
+
+  // 外部冲突下通过 forceOverwrite 覆盖成功。
+  renamedFile.data = JSON.stringify({ nodes: [], edges: [] });
+  await assert.rejects(renameView.studio.host.save(renameView.studio.board, "canvas", false), /已被修改/);
+  await renameView.studio.host.save(renameView.studio.board, "canvas", false, {}, false, { forceOverwrite: true });
+  assert.equal(JSON.parse(renamedFile.data).nodes[0].text, "改名后保存");
+
+  // Obsidian 默认附件目录为 .assets 等用户自定义隐藏目录时，含笔迹画布可正常保存；.obsidian 仍被禁止。
+  const prevAttachment = app.fileManager.getAvailablePathForAttachment;
+  app.fileManager.getAvailablePathForAttachment = async (name) => ".assets/" + name;
+  try {
+    renameView.studio.board = {
+      nodes: [],
+      runeInk: [{ id: "ink1", brush: "pen", color: "#22675e", opacity: 1, width: 3, samples: [{ x: 0, y: 0, time: 0 }, { x: 30, y: 10, time: 0.1 }] }],
+    };
+    await renameView.studio.host.save(renameView.studio.board, "canvas", false);
+    assert(JSON.parse(renamedFile.data).nodes.some((n) => n.runeInkProxy && n.file.startsWith(".assets/")));
+  } finally {
+    app.fileManager.getAvailablePathForAttachment = prevAttachment;
+  }
+
+  // 零字节 .excalidraw.md 可正常打开和保存。
+  const emptyExMd = vault.add("docs/空白绘图.excalidraw.md", "");
+  const emptyExView = await plugin.openTab(emptyExMd);
+  assert.equal(emptyExView.isReady(), true);
+  assert.equal(emptyExView.studio.board.nodes.length, 0);
+  await emptyExView.studio.host.save(emptyExView.studio.board, DRAWING_MD, false);
+  assert(emptyExMd.data.includes("excalidraw-plugin: parsed"));
+
+  // .excalidraw 导出遇到库内缺失的断链图片时不崩溃，返回 warnings。
+  const brokenEx = vault.add("docs/断链.excalidraw", JSON.stringify({ type: "excalidraw", version: 2, elements: [], files: {} }));
+  const brokenView = await plugin.openTab(brokenEx);
+  const resWithWarn = await brokenView.studio.host.save({
+    nodes: [{ id: "miss1", type: "file", x: 0, y: 0, width: 100, height: 80, file: "assets/已删除.png" }],
+    edges: [],
+  }, "excalidraw", false);
+  assert(resWithWarn.warnings?.length >= 1, "断链图片导出应返回可读警告而不中止保存");
+
   // 缺失 embedRegistry 时优雅回退返回 null
   assert.equal(mountNativeNote({ app: {} }, parentEl, { id: "x", type: "text" }, "", {}), null);
   delete globalThis.document;
