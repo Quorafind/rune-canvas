@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { mount } from '../studio.js'
 import { createCore } from '../core.js'
 import { createBrowserHistoryStore } from '../history.js'
+import { shapeWorldPoints } from '../shapes.js'
 
 // 仅替换 DOM 和时钟。挂载、事件绑定、画布历史、笔记视图和 Rust 核心都走真实入口。
 class Element {
@@ -489,4 +490,94 @@ test('历史面板支持手动快照、保存入库、回档前自动备份、�
   await ui.action('redo');flush()
   assert.equal(ui.serialize().nodes[0].text,'第一版卡片')
   assert.deepEqual(errors,[])
+})
+
+test('点击逐点绘制折线、Backspace 撤点、Enter 提交、顶点编辑与图形样式切换全链路生效',async t=>{
+  const {root,ui,fire,flush}=create()
+  t.after(()=>ui.destroy())
+  const descendants=node=>node.childNodes.flatMap(child=>[child,...descendants(child)])
+  ui.load({nodes:[],edges:[]});flush()
+
+  await ui.action('line');flush()
+  let ts=100
+  const click=(x,y)=>{
+    fire('pointerdown',x,y,{timeStamp:(ts+=100)})
+    fire('pointerup',x,y,{timeStamp:(ts+=100)})
+    flush()
+  }
+  click(400,300)
+  fire('pointermove',520,300,{timeStamp:(ts+=50)});flush()
+  click(520,300)
+  click(600,420)
+  click(700,460)
+  root.dispatch('keydown',{key:'Backspace'});flush()
+  root.dispatch('keydown',{key:'Enter'});flush()
+
+  const lineNode=ui.serialize().nodes[0]
+  assert.ok(lineNode,'按 Enter 后应提交折线节点')
+  assert.equal(lineNode.excalidraw.type,'line')
+  assert.equal(lineNode.excalidraw.points.length,3,'撤回 1 点后应保留 3 个折点')
+
+  const controls=descendants(root).find(el=>el.attrs?.class==='rc-floating')
+  const vertices=descendants(controls).filter(el=>el.dataset?.vertexIndex!=null)
+  const midpoints=descendants(controls).filter(el=>el.dataset?.midpointIndex!=null)
+  assert.equal(vertices.length,3)
+  assert.equal(midpoints.length,2)
+
+  fire('pointerdown',460,300,{target:midpoints[0]})
+  fire('pointermove',460,220)
+  fire('pointerup',460,220);flush()
+  const afterInsert=ui.serialize().nodes[0]
+  assert.equal(afterInsert.excalidraw.points.length,4,'拖拽中点手柄后应插入新折点')
+  assert.equal(shapeWorldPoints(afterInsert,core).points.length,4)
+
+  await ui.action('shape-style',{strokeStyle:'dashed',backgroundColor:'#b2f2bb',polygon:true});flush()
+  const styled=ui.serialize().nodes[0]
+  assert.equal(styled.excalidraw.strokeStyle,'dashed')
+  assert.equal(styled.excalidraw.backgroundColor,'#b2f2bb')
+  assert.equal(styled.excalidraw.polygon,true)
+  await ui.action('undo');flush()
+  assert.equal(ui.serialize().nodes[0].excalidraw.strokeStyle,'solid')
+})
+
+test('保存失败即时反馈原因、顶栏持久化异常状态、冲突弹窗自动闭环重试',async t=>{
+  let attempt=0,conflictResolved=0
+  const notices=[]
+  const {root,ui,flush}=create({
+    notice:(msg,isError)=>notices.push({msg,isError}),
+    async save(_board,_format,_as,_files,_automatic,options){
+      attempt++
+      if(attempt===1){
+        const err=new Error('test.canvas 已被修改、移动或删除。为保护原件，未覆盖此文件。')
+        err.code='FILE_CONFLICT'
+        throw err
+      }
+      if(attempt===2&&options?.forceOverwrite){
+        return {title:'test.canvas',format:'canvas'}
+      }
+      throw new Error('EACCES: permission denied')
+    },
+    async resolveSaveConflict(err){
+      conflictResolved++
+      assert.equal(err.code,'FILE_CONFLICT')
+      return {action:'retry',options:{forceOverwrite:true}}
+    },
+  })
+  t.after(()=>ui.destroy())
+  const descendants=node=>node.childNodes.flatMap(child=>[child,...descendants(child)])
+  ui.load({nodes:[{id:'n1',type:'text',x:0,y:0,width:180,height:100,text:'hi'}],edges:[]});flush()
+
+  assert.equal(await ui.save(),true)
+  flush()
+  assert.equal(conflictResolved,1)
+  assert.equal(ui.lastSaveError(),null)
+
+  assert.equal(await ui.save(),false)
+  flush()
+  assert.ok(ui.lastSaveError()?.message.includes('权限不足')||ui.lastSaveError()?.message.includes('EACCES'))
+  assert.ok(notices.some(n=>n.isError&&n.msg.startsWith('保存失败：')))
+  const statusEl=descendants(root).find(el=>el.dataset?.action==='save-status')
+  assert.equal(statusEl.textContent,'保存失败')
+  assert.equal(statusEl.classList.contains('rc-save-error'),true)
+  assert.ok(statusEl.title.includes('EACCES'))
 })
