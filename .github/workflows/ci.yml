@@ -77,8 +77,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Build Morz bundle for plugin smoke tests
-        run: npm run build:morz
+      - name: Prepare pure-Node surface stub & Morz bundle for unit tests
+        run: |
+          if [ ! -f web/generated/surface.js ]; then
+            printf 'export async function initSurface(){}\nexport const compressedSurface = "";\nexport class RuneCpu{}\nexport class RuneGpu{}\n' > web/generated/surface.js
+          fi
+          npm run build:morz
 
       - name: Run JS & Obsidian plugin tests
         run: >
