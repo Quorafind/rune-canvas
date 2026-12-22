@@ -160,6 +160,9 @@ export async function buildMorz() {
   if (styles.includes('RuneKaTeX_')) {
     throw new Error('Morz 插件样式不应内联 KaTeX 字体')
   }
+  if (/!important\b/.test(styles) || /\bmjx-(?:container|math)\b/.test(styles)) {
+    throw new Error('Morz 插件样式不得包含 !important 或未知自定义标签选择器 mjx-*')
+  }
 
   const manifestJson = JSON.stringify(morzManifest, null, 2) + '\n'
   await Promise.all([

@@ -88,6 +88,9 @@ export async function buildPlugin() {
   if (styles.includes('.rc-morz-') || styles.includes('--mz-chrome-height')) {
     throw new Error('Obsidian 插件样式不得混入 Morz 专属 CSS 变量或选择器')
   }
+  if (/!important\b/.test(styles) || /\bmjx-(?:container|math)\b/.test(styles)) {
+    throw new Error('Obsidian 插件样式不得包含 !important 或未知自定义标签选择器 mjx-*')
+  }
 
   await Promise.all([
     writeFile(file('main.js'), code),

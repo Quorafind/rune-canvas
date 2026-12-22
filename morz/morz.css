@@ -150,9 +150,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rc-morz-root *,
-  .rc-morz-embed * {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
+  .rc-morz-host .rc-morz-root .rc-studio *,
+  .rc-morz-embed .rc-morz-root .rc-studio *,
+  .rc-morz-embed .rc-morz-embed-open {
+    transition-duration: 0.01ms;
+    animation-duration: 0.01ms;
   }
 }
