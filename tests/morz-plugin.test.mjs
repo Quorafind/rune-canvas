@@ -15,6 +15,14 @@ import { createCore } from "../web/core.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
+async function waitFor(predicate, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) break;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
 function createFakeDom() {
   class FakeElement {
     constructor(doc, tag) {
@@ -753,7 +761,7 @@ test("Morz activate registers view/settings/commands/menus/embeds and cleans up 
 
     // 打开 .canvas 视图并验证加载、脑图快捷键、导出大纲与重命名同步
     const opened = await host.ctx.views.open("canvas", { file: "boards/plan.canvas", title: "plan.canvas" });
-    await new Promise((r) => setTimeout(r, 80));
+    await waitFor(() => host.dropTargets.size >= 1 && host.commands.get("save").enabled());
     assert.equal(opened.view.title, "plan.canvas");
     assert.equal(host.dropTargets.size, 1);
 
@@ -978,7 +986,7 @@ test("Morz v1.30 unified drag-and-drop (dropTarget, startDrag, decodeDrag fallba
   try {
     await activate(host.ctx);
     await host.ctx.views.open("canvas", { file: "boards/dnd.canvas", title: "dnd.canvas" });
-    await new Promise((r) => setTimeout(r, 80));
+    await waitFor(() => host.dropTargets.size >= 1 && host.commands.get("save").enabled());
 
     const [dropRoot, dropOpts] = [...host.dropTargets.entries()][0];
     assert.ok(dropRoot && dropOpts);
@@ -1107,7 +1115,7 @@ test("Morz legacy host falls back cleanly to ctx.vault.decodeDrag when dropTarge
   try {
     await activate(host.ctx);
     const opened = await host.ctx.views.open("canvas", { file: "boards/legacy.canvas", title: "legacy.canvas" });
-    await new Promise((r) => setTimeout(r, 80));
+    await waitFor(() => (opened.container.children[0]?.listeners?.drop?.length ?? 0) >= 1 && host.commands.get("save").enabled());
 
     const rootEl = opened.container.children[0];
     assert.ok((rootEl.listeners.drop ?? []).length >= 1, "缺失 dropTarget 时应注册 decodeDrag 回退监听");
@@ -1151,7 +1159,7 @@ test("Morz ribbon click focuses current/existing canvas instead of creating unti
     // 1. 尚无画布且当前在普通 Markdown 笔记：点击 ribbon 新建 1 个未命名画布
     host.setActiveEditor("notes/daily.md");
     await ribbon.onClick();
-    await new Promise((r) => setTimeout(r, 60));
+    await waitFor(() => host.dropTargets.size >= 1 && host.commands.get("save").enabled());
     assert.equal(host.openViews.size, 1, "无画布时点击 ribbon 应新建 1 个未命名画布");
     const [untitledKey, untitledEntry] = [...host.openViews.entries()][0];
     assert.match(untitledKey, /^new-/);
@@ -1174,7 +1182,7 @@ test("Morz ribbon click focuses current/existing canvas instead of creating unti
     await untitledEntry.view.close();
     assert.equal(host.openViews.size, 0);
     await host.ctx.views.open("canvas", { file: "boards/work.canvas", title: "work.canvas" });
-    await new Promise((r) => setTimeout(r, 60));
+    await waitFor(() => host.dropTargets.size >= 1 && host.commands.get("save").enabled());
 
     // 4. 在已保存画布视图激活态（ctx.active.path() 仍滞留为旧 notes/daily.md 或空）：点 ribbon 保持在当前画布
     host.setActiveEditorPathOnly("notes/daily.md");
