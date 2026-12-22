@@ -62,6 +62,7 @@ const glyphs = {
   front:'M5 15L12 8L19 15 M5 4H19 M12 8V21',back:'M5 9L12 16L19 9 M5 20H19 M12 16V3',
   start:'M4 12H20M11 5L4 12L11 19', end:'M4 12H20M13 5L20 12L13 19',
   reveal:'M3 6H10L12 8H21V19H3Z M10.5 13.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M14.8 15.3L17 17.5',
+  'drag-out':'M15 3H21V9 M10 14L21 3 M18 13V19Q18 21 16 21H5Q3 21 3 19V8Q3 6 5 6H11',
   mindmap:'M4 12H9 M9 12C11 12 11 6 14 6H18 M9 12C11 12 11 18 14 18H18 M2.5 10.5A1.5 1.5 0 1 0 2.5 13.5A1.5 1.5 0 1 0 2.5 10.5 M19.5 4.5A1.5 1.5 0 1 0 19.5 7.5A1.5 1.5 0 1 0 19.5 4.5 M19.5 16.5A1.5 1.5 0 1 0 19.5 19.5A1.5 1.5 0 1 0 19.5 16.5',
   more:'M5 12h.5 M12 12h.5 M19 12h.5',
 }
@@ -101,7 +102,7 @@ const labels = {
   undo:'撤销 · Ctrl+Z',redo:'重做 · Ctrl+Shift+Z',help:'操作指南 · ?',save:'保存 · Ctrl+S',palette:'颜色和笔触 · C',
   plus:'放大',minus:'缩小',fit:'适合窗口 · F',one:'回到 100%',import:'插入附件 · Ctrl+I',pin:'切换置顶',record:'录音',
   new:'新建画布',open:'打开画布',link:'添加链接',menu:'文档菜单',history:'历史记录',settings:'画布设置',duplicate:'复制所选 · Ctrl+D',delete:'删除所选',
-  edit:'编辑 · F2',front:'置于顶层',back:'置于底层',start:'切换起点箭头',end:'切换终点箭头',
+  edit:'编辑 · F2','drag-out':'拖出到编辑器或文件树（按住拖动，Shift 移动）',front:'置于顶层',back:'置于底层',start:'切换起点箭头',end:'切换终点箭头',
   'group-selection':'将所选节点组合 · Ctrl+G',close:'关闭',more:'更多操作',
 }
 
@@ -112,7 +113,7 @@ const shapeTools = ['rectangle','rounded-rectangle','ellipse','diamond','triangl
 const connectorTools = ['arrow','line','elbow-arrow','curve-arrow','polygon']
 const drawBrushTools = ['pen','pencil','highlighter']
 
-export function chrome(root, dispatch, canPin, canPackage, settings, historyHooks, canReveal = false, extraObstacles = []) {
+export function chrome(root, dispatch, canPin, canPackage, settings, historyHooks, canReveal = false, extraObstacles = [], onDragOut = null) {
   const doc = root.ownerDocument
   const refs = new Map()
   const register = (k, el) => { el.dataset.action=k; refs.set(k,el); return el }
@@ -236,6 +237,16 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   arrangeTrigger.setAttribute('aria-haspopup','dialog')
   arrangeTrigger.setAttribute('aria-expanded','false')
   arrangeTrigger.hidden=true
+  let dragOutBtn = null
+  if (typeof onDragOut === 'function') {
+    dragOutBtn = button(choice, 'drag-out', 'drag-out', labels['drag-out'], 'rc-drag-out')
+    dragOutBtn.hidden = true
+    dragOutBtn.addEventListener('pointerdown', ev => {
+      if ((ev.button ?? 0) !== 0) return
+      ev.stopPropagation()
+      onDragOut(ev)
+    })
+  }
   for (const [k, alias] of [
     ['edit','pen'],['card-fold','fold-card'],['fit-content','fit-content'],
     ['duplicate','duplicate'],['group-selection','group'],['front','front'],['back','back'],
@@ -571,6 +582,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
         if (key === 'color-brush') dispatch('color-brush')
         else dispatch('color',key==='color-reset'?null:key.slice(6))
       }
+      else if(key==='drag-out') { /* 按住拖动通过 pointerdown 发起宿主拖拽 */ }
       else if(key==='choice-color'){ paletteAnchor=b; dispatch('palette') }
       else if(key==='palette'){ paletteAnchor=b; dispatch('palette') }
       else if(key.startsWith('menu-'))dispatch(key.slice(5))
@@ -676,6 +688,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       arrangement.update(s)
       placement.invalidate()
       refs.get('group-selection').hidden=s.selectedNodes<2
+      if (dragOutBtn) dragOutBtn.hidden = !(s.selectedNodes > 0 && !s.edge)
       const foldableTarget = s.selectedNodes > 0 && !s.edge && !s.selectedInk && s.canFoldCard
       refs.get('card-fold').hidden = !foldableTarget
       refs.get('fit-content').hidden = !foldableTarget

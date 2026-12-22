@@ -1,4 +1,4 @@
-# Rune Canvas 0.4.0
+# Rune Canvas 0.4.1
 
 [English](README.md) | **简体中文**
 

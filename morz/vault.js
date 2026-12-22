@@ -60,6 +60,12 @@ export const isAttachmentPath = (path) =>
 export const canInsertPath = (path) =>
   typeof path === "string" && (!isBoardPath(path) || /\.canvas$/i.test(path)) && isAttachmentPath(path);
 
+export function dragItemKind(path) {
+  if (isNotePath(path)) return "note";
+  if (IMAGE_TYPES.has(extension(path))) return "image";
+  return "file";
+}
+
 export function arrayBufferToBase64(buffer) {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   const chunks = [];
@@ -622,17 +628,20 @@ export class MorzVaultDocument {
     const results = [];
     for (const entry of files) {
       try {
-        const name = entry?.name || "";
+        if (entry?.isDirectory) {
+          throw new Error(tr(this.ctx, "vault.folderNotSupported", `Folders cannot be dropped directly: ${entry?.name || ""}`, `暂不支持直接拖入文件夹：${entry?.name || ""}`));
+        }
+        const name = entry?.name || (typeof entry?.path === "string" ? baseName(entry.path) : "");
         if (!isAttachmentPath(name)) {
           throw new Error(tr(this.ctx, "vault.unsupportedAttachment", `Unsupported attachment: ${name}`, `不支持的附件 ${name}`));
         }
         let buffer;
-        if (typeof entry.arrayBuffer === "function") {
-          buffer = await entry.arrayBuffer();
+        if (typeof entry.file === "function") {
+          buffer = await (await entry.file()).arrayBuffer();
         } else if (typeof entry.read === "function") {
           buffer = await (await entry.read()).arrayBuffer();
-        } else if (typeof entry.file === "function") {
-          buffer = await (await entry.file()).arrayBuffer();
+        } else if (typeof entry.arrayBuffer === "function") {
+          buffer = await entry.arrayBuffer();
         } else {
           throw new Error(tr(this.ctx, "vault.unreadableFile", `Unable to read file: ${name}`, `无法读取文件 ${name}`));
         }

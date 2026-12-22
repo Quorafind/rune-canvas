@@ -147,6 +147,8 @@ function createFakeDom() {
           return child;
         }
         if (sel === "svg" && child.localName === "svg") return child;
+        const dataAct = /^\[data-action=["']([^"']+)["']\]$/.exec(sel);
+        if (dataAct && child.dataset?.action === dataAct[1]) return child;
         const hit = child.querySelector?.(sel);
         if (hit) return hit;
       }
@@ -277,6 +279,7 @@ function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
   const fileTreeMenus = [];
   const notices = [];
   const dropTargets = new Map();
+  const startedDrags = [];
   const embeds = [];
   const createdEditors = [];
   const revealed = [];
@@ -316,7 +319,7 @@ function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
   }
 
   const ctx = {
-    manifest: { id: "rune-canvas", version: "0.4.0", sdk: 1 },
+    manifest: { id: "rune-canvas", version: "0.4.1", sdk: 1 },
     i18n: {
       language: () => lang,
       t(key, dict) {
@@ -639,6 +642,9 @@ function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
         dropTargets.set(el, opts);
         return () => dropTargets.delete(el);
       },
+      startDrag(pointerEvent, payload, opts) {
+        startedDrags.push({ pointerEvent, payload, opts });
+      },
     },
   };
 
@@ -653,6 +659,7 @@ function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
     fileTreeMenus,
     notices,
     dropTargets,
+    startedDrags,
     embeds,
     createdEditors,
     revealed,
@@ -742,9 +749,11 @@ test("Morz activate registers view/settings/commands/menus/embeds and cleans up 
     host.setDark(true);
     assert.ok(dropRoot.classList.contains("theme-dark"));
 
-    // 测试文件重命名事件同步标题
-    host.emitVault("rename", { oldPath: "boards/plan.canvas", newPath: "boards/renamed.canvas" });
+    // 测试文件重命名事件同步标题（同时覆盖 Morz SDK 官方双参数 (newPath, oldPath) 签名）
+    host.emitVault("rename", "boards/renamed.canvas", "boards/plan.canvas");
     assert.equal(opened.view.title, "renamed.canvas");
+    host.emitVault("rename", { oldPath: "boards/renamed.canvas", newPath: "boards/renamed-v2.canvas" });
+    assert.equal(opened.view.title, "renamed-v2.canvas");
 
     // 测试 Markdown 嵌入：export 静态模式 vs editor 内嵌预览模式
     const exportEl = host.doc.createElement("div");
@@ -921,6 +930,179 @@ test("Built Morz bundle (dist/morz/rune-canvas) satisfies manifest, security, an
     assert.equal(host.getRegisteredView(), null);
     assert.equal(host.commands.size, 0);
   } finally {
+    host.cleanup();
+  }
+});
+
+test("Morz v1.30 unified drag-and-drop (dropTarget, startDrag, decodeDrag fallback)", async () => {
+  const host = createFakeMorzHost({
+    lang: "zh",
+    files: {
+      "boards/dnd.canvas": JSON.stringify({
+        nodes: [
+          { id: "n-file", type: "file", x: 0, y: 0, width: 280, height: 180, file: "notes/guide.md" },
+        ],
+        edges: [],
+      }),
+      "notes/guide.md": "# 指南",
+      "notes/ref.md": "# 参考笔记",
+    },
+  });
+  try {
+    await activate(host.ctx);
+    await host.ctx.views.open("canvas", { file: "boards/dnd.canvas", title: "dnd.canvas" });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const [dropRoot, dropOpts] = [...host.dropTargets.entries()][0];
+    assert.ok(dropRoot && dropOpts);
+    // 宿主已启用 dropTarget 时，studio 不应再向 root 注册原生 drop 监听以免重复导入
+    assert.equal((dropRoot.listeners.drop ?? []).length, 0, "Morz 宿主接管拖放后不应挂重复原生 drop 监听");
+
+    // 1. onDragOver 校验：纯文件夹或画布自身拒绝投放（dropEffect = none）
+    const folderEv = {
+      payload: { kind: "tree", items: [{ path: "notes", name: "notes", isFolder: true, kind: "folder" }] },
+      x: 120, y: 120, dropEffect: "copy", defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+    };
+    dropOpts.onDragOver(folderEv);
+    assert.equal(folderEv.dropEffect, "none");
+    assert.equal(dropRoot.classList.contains("rc-morz-drop-active"), false);
+
+    const selfEv = {
+      payload: { kind: "tree", items: [{ path: "boards/dnd.canvas", name: "dnd.canvas", isFolder: false, kind: "file" }] },
+      x: 120, y: 120, dropEffect: "copy", defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+    };
+    dropOpts.onDragOver(selfEv);
+    assert.equal(selfEv.dropEffect, "none");
+
+    // 有效文件树条目：允许 copy + 高亮 + preventDefault
+    const validEv = {
+      payload: { kind: "tree", items: [{ path: "notes/ref.md", name: "ref.md", isFolder: false, kind: "note" }] },
+      x: 180, y: 160, dropEffect: "none", defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+    };
+    dropOpts.onDragOver(validEv);
+    assert.equal(validEv.dropEffect, "copy");
+    assert.equal(validEv.defaultPrevented, true);
+    assert.ok(dropRoot.classList.contains("rc-morz-drop-active"));
+    dropOpts.onDragLeave();
+    assert.equal(dropRoot.classList.contains("rc-morz-drop-active"), false);
+
+    // 2. onDrop: DropFile（含桌面端 isDirectory 过滤 + file()/read() 接口）
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    await dropOpts.onDrop({
+      payload: {
+        kind: "files",
+        files: [
+          { name: "dir", isDirectory: true, async read() { throw new Error("should not read dir"); } },
+          {
+            name: "shot.png",
+            path: "C:\\Users\\demo\\shot.png",
+            isDirectory: false,
+            async file() { return { name: "shot.png", async arrayBuffer() { return pngBytes.buffer; } }; },
+            async read() { return { async arrayBuffer() { return pngBytes.buffer; } }; },
+          },
+        ],
+      },
+      x: 240, y: 180,
+      preventDefault() {},
+    });
+    assert.ok(host.blobFiles.has("boards/shot.png"), "拖入的 DropFile 应写入当前画布所在目录");
+
+    // 3. onDrop: URL、Markdown 链接与纯文本自动区分建卡
+    await dropOpts.onDrop({ payload: { kind: "text", text: "https://morz.app/docs/plugin-sdk" }, x: 300, y: 200, preventDefault() {} });
+    await dropOpts.onDrop({ payload: { kind: "text", text: "[参考](notes/ref.md)" }, x: 340, y: 220, preventDefault() {} });
+    await dropOpts.onDrop({ payload: { kind: "text", text: "一段纯文字卡片" }, x: 380, y: 240, preventDefault() {} });
+
+    // 4. ctx.ui.startDrag：选中节点后通过选区浮栏 drag-out 手柄发起拖拽
+    const dragOutBtn = dropRoot.querySelector('[data-action="drag-out"]');
+    assert.ok(dragOutBtn, "Morz 环境下选区浮栏应渲染 drag-out 拖出手柄");
+
+    // 刚插入的最后一张是纯文本卡片且处于选中态，先测 text 载荷拖出
+    for (const fn of dragOutBtn.listeners.pointerdown ?? []) {
+      fn({ button: 0, shiftKey: false, clientX: 380, clientY: 240, stopPropagation() {} });
+    }
+    assert.equal(host.startedDrags.length, 1);
+    assert.equal(host.startedDrags[0].payload.kind, "text");
+    assert.equal(host.startedDrags[0].payload.text, "一段纯文字卡片");
+    assert.equal(host.startedDrags[0].opts.effect, "copy");
+
+    // 再拖入一份文件卡（拖入后自动选中该新文件卡），测试 tree 载荷拖出 + Shift 移动 + onEnd 反馈
+    await dropOpts.onDrop({
+      payload: { kind: "tree", items: [{ path: "notes/guide.md", name: "guide.md", isFolder: false, kind: "note" }] },
+      x: 120, y: 120, preventDefault() {},
+    });
+    for (const fn of dragOutBtn.listeners.pointerdown ?? []) {
+      fn({ button: 0, shiftKey: true, clientX: 120, clientY: 120, stopPropagation() {} });
+    }
+    assert.equal(host.startedDrags.length, 2);
+    assert.equal(host.startedDrags[1].payload.kind, "tree");
+    assert.deepEqual(host.startedDrags[1].payload.items, [
+      { path: "notes/guide.md", name: "guide.md", isFolder: false, kind: "note" },
+    ]);
+    assert.equal(host.startedDrags[1].opts.effect, "move");
+    assert.equal(host.startedDrags[1].opts.label, "guide.md");
+
+    const noticeBefore = host.notices.length;
+    host.startedDrags[1].opts.onEnd({ dropped: true, target: "file-tree", dropEffect: "move" });
+    assert.equal(host.notices.length, noticeBefore + 1);
+    assert.ok(host.notices.at(-1).msg.includes("guide.md"));
+
+    // 验证画布中已经写入了 link 卡、file 卡和 text 卡
+    await host.commands.get("save").run();
+    await new Promise((r) => setTimeout(r, 40));
+    const saved = JSON.parse(host.textFiles.get("boards/dnd.canvas"));
+    assert.ok(saved.nodes.some((n) => n.type === "link" && n.url === "https://morz.app/docs/plugin-sdk"), "纯 URL 拖入应生成 link 节点");
+    assert.ok(saved.nodes.some((n) => n.type === "file" && n.file === "notes/ref.md"), "Markdown 内部链接应生成 file 节点");
+    assert.ok(saved.nodes.some((n) => n.type === "file" && n.file === "boards/shot.png"), "DropFile 应生成图片 file 节点");
+    assert.ok(saved.nodes.some((n) => n.type === "text" && n.text === "一段纯文字卡片"), "纯文本应生成 text 节点");
+  } finally {
+    await deactivate();
+    host.cleanup();
+  }
+});
+
+test("Morz legacy host falls back cleanly to ctx.vault.decodeDrag when dropTarget is unavailable", async () => {
+  const host = createFakeMorzHost({
+    lang: "en",
+    files: {
+      "boards/legacy.canvas": JSON.stringify({ nodes: [], edges: [] }),
+      "notes/hello.md": "# Hello",
+    },
+  });
+  delete host.ctx.ui.dropTarget;
+  let decodeCalls = 0;
+  host.ctx.vault.decodeDrag = () => {
+    decodeCalls++;
+    return [{ path: "notes/hello.md", name: "hello.md", isFolder: false, kind: "note" }];
+  };
+  try {
+    await activate(host.ctx);
+    const opened = await host.ctx.views.open("canvas", { file: "boards/legacy.canvas", title: "legacy.canvas" });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const rootEl = opened.container.children[0];
+    assert.ok((rootEl.listeners.drop ?? []).length >= 1, "缺失 dropTarget 时应注册 decodeDrag 回退监听");
+    let prevented = false;
+    for (const fn of rootEl.listeners.drop) {
+      fn({
+        clientX: 160, clientY: 160,
+        dataTransfer: { types: ["application/x-morz-item"], files: [] },
+        preventDefault() { prevented = true; },
+        stopPropagation() {},
+      });
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(decodeCalls, 1);
+    assert.equal(prevented, true);
+
+    await host.commands.get("save").run();
+    await new Promise((r) => setTimeout(r, 40));
+    const saved = JSON.parse(host.textFiles.get("boards/legacy.canvas"));
+    assert.ok(saved.nodes.some((n) => n.type === "file" && n.file === "notes/hello.md"));
+  } finally {
+    await deactivate();
     host.cleanup();
   }
 });

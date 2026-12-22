@@ -17,6 +17,7 @@ import {
   boardStem,
   canInsertPath,
   directory,
+  dragItemKind,
   isBoardPath,
   isPdfPath,
   listVaultFiles,
@@ -276,20 +277,67 @@ class MorzCanvasInstance {
     this.disposers.push(() => root.removeEventListener("focusin", onFocusIn, true));
 
     if (typeof this.ctx.ui?.dropTarget === "function") {
+      const updateDropHover = (event) => {
+        const acceptable = this.isReady() && this.canAcceptDropPayload(event?.payload);
+        if (event) {
+          event.dropEffect = acceptable ? "copy" : "none";
+          if (acceptable) event.preventDefault?.();
+        }
+        root.classList.toggle("rc-morz-drop-active", acceptable);
+      };
       const offDrop = this.ctx.ui.dropTarget(root, {
         accepts: ["tree", "files", "text"],
-        onDragEnter: () => root.classList.add("rc-morz-drop-active"),
-        onDragOver: (event) => {
-          event.dropEffect = "copy";
-          root.classList.add("rc-morz-drop-active");
-        },
+        onDragEnter: updateDropHover,
+        onDragOver: updateDropHover,
         onDragLeave: () => root.classList.remove("rc-morz-drop-active"),
         onDrop: async (event) => {
           root.classList.remove("rc-morz-drop-active");
+          event?.preventDefault?.();
           await this.handleDrop(event);
         },
       });
       if (typeof offDrop === "function") this.disposers.push(offDrop);
+    } else if (typeof this.ctx.vault?.decodeDrag === "function") {
+      // 过渡期旧宿主回退：未提供 dropTarget 时通过 decodeDrag 解析文件树载荷
+      const onDragOver = (ev) => {
+        if (!this.isReady()) return;
+        const dt = ev.dataTransfer;
+        if (!dt) return;
+        const types = Array.from(dt.types || []);
+        const hasMorz = types.includes("application/x-morz-item");
+        const hasFiles = types.includes("Files");
+        if (!hasMorz && !hasFiles) return;
+        ev.preventDefault();
+        dt.dropEffect = "copy";
+        root.classList.add("rc-morz-drop-active");
+      };
+      const onDragLeave = (ev) => {
+        if (!root.contains(ev.relatedTarget)) root.classList.remove("rc-morz-drop-active");
+      };
+      const onDrop = (ev) => {
+        root.classList.remove("rc-morz-drop-active");
+        if (!this.isReady() || !ev.dataTransfer) return;
+        const items = this.ctx.vault.decodeDrag(ev.dataTransfer);
+        if (Array.isArray(items) && items.length) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void this.handleDrop({ payload: { kind: "tree", items }, x: ev.clientX, y: ev.clientY });
+          return;
+        }
+        if (ev.dataTransfer.files?.length) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void this.handleDrop({ payload: { kind: "files", files: Array.from(ev.dataTransfer.files) }, x: ev.clientX, y: ev.clientY });
+        }
+      };
+      root.addEventListener("dragover", onDragOver, true);
+      root.addEventListener("dragleave", onDragLeave);
+      root.addEventListener("drop", onDrop, true);
+      this.disposers.push(() => {
+        root.removeEventListener("dragover", onDragOver, true);
+        root.removeEventListener("dragleave", onDragLeave);
+        root.removeEventListener("drop", onDrop, true);
+      });
     }
 
     const win = doc.defaultView;
@@ -445,12 +493,128 @@ class MorzCanvasInstance {
     }
   }
 
+  canAcceptDropPayload(payload) {
+    if (!payload) return true;
+    if (payload.kind === "tree") {
+      const items = payload.items ?? [];
+      if (!items.length) return true;
+      const selfPath = this.document?.source?.path;
+      return items.some((item) =>
+        !item?.isFolder && typeof item?.path === "string" && (
+          (isBoardPath(item.path) && !/\.canvas$/i.test(item.path)) ||
+          (canInsertPath(item.path) && item.path !== selfPath)
+        )
+      );
+    }
+    if (payload.kind === "files") {
+      const files = payload.files ?? [];
+      if (!files.length) return true;
+      return files.some((file) => !file?.isDirectory);
+    }
+    return payload.kind === "text";
+  }
+
+  resolveSyncNodePath(ref) {
+    if (typeof ref !== "string" || !ref.trim()) return null;
+    if (this.document?.relocated?.has(ref)) return this.document.relocated.get(ref);
+    if (this.document?.links?.has(ref)) return this.document.links.get(ref);
+    const cleaned = ref.split("#")[0].trim();
+    if (!cleaned) return null;
+    try {
+      if (cleaned.startsWith("./") || cleaned.startsWith("../")) {
+        const base = directory(this.document?.source?.path || "");
+        const parts = base ? base.replace(/\/$/, "").split("/") : [];
+        for (const seg of cleaned.split("/")) {
+          if (!seg || seg === ".") continue;
+          if (seg === "..") {
+            if (!parts.length) return null;
+            parts.pop();
+          } else {
+            parts.push(seg);
+          }
+        }
+        return safePath(parts.join("/"), { allowDotDir: true, ctx: this.ctx });
+      }
+      return safePath(cleaned, { allowDotDir: true, ctx: this.ctx });
+    } catch {
+      return null;
+    }
+  }
+
+  startDragFromSelection(pointerEvent, nodes) {
+    if (typeof this.ctx.ui?.startDrag !== "function" || !this.isReady()) return;
+    const list = Array.isArray(nodes) ? nodes.filter(Boolean) : [];
+    if (!list.length) return;
+
+    const fileItems = [];
+    let allFiles = true;
+    for (const node of list) {
+      if (node.type === "file" && typeof node.file === "string" && !node.runeEmbed) {
+        const resolved = this.resolveSyncNodePath(node.file);
+        if (resolved) {
+          fileItems.push({
+            path: resolved,
+            name: baseName(resolved),
+            isFolder: false,
+            kind: dragItemKind(resolved),
+          });
+          continue;
+        }
+      }
+      allFiles = false;
+      break;
+    }
+
+    if (allFiles && fileItems.length) {
+      const effect = pointerEvent?.shiftKey ? "move" : "copy";
+      const label = fileItems.length === 1
+        ? fileItems[0].name
+        : `${fileItems[0].name} +${fileItems.length - 1}`;
+      this.ctx.ui.startDrag(pointerEvent, { kind: "tree", items: fileItems }, {
+        label,
+        effect,
+        onEnd: (result) => {
+          if (!result?.dropped || result.target !== "file-tree") return;
+          const verb = result.dropEffect === "move"
+            ? tr(this.ctx, "drag.moved", "Moved to folder", "已移动到目标目录")
+            : tr(this.ctx, "drag.copied", "Copied to folder", "已复制到目标目录");
+          this.notify(`${verb}：${label}`);
+        },
+      });
+      return;
+    }
+
+    const chunks = [];
+    for (const node of list) {
+      if (node.type === "text" && typeof node.text === "string" && node.text.trim()) {
+        chunks.push(node.text.trim());
+      } else if (node.type === "link" && typeof node.url === "string" && node.url.trim()) {
+        chunks.push(node.url.trim());
+      } else if (node.type === "file" && typeof node.file === "string") {
+        const resolved = this.resolveSyncNodePath(node.file) || node.file;
+        chunks.push(`[[${resolved}]]`);
+      } else if (node.type === "group" && typeof node.label === "string" && node.label.trim()) {
+        chunks.push(node.label.trim());
+      }
+    }
+    const text = chunks.join("\n\n").trim();
+    if (!text) return;
+    const firstLine = text.split(/\r?\n/, 1)[0].trim();
+    const label = firstLine.length > 24 ? `${firstLine.slice(0, 24)}…` : firstLine;
+    this.ctx.ui.startDrag(pointerEvent, { kind: "text", text }, {
+      label,
+      effect: "copy",
+    });
+  }
+
   async handleDrop(event) {
     if (!this.isReady() || !event?.payload) return;
-    const { payload, x, y } = event;
+    const { payload } = event;
+    const x = event.x ?? event.clientX;
+    const y = event.y ?? event.clientY;
     try {
       if (payload.kind === "tree") {
-        const items = (payload.items ?? []).filter((item) => !item.isFolder && typeof item.path === "string");
+        const items = (payload.items ?? []).filter((item) => !item?.isFolder && typeof item?.path === "string");
         const drawing = items.find((item) => isBoardPath(item.path) && !/\.canvas$/i.test(item.path));
         if (drawing) {
           await this.runtime.openBoard(drawing.path);
@@ -463,20 +627,45 @@ class MorzCanvasInstance {
         return;
       }
       if (payload.kind === "files") {
-        const files = payload.files ?? [];
-        if (!files.length) return;
+        const rawFiles = payload.files ?? [];
+        if (!rawFiles.length) return;
+        const files = rawFiles.filter((file) => !file?.isDirectory);
+        if (!files.length) {
+          this.notify(tr(this.ctx, "drop.folderOnly", "Folders cannot be dropped directly onto the canvas", "暂不支持直接将文件夹拖入画布"), true);
+          return;
+        }
         const imported = await this.document.importFiles(files, (err) => this.report(err));
         if (imported.length) this.studio.insertFiles(imported, x, y);
         return;
       }
       if (payload.kind === "text") {
-        const text = String(payload.text || "").trim();
-        if (!text) return;
-        const resolved = await resolveVaultLink(this.ctx, text, this.document?.source?.path ?? "");
+        const raw = typeof payload.text === "string" && payload.text.trim()
+          ? payload.text
+          : (typeof payload.html === "string" ? payload.html.replace(/<[^>]+>/g, " ").trim() : "");
+        const trimmed = raw.trim();
+        if (!trimmed) return;
+        if (/^https?:\/\/\S+$/i.test(trimmed)) {
+          this.studio.insertLink(trimmed, x, y);
+          return;
+        }
+        const mdLink = /^!?\[[^\]]*\]\(([^)\s]+)\)$/.exec(trimmed);
+        if (mdLink) {
+          const target = mdLink[1].trim();
+          if (/^https?:\/\/\S+$/i.test(target)) {
+            this.studio.insertLink(target, x, y);
+            return;
+          }
+          const resolvedLink = await resolveVaultLink(this.ctx, target, this.document?.source?.path ?? "");
+          if (resolvedLink && canInsertPath(resolvedLink) && resolvedLink !== this.document?.source?.path) {
+            this.studio.insertFiles([{ file: resolvedLink }], x, y);
+            return;
+          }
+        }
+        const resolved = await resolveVaultLink(this.ctx, trimmed, this.document?.source?.path ?? "");
         if (resolved && canInsertPath(resolved) && resolved !== this.document?.source?.path) {
           this.studio.insertFiles([{ file: resolved }], x, y);
         } else {
-          this.studio.insertText(payload.text, x, y);
+          this.studio.insertText(raw, x, y);
         }
       }
     } catch (error) {
@@ -553,6 +742,10 @@ class MorzCanvasInstance {
       get identity() { return this.document?.source?.path ?? null; },
       preferences: this.runtime.preferences,
       saveWithNotes: true,
+      handlesDrop: typeof this.ctx.ui?.dropTarget === "function" || typeof this.ctx.vault?.decodeDrag === "function",
+      startDrag: typeof this.ctx.ui?.startDrag === "function"
+        ? (pointerEvent, nodes) => this.startDragFromSelection(pointerEvent, nodes)
+        : null,
       copyText: async (text) => {
         if (typeof this.ctx.ui?.copy === "function") {
           await this.ctx.ui.copy(text);
@@ -746,9 +939,17 @@ class MorzPluginRuntime {
       });
       if (typeof offModify === "function") this.disposers.push(offModify);
 
-      const offRename = this.ctx.vault.on("rename", (info, legacyNew) => {
-        const oldPath = typeof info === "string" ? info : info?.oldPath || info?.from;
-        const newPath = typeof legacyNew === "string" ? legacyNew : info?.newPath || info?.to || info?.path;
+      const offRename = this.ctx.vault.on("rename", (arg1, arg2) => {
+        let oldPath;
+        let newPath;
+        if (typeof arg1 === "string" && typeof arg2 === "string") {
+          // Morz SDK VaultEventCallback: (path: string, oldPath: string | null) => void
+          newPath = arg1;
+          oldPath = arg2;
+        } else if (arg1 && typeof arg1 === "object") {
+          oldPath = arg1.oldPath || arg1.from;
+          newPath = arg1.newPath || arg1.to || arg1.path;
+        }
         if (!oldPath || !newPath) return;
         if (isBoardPath(newPath)) void this.history.rename(oldPath, newPath);
         for (const inst of this.instances.values()) inst.onFileRenamed(oldPath, newPath);

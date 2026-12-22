@@ -192,7 +192,8 @@ export function mount(root,host,core,navigation={}) {
       updatePreferences(defaults)
     },
     reset(){overrides={};updatePreferences(defaults)}
-  }, historyHooks, Boolean(host.revealFile), [searchUi.element])
+  }, historyHooks, Boolean(host.revealFile), [searchUi.element],
+    typeof host.startDrag === 'function' ? ev => host.startDrag(ev, selectedNodes()) : null)
   async function refreshHistory(showLoading=false){
     if(!host.history||!ui.history||signal.aborted)return
     const req=++historyRequest, token=docGeneration
@@ -1128,6 +1129,14 @@ export function mount(root,host,core,navigation={}) {
     const item={...newItem('text',300,h,p),text}
     add(item)
   }
+  function insertLink(url,clientX,clientY,world){
+    if(expanded)return expanded.studio.insertLink(url,clientX,clientY,world)
+    if(signal.aborted||typeof url!=='string')return
+    const clean=url.trim()
+    if(!/^https?:\/\/\S+$/i.test(clean))return insertText(url,clientX,clientY,world)
+    const p=world??(clientX==null?middle():s.camera.world(gestures.screen({clientX,clientY})))
+    add({...newItem('link',360,120,p),url:clean})
+  }
   async function importFiles(files,x,y) {
     if(!files.length)return
     const g=docGeneration
@@ -1807,22 +1816,24 @@ export function mount(root,host,core,navigation={}) {
       host.importFiles(files).then(items=>{if(generation===docGeneration)insertFiles(items,null,null,at)}).catch(error)
     }else receiveFiles(files).catch(error)
   })
-  listen(root,'dragover',e=>{
-    if(expanded||e.target.closest?.('.rc-base-content'))return
-    if(!e.dataTransfer?.types.includes('Files'))return
-    e.preventDefault();drop.hidden=false
-  },{capture:true})
-  listen(root,'dragleave',e=>{if(!root.contains(e.relatedTarget))drop.hidden=true})
-  // 宿主可优先拦截导入文档或库内文件，在捕获阶段就要撤掉拖入提示。
-  listen(win,'drop',()=>{drop.hidden=true},{capture:true})
-  listen(win,'dragend',()=>{drop.hidden=true})
-  listen(root,'drop',e=>{
-    if(expanded||e.target.closest?.('.rc-base-content'))return
-    drop.hidden=true
-    if(!e.dataTransfer?.files.length)return
-    e.preventDefault();e.stopPropagation()
-    receiveFiles(Array.from(e.dataTransfer.files),e.clientX,e.clientY).catch(error)
-  },{capture:true})
+  if(!host.handlesDrop){
+    listen(root,'dragover',e=>{
+      if(expanded||e.target.closest?.('.rc-base-content'))return
+      if(!e.dataTransfer?.types.includes('Files'))return
+      e.preventDefault();drop.hidden=false
+    },{capture:true})
+    listen(root,'dragleave',e=>{if(!root.contains(e.relatedTarget))drop.hidden=true})
+    // 宿主可优先拦截导入文档或库内文件，在捕获阶段就要撤掉拖入提示。
+    listen(win,'drop',()=>{drop.hidden=true},{capture:true})
+    listen(win,'dragend',()=>{drop.hidden=true})
+    listen(root,'drop',e=>{
+      if(expanded||e.target.closest?.('.rc-base-content'))return
+      drop.hidden=true
+      if(!e.dataTransfer?.files.length)return
+      e.preventDefault();e.stopPropagation()
+      receiveFiles(Array.from(e.dataTransfer.files),e.clientX,e.clientY).catch(error)
+    },{capture:true})
+  }
   listen(root,'paste',e=>{
     if(expanded)return
     if(e.target.closest('[data-interactive]')||!e.clipboardData?.files.length)return
@@ -1844,7 +1855,7 @@ export function mount(root,host,core,navigation={}) {
   }
   load({},s.title,s.format)
   if(doc.activeElement===doc.body&&root.parentNode===doc.body)view.stage.focus({preventScroll:true})
-  return {destroy,load,serialize,drafts,fit,save,action,insertFiles,insertText,hitAtClient,removeExtracted,
+  return {destroy,load,serialize,drafts,fit,save,action,insertFiles,insertText,insertLink,hitAtClient,removeExtracted,
     leaveChild:()=>Boolean(expanded?.leave?.()),
     isDirty:()=>dirty||!!expanded?.studio.isDirty(),isRecording:()=>!!recorder||!!expanded?.studio.isRecording(),
     activeChild:()=>!!expanded,isBusy:()=>s.saving||s.locked||!!s.gesture||!!s.polyline||!!expanded,notify:error,
