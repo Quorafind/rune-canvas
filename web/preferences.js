@@ -4,10 +4,20 @@ export const defaults=Object.freeze({
   guideTolerance:6,snapPorts:true,zoomToPointer:true,
   saveMode:'manual',saveDelay:5,saveOnClose:true,newFormat:'canvas',
   gap:24,padding:24,columns:0,fit:true,order:'visual',
+  mindmapMode:false,mindmapDirection:'LR',mindmapAutoLayout:true,
+  mindmapHorizontalGap:180,mindmapVerticalGap:36,mindmapInheritColor:true,
+  mindmapNodeWidth:240,mindmapNodeHeight:84,
+  autoResizeNodes:false,highlightConnected:true,compactEdgeLabels:false,
 })
 
-const ranges={gridSize:[4,160],guideTolerance:[2,24],saveDelay:[2,120],gap:[0,512],padding:[0,512],columns:[0,100]}
-const choices={saveMode:['manual','idle','blur'],newFormat:['canvas','excalidraw.md','excalidraw'],order:['visual','layer','reverse']}
+const ranges={
+  gridSize:[4,160],guideTolerance:[2,24],saveDelay:[2,120],gap:[0,512],padding:[0,512],columns:[0,100],
+  mindmapHorizontalGap:[40,480],mindmapVerticalGap:[12,240],mindmapNodeWidth:[120,640],mindmapNodeHeight:[48,420],
+}
+const choices={
+  saveMode:['manual','idle','blur'],newFormat:['canvas','excalidraw.md','excalidraw'],order:['visual','layer','reverse'],
+  mindmapDirection:['LR','RL','BI','TB','BT'],
+}
 export function normalizePreferences(input) {
   const prefs={...defaults}
   if(!input||typeof input!=='object')return prefs

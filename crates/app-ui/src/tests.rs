@@ -629,7 +629,8 @@ fn edits_after_save_request_stay_dirty() {
     assert!(rt.state.dirty);
     assert_eq!(rt.state.source(1), Some("# latest"));
     click(&mut rt, "node-right");
-    key(&mut rt, Key::Enter);
+    // node-right 有父节点时 Enter 全局直通建兄弟节点，按 F2（或短按 Space / 双击）进入编辑态。
+    key(&mut rt, Key::Function(2));
     key(&mut rt, Key::Text("!".into()));
     assert_eq!(rt.state.source(1), Some("# latest!"));
     key(&mut rt, Key::Command('s'));

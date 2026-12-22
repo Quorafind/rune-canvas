@@ -4,6 +4,7 @@ const glyphs = {
   grid: 'M4 4H20V20H4Z M4 12H20 M12 4V20',
   guides: 'M3 4V20 M7 6H17V10H7Z M7 14H21V18H7Z',
   zoom: 'M17 10.5a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0Z M15 15L21 21 M8 10.5H13 M10.5 8V13',
+  mindmap: 'M4 12H9 M9 12C11 12 11 6 14 6H18 M9 12C11 12 11 18 14 18H18 M3 10.5A1.5 1.5 0 1 0 3 13.5A1.5 1.5 0 1 0 3 10.5 M19.5 4.5A1.5 1.5 0 1 0 19.5 7.5A1.5 1.5 0 1 0 19.5 4.5 M19.5 16.5A1.5 1.5 0 1 0 19.5 19.5A1.5 1.5 0 1 0 19.5 16.5',
   save: 'M5 3H16L21 8V20H4V3Z M8 3V9H16V3 M8 20V14H16V20',
   reset: 'M4 4V10H10 M4 10A8 8 0 1 1 5.5 17',
   open: 'M6 18L18 6 M7 6H18V17',
@@ -172,6 +173,24 @@ export function quickSettings(root, {change, reset, global, close, nested = fals
     }
   }
 
+  function selectField(group, key, label, choices) {
+    const row = append(group, 'rc-qs-row')
+    append(row, '', label, 'span')
+    const sel = append(row, 'rc-qs-select', null, 'select')
+    sel.dataset.pref = key
+    sel.dataset.action = 'settings-' + key
+    sel.setAttribute('aria-label', label)
+    for (const [val, text] of choices) {
+      const opt = append(sel, '', text, 'option')
+      opt.value = val
+    }
+    sel.onchange = () => publish(key, sel.value)
+    fields.set(key, (value, disabled = false) => {
+      sel.value = String(value)
+      sel.disabled = disabled
+    })
+  }
+
   const head = append(element, 'rc-qs-header')
   const heading = append(head, 'rc-qs-heading')
   append(heading, 'rc-qs-title', '快速设置')
@@ -189,8 +208,20 @@ export function quickSettings(root, {change, reset, global, close, nested = fals
   toggle(guides, 'snapObjects', '吸附到其他对象', '移动时对齐其他对象的边缘或中心')
   stepper(guides, 'guideTolerance', '对齐容差', 2, 24, '屏幕像素')
   toggle(guides, 'snapPorts', '连线吸附到端口', '创建或调整连线时吸附到附近的连接点')
-  const view = section('zoom', '视图')
+  const view = section('zoom', '视图与交互')
   toggle(view, 'zoomToPointer', '以指针为中心缩放', '关闭后以画布视口中心缩放')
+  toggle(view, 'highlightConnected', '高亮关联连线', '选中卡片时突出显示相连的边与邻居节点')
+  toggle(view, 'autoResizeNodes', '输入时自动扩展卡片', '编辑文本卡片时自动按内容高度扩展并推开相邻卡片')
+  toggle(view, 'compactEdgeLabels', '未选中时折叠长连线标签', '长连线标签仅在选中该连线时完整显示')
+  const mm = section('mindmap', '脑图模式')
+  toggle(mm, 'mindmapMode', '启用脑图模式', '启用脑图快捷控制栏、紧凑节点尺寸与分支配色（快捷键始终直通）')
+  selectField(mm, 'mindmapDirection', '生长方向', [
+    ['LR', '向右 (LR)'], ['RL', '向左 (RL)'], ['BI', '双向平衡 (BI)'], ['TB', '向下 (TB)'], ['BT', '向上 (BT)'],
+  ])
+  toggle(mm, 'mindmapAutoLayout', '自动整理树布局', '增删或折叠脑图节点时自动重新排版整棵树')
+  toggle(mm, 'mindmapInheritColor', '分支继承配色', '新建子节点时自动继承父节点或轮换分支颜色')
+  stepper(mm, 'mindmapHorizontalGap', '水平间距', 40, 480, '画布像素')
+  stepper(mm, 'mindmapVerticalGap', '垂直间距', 12, 240, '画布像素')
   const saving = section('save', '保存')
   toggle(saving, 'autoSave', '自动保存', nested ? '子画布需使用 Ctrl+S 手动保存' : '停止编辑后按间隔自动保存当前画布')
   stepper(saving, 'saveDelay', '保存间隔', 2, 120, '秒', '秒')

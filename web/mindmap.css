@@ -1,0 +1,119 @@
+/* 脑图模式（MindMap Mode）专属视觉与折叠交互样式 */
+.rc-studio .rc-node.rc-mm-collapsed::after {
+  border-style: dashed;
+  border-width: calc(1.8 * var(--rc-unit, 1px));
+  border-color: color-mix(in srgb, var(--rc-accent) 68%, var(--rc-line));
+}
+
+.rc-studio .rc-mm-toggle {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(20 * var(--rc-unit, 1px));
+  height: calc(20 * var(--rc-unit, 1px));
+  padding: 0 calc(5 * var(--rc-unit, 1px));
+  border-radius: 999px;
+  border: calc(1.4 * var(--rc-unit, 1px)) solid var(--rc-accent);
+  background: var(--rc-card, #ffffff);
+  color: var(--rc-accent);
+  font-size: calc(11 * var(--rc-unit, 1px));
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  z-index: 4;
+  pointer-events: auto;
+  box-shadow: 0 calc(2 * var(--rc-unit, 1px)) calc(6 * var(--rc-unit, 1px)) rgba(0, 0, 0, .14);
+  opacity: 0;
+  transition: opacity .14s ease, transform .14s ease, background .14s ease, color .14s ease;
+}
+
+.rc-studio .rc-node:hover .rc-mm-toggle,
+.rc-studio .rc-node.rc-selected .rc-mm-toggle,
+.rc-studio .rc-node.rc-mm-collapsed .rc-mm-toggle,
+.rc-studio.rc-mindmap-mode .rc-mm-toggle,
+.rc-studio .rc-mm-toggle:focus-visible {
+  opacity: 1;
+}
+
+.rc-studio .rc-mm-toggle[data-collapsed="true"] {
+  background: var(--rc-accent);
+  color: #ffffff;
+}
+
+.rc-studio .rc-mm-toggle:hover {
+  background: var(--rc-accent);
+  color: #ffffff;
+}
+
+.rc-studio .rc-mm-toggle[data-side="right"] {
+  right: calc(-12 * var(--rc-unit, 1px));
+  top: 50%;
+  transform: translateY(-50%);
+}
+.rc-studio .rc-mm-toggle[data-side="left"] {
+  left: calc(-12 * var(--rc-unit, 1px));
+  top: 50%;
+  transform: translateY(-50%);
+}
+.rc-studio .rc-mm-toggle[data-side="bottom"] {
+  bottom: calc(-12 * var(--rc-unit, 1px));
+  left: 50%;
+  transform: translateX(-50%);
+}
+.rc-studio .rc-mm-toggle[data-side="top"] {
+  top: calc(-12 * var(--rc-unit, 1px));
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+/* 顶部居中脑图模式二级控制条（紧贴独立模式胶囊正下方） */
+.rc-studio .rc-mm-bar {
+  top: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  gap: 3px;
+  padding: 4px 6px;
+  z-index: 6;
+  max-width: calc(100% - 28px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.rc-studio .rc-mm-bar::-webkit-scrollbar { display: none; }
+
+.rc-studio .rc-mm-bar .rc-btn.rc-mm-dir {
+  width: auto;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  border-radius: 8px;
+}
+
+.rc-studio .rc-mm-bar .rc-btn.rc-mm-act {
+  width: auto;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  border-radius: 8px;
+}
+
+@container (max-width: 590px) {
+  .rc-studio .rc-mm-bar {
+    top: 56px;
+    max-width: calc(100% - 20px);
+  }
+}
+
+.rc-studio .rc-qs-select {
+  width: 112px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--rc-line);
+  border-radius: 7px;
+  background: var(--rc-card, #ffffff);
+  color: var(--rc-ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}

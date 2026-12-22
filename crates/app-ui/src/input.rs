@@ -23,6 +23,15 @@ impl State {
             };
         }
         self.input.tool = tool;
+        match tool {
+            Tool::Rectangle | Tool::Ellipse | Tool::Diamond => self.last_shape = tool,
+            Tool::Arrow | Tool::Line => self.last_connector = tool,
+            Tool::Pen | Tool::Pencil | Tool::Highlighter => self.last_brush = tool,
+            _ => {}
+        }
+        if tool != Tool::Select {
+            self.color_brush = false;
+        }
         if tool.brush() || tool.shape().is_some() {
             self.ink.clear_selection();
             self.scene.clear_selection();
@@ -167,6 +176,13 @@ impl State {
             self.scene.bypass_snap(tx.mods().alt);
         }
         if d.phase != Phase::Down {
+            if self.extracting.is_some() {
+                self.update_nested_extract(at, tx.mods().shift);
+                if d.phase == Phase::Up {
+                    self.finish_nested_extract(!d.cancelled());
+                }
+                return;
+            }
             if self.ink.dragging() {
                 let ink = crate::drawing::drag(self, at, d, tx);
                 self.commit(false, ink);
@@ -193,6 +209,9 @@ impl State {
                 self.settings_open = false;
                 self.history_open = false;
                 self.menu_open = false;
+                self.shape_pop_open = false;
+                self.connector_pop_open = false;
+                self.brush_pop_open = false;
                 self.finish_edit();
                 self.manual();
                 self.camera.stop();
@@ -200,9 +219,22 @@ impl State {
                     || self.input.tool == Tool::Hand
                     || tx.button() != PointerButton::Primary
                 {
+                    if self.input.space {
+                        self.input.space_panned = true;
+                    }
                     self.input.pan = Some((p, d.time()));
                     self.camera.begin_pan();
                 } else {
+                    if d.press_mods().alt
+                        && !d.press_mods().cmd
+                        && self.input.tool == Tool::Select
+                        && self.begin_nested_extract(p, at, d.press_mods().shift)
+                    {
+                        return;
+                    }
+                    if self.color_brush && self.input.tool == Tool::Select && self.brush_color_at(at, zoom) {
+                        return;
+                    }
                     if crate::drawing::down(self, at, d, tx) {
                         return;
                     }
@@ -339,7 +371,7 @@ impl State {
             || self.exporting
             || self.prompt.is_some()
             || self.embed_editor.is_some()
-            || tx.focused() == Some("ink-hex")
+            || matches!(tx.focused(), Some("ink-hex" | "canvas-search-input"))
         {
             return false;
         }
@@ -347,7 +379,16 @@ impl State {
             Key::Command('s') if e.mods.shift => Action::SaveAsCanvas,
             Key::Command('s') => Action::Save,
             Key::Escape => {
-                if self.settings_open || self.arrange_open || self.history_open {
+                if self.search_open {
+                    self.close_search(tx);
+                } else if self.shape_pop_open || self.connector_pop_open || self.brush_pop_open {
+                    self.shape_pop_open = false;
+                    self.connector_pop_open = false;
+                    self.brush_pop_open = false;
+                } else if self.color_brush {
+                    self.color_brush = false;
+                    self.message = Some("已退出连续刷色模式".into());
+                } else if self.settings_open || self.arrange_open || self.history_open {
                     self.settings_open = false;
                     self.arrange_open = false;
                     self.history_open = false;
@@ -379,8 +420,46 @@ impl State {
                 return true;
             }
             _ if self.editing.index.is_some() => return false,
-            Key::Left if e.mods.alt && self.nesting.depth() > 0 => {
-                self.leave_nested();
+            Key::Tab if !e.mods.cmd && !e.mods.alt => {
+                if let Some(i) = self.single_selected_index()
+                    && !self.ink.has_selection()
+                    && !matches!(self.scene.canvas.nodes()[i].kind, NodeKind::Group { .. })
+                {
+                    self.mindmap_create_child(None, tx);
+                    return true;
+                }
+                return false;
+            }
+            Key::Function(2) if !e.mods.cmd && !e.mods.alt => Action::Edit,
+            Key::Command('/') if !e.mods.alt && !e.mods.shift => {
+                self.mindmap_toggle_collapse();
+                return true;
+            }
+            Key::Left | Key::Right | Key::Up | Key::Down if e.mods.alt && !e.mods.cmd => {
+                let side = match e.key {
+                    Key::Left => canvas_schema::Side::Left,
+                    Key::Right => canvas_schema::Side::Right,
+                    Key::Up => canvas_schema::Side::Top,
+                    _ => canvas_schema::Side::Bottom,
+                };
+                if e.mods.shift {
+                    let delta = if matches!(e.key, Key::Up | Key::Left) { -1 } else { 1 };
+                    self.mindmap_move_sibling(delta);
+                    return true;
+                }
+                if self.mindmap_navigate(side) {
+                    return true;
+                }
+                if e.key == Key::Left && self.nesting.depth() > 0 {
+                    self.leave_nested();
+                    return true;
+                }
+                return false;
+            }
+            Key::Text(ch)
+                if e.mods.alt && !e.mods.cmd && !e.mods.shift && ch.eq_ignore_ascii_case("m") =>
+            {
+                self.mindmap_toggle_mode();
                 return true;
             }
             Key::Command('g') if e.mods.shift => {
@@ -395,13 +474,30 @@ impl State {
                 self.arrange_open = !self.arrange_open;
                 return true;
             }
-            Key::Left | Key::Right | Key::Up | Key::Down if e.mods.cmd && e.mods.shift => {
-                self.apply_arrangement(match e.key {
-                    Key::Left => arrange::Mode::Left,
-                    Key::Right => arrange::Mode::Right,
-                    Key::Up => arrange::Mode::Top,
-                    _ => arrange::Mode::Bottom,
-                });
+            Key::Left | Key::Right | Key::Up | Key::Down if e.mods.cmd && !e.mods.alt => {
+                let side = match e.key {
+                    Key::Left => canvas_schema::Side::Left,
+                    Key::Right => canvas_schema::Side::Right,
+                    Key::Up => canvas_schema::Side::Top,
+                    _ => canvas_schema::Side::Bottom,
+                };
+                if e.mods.shift {
+                    if let Some(i) = self.single_selected_index()
+                        && !self.ink.has_selection()
+                        && !matches!(self.scene.canvas.nodes()[i].kind, NodeKind::Group { .. })
+                    {
+                        self.mindmap_create_child(Some(side), tx);
+                        return true;
+                    }
+                    self.apply_arrangement(match e.key {
+                        Key::Left => arrange::Mode::Left,
+                        Key::Right => arrange::Mode::Right,
+                        Key::Up => arrange::Mode::Top,
+                        _ => arrange::Mode::Bottom,
+                    });
+                    return true;
+                }
+                self.mindmap_create_floating(side, tx);
                 return true;
             }
             Key::Text(ch)
@@ -416,6 +512,7 @@ impl State {
             }
             Key::Command('o') => Action::Open,
             Key::Command('n') => Action::New,
+            Key::Command('f') if !e.mods.alt && !e.mods.shift => Action::Search,
             Key::Command('i') => Action::Import,
             Key::Command('g') => Action::GroupSelection,
             Key::Command('k') => Action::Link,
@@ -426,19 +523,27 @@ impl State {
             Key::Command('z') if !e.mods.shift => Action::Undo,
             Key::Command('z' | 'y') => Action::Redo,
             Key::Delete | Key::Backspace => Action::Delete,
-            Key::Enter => {
-                let first = self.scene.selected_indices().next();
-                if let Some(i) = first
-                    && matches!(self.scene.canvas.nodes()[i].kind, NodeKind::Group { .. })
+            Key::Enter if !e.mods.cmd && !e.mods.alt => {
+                if let Some(i) = self.single_selected_index()
+                    && !self.ink.has_selection()
                 {
-                    self.scene.toggle_group(i);
-                    return true;
+                    if matches!(self.scene.canvas.nodes()[i].kind, NodeKind::Group { .. }) {
+                        self.scene.toggle_group(i);
+                        return true;
+                    }
+                    if crate::mindmap::has_parent(&self.scene.canvas, i) {
+                        self.mindmap_create_sibling(e.mods.shift, tx);
+                        return true;
+                    }
                 }
                 Action::Edit
             }
             Key::Text(ch) if !e.mods.cmd && !e.mods.alt => match ch.to_ascii_lowercase().as_str() {
                 " " => {
-                    self.input.space = true;
+                    if !self.input.space {
+                        self.input.space = true;
+                        self.input.space_panned = false;
+                    }
                     return true;
                 }
                 "v" => Action::Tool(Tool::Select),
@@ -537,9 +642,24 @@ pub fn bind(view: El, state: &State) -> El {
             s.wheel_zoom(Point::new(e.x.into(), e.y.into()), 1. + f64::from(e.delta));
             true
         })
-        .on_key_up(|s: &mut State, e, _| {
+        .on_key_up(|s: &mut State, e, tx| {
             if matches!(&e.key, Key::Text(ch) if ch == " ") && s.input.space {
+                let panned = s.input.space_panned;
                 s.input.space = false;
+                s.input.space_panned = false;
+                if !panned
+                    && !s.dragging()
+                    && s.editing.index.is_none()
+                    && s.input.tool == Tool::Select
+                    && !s.ink.has_selection()
+                    && s.scene.selected_edge().is_none()
+                {
+                    if let Some(i) = s.single_selected_index()
+                        && s.source(i).is_some()
+                    {
+                        s.begin_edit(i, 0, tx);
+                    }
+                }
                 return true;
             }
             false

@@ -5,7 +5,7 @@
 [![Obsidian Plugin CI](https://github.com/Quorafind/rune-canvas/actions/workflows/ci.yml/badge.svg)](https://github.com/Quorafind/rune-canvas/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A high-performance infinite canvas built with **Rust 2024** and **Rune**, targeting **Obsidian (Desktop)**, **Web**, and **native Windows**.
+A high-performance infinite canvas built with **Rust 2024** and **Rune**, targeting **Obsidian (Desktop & Mobile)**, **Morz (Native SDK v1.30)**, **Web**, and **native Windows**.
 
 - **Web & Obsidian**: Uses Rune WASM on a WebGPU surface (with automatic Rune CPU fallback) to render cards, groups, selection outlines, and Bézier connectors, paired with viewport virtualization and a WebGL2 image atlas that batches static images across video cards without breaking occlusion order.
 - **Native Live Preview (Zero `iframe`)**: In Obsidian, Markdown cards mount Obsidian's native CodeMirror 6.18+ Live Preview directly without `iframe` overhead, backed by managed draft buffering and undo history.
@@ -19,6 +19,10 @@ A high-performance infinite canvas built with **Rust 2024** and **Rune**, target
 
 ## Key Features
 
+- **MindMap Mode & Full Shortcuts (All Platforms)**: Full native mind-mapping engine with 5 directions (`LR` / `RL` / `BI` / `TB` / `BT`), subtree collapse badges (`−` / `+N`, compatible with `node.collapsed`), automatic branch color inheritance, multi-level Markdown heading splitting (`#`–`######`), Markdown outline export, and global pass-through shortcuts compatible with `Obsidian-Canvas-MindMap` (`Tab`, `Enter`/`Shift+Enter`, short-press `Space`, `Alt+Arrows`, `Alt+Shift+Arrows`, `Ctrl+Arrows`, `Ctrl+Shift+Arrows`, `Ctrl+/`, `Alt+M`).
+- **Canvas Power Kit (Rust/WASM `canvas-kit`)**: Full-board fuzzy search & jump (`Ctrl+F`), single-card folding (`runeFolded`), adaptive resize-to-fit & collision push-apart, 8-side wikilink auto-linking & quick connect (`Ctrl+Shift+K`), connected-edge focus highlight, and continuous color painting.
+- **Nested Sub-Canvas Extraction**: Zoom up to **5 levels** deep into `.canvas` sub-boards, and pull cards straight out of a sub-canvas preview into the current board (`Alt+Drag` to move with auto-save, `Alt+Shift+Drag` to copy; long-press on touch).
+- **Redesigned Workspace Chrome & Mobile Touch Gestures**: Independent top-center `[ Canvas | MindMap ]` mode capsule, 3-island floating bottom dock, plus full touch & stylus ergonomics — single-finger smooth pan on blank space or unselected cards, two-stage long-press to arm drag/marquee/menu, pinch-to-zoom with lazy pan handoff, two-finger tap undo, three-finger tap redo, and palm/pen rejection.
 - **JSON Canvas & Excalidraw Interchange**: Open, edit, and save across `.canvas` ([JSON Canvas 1.0](https://jsoncanvas.org/spec/1.0/)), `.excalidraw`, and Obsidian `.excalidraw.md` (`json` and LZ-String `compressed-json` fences), preserving YAML frontmatter, surrounding notes, element links, and custom metadata.
 - **Rich Embeds & Offline Rendering**: Double-click **LaTeX** formulas or **Mermaid** diagrams to edit source with live preview; double-click **PDF** cards to switch pages and crop regions interactively. Everything renders offline using bundled KaTeX, Mermaid, and PDF.js.
 - **Obsidian Native Integration**:
@@ -39,10 +43,15 @@ A high-performance infinite canvas built with **Rust 2024** and **Rune**, target
 
 Download the latest release assets from [GitHub Releases](https://github.com/Quorafind/rune-canvas/releases):
 
-### Obsidian Plugin (Desktop, Obsidian >= 1.7.2)
+### Obsidian Plugin (Desktop & Mobile, Obsidian >= 1.7.2)
 1. **Manual**: Download `main.js`, `manifest.json`, and `styles.css` from the latest release into `<your-vault>/.obsidian/plugins/rune-canvas/`, then enable **Rune Canvas** in **Settings → Community plugins**.
 2. **BRAT**: Add `Quorafind/rune-canvas` in the [BRAT](https://github.com/TfTHacker/obsidian42-brat) plugin.
 3. Right-click any `.canvas`, `.excalidraw`, or `.excalidraw.md` file in your vault and choose **Open in Rune Canvas** (existing file associations for built-in Canvas and Excalidraw remain intact). See [obsidian/README.md](obsidian/README.md) for full plugin details.
+
+### Morz Plugin (Native SDK v1.30, Morz >= 0.3.21)
+1. **Community Registry (Recommended)**: Search **Rune Canvas** directly in Morz's Community Plugin Marketplace (indexed automatically from [`Quorafind/rune-canvas-morz`](https://github.com/Quorafind/rune-canvas-morz) via the `morz-plugin` topic).
+2. **Manual**: Download `Rune-Canvas-Morz.zip` from [GitHub Releases](https://github.com/Quorafind/rune-canvas/releases) (or build locally with `npm run build:morz` into `dist/morz/rune-canvas/`), then install via **Settings → Third-party plugins → Install from local folder**.
+3. Click any `.canvas`, `.excalidraw`, or `.excalidraw.md` file in the file tree, embed them via `![[board.canvas]]`, or drag files/text directly onto the canvas.
 
 ### Standalone Web App
 - Build locally (`bun tools/build.mjs`) and open `dist/web/index.html`, or run `node tools/serve.mjs` and visit `http://127.0.0.1:4179/` (`#embeds`, `#arrange`, or `#nested` for built-in demos).
@@ -63,6 +72,7 @@ Download the latest release assets from [GitHub Releases](https://github.com/Quo
 | Shapes & Connectors | `R` Rectangle, `O` Ellipse, `D` Diamond, `A` Arrow, `L` Line; drag edge handles to connect |
 | Arrange & Grouping | `Ctrl+G` Group, `Ctrl+Shift+G` Ungroup, `Ctrl+Shift+L` Arrange panel |
 | Save / Save As / Undo | `Ctrl+S` Save, `Ctrl+Shift+S` Save As, `Ctrl+Shift+M` Save as `.excalidraw.md`, `Ctrl+Z` / `Ctrl+Shift+Z` Undo / Redo |
+| MindMap Mode & Navigation | `Tab` Child, `Enter` / `Shift+Enter` Sibling, `Space` (tap) / `F2` Edit, `Ctrl+Arrow` Floating, `Ctrl+Shift+Arrow` Directional Child, `Alt+Arrow` Navigate, `Alt+Shift+Arrow` Reorder, `Ctrl+/` Collapse Subtree, `Alt+M` Toggle MindMap Bar |
 | Media & Help | `Ctrl+I` or drag-and-drop attachments, `?` Help overlay |
 
 *(On macOS, use `Cmd` in place of `Ctrl`.)*
@@ -95,8 +105,8 @@ npm ci --no-audit --no-fund
 bun tools/build-core.mjs
 bun tools/build-surface.mjs
 
-# 3. Build Web & Obsidian plugin bundles (dist/web and dist/obsidian/rune-canvas)
-bun tools/build.mjs
+# 3. Build Obsidian, Morz, and Web bundles (dist/obsidian, dist/morz, dist/web)
+npm run build:all
 
 # 4. Run Obsidian official ESLint CI, unit tests, and bundle smoke test
 npm run lint

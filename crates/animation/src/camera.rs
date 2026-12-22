@@ -120,6 +120,25 @@ impl Camera {
         self.log_zoom.snap(self.log_zoom.value());
     }
 
+    /// 保持当前缩放比，若目标世界矩形超出视口安全区，则将视口平滑对准其中心。
+    pub fn focus_rect(&mut self, rect: crate::Rect, viewport: Point, pad: f64) {
+        if !viewport.is_finite() || viewport.x <= 0.0 || viewport.y <= 0.0 {
+            return;
+        }
+        self.stop();
+        let left = rect.x * self.zoom + self.offset.x;
+        let top = rect.y * self.zoom + self.offset.y;
+        let right = (rect.x + rect.width) * self.zoom + self.offset.x;
+        let bottom = (rect.y + rect.height) * self.zoom + self.offset.y;
+        let mx = pad.min(viewport.x * 0.25);
+        let my = pad.min(viewport.y * 0.25);
+        if left >= mx && right <= viewport.x - mx && top >= my && bottom <= viewport.y - my {
+            return;
+        }
+        let center = rect.center();
+        self.offset = viewport * 0.5 - center * self.zoom;
+    }
+
     pub fn is_animating(&self) -> bool {
         self.velocity != Point::ZERO || self.log_zoom.is_animating()
     }

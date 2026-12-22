@@ -115,7 +115,30 @@ fn header(s: &State, color: Color) -> El {
                 .color(ink())
                 .grow(1.),
         )
-        .child(canvas(preview).size(82., 24.).radius(6.).fill(paper()))
+        .child(
+            row()
+                .key("palette-color-brush")
+                .role("button")
+                .label("连续刷色模式")
+                .checked(s.color_brush)
+                .focusable(true)
+                .h(24.)
+                .px(7.)
+                .gap(4.)
+                .radius(7.)
+                .center()
+                .cursor(Cursor::Pointer)
+                .fill(if s.color_brush { accent() } else { paper() })
+                .border(1., if s.color_brush { accent() } else { outline() })
+                .on_press(|s: &mut State, tx: &mut Tx| s.act(crate::state::Action::ColorBrush, tx))
+                .child(icon(&icons::BRUSH, 13.).color(if s.color_brush { Color::WHITE } else { ink() }))
+                .child(
+                    text("刷色")
+                        .font(TextStyle::new(11.5, 540.))
+                        .color(if s.color_brush { Color::WHITE } else { ink() }),
+                ),
+        )
+        .child(canvas(preview).size(56., 24.).radius(6.).fill(paper()))
         .child(
             el().key("palette-close")
                 .label("关闭颜色面板")

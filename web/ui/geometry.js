@@ -267,6 +267,20 @@ export class Camera {
     this.x = width/2 - mid.x*this.z
     this.y = height/2 - mid.y*this.z
   }
+  focus(box, width, height, pad = 96) {
+    if (!box || !width || !height) return
+    this.stop()
+    const left = box.x * this.z + this.x
+    const top = box.y * this.z + this.y
+    const right = (box.x + box.width) * this.z + this.x
+    const bottom = (box.y + box.height) * this.z + this.y
+    const marginX = Math.min(pad, width * 0.25)
+    const marginY = Math.min(pad, height * 0.25)
+    if (left >= marginX && right <= width - marginX && top >= marginY && bottom <= height - marginY) return
+    const mid = center(box)
+    this.x = width / 2 - mid.x * this.z
+    this.y = height / 2 - mid.y * this.z
+  }
   zoom(p, factor, now = false) {
     this.vx = this.vy = 0
     this.anchor = p

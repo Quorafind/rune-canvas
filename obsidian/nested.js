@@ -86,7 +86,10 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
 
     let saving = false;
     const host = {
-      title, format, saveWithNotes: true, nested: true,
+      title, format, saveWithNotes: true, nested: true, identity,
+      resolveNodePath: (ref) => {
+        try { return child.fileFor(ref)?.path ?? ref; } catch { return ref; }
+      },
       preferences: { ...(view.plugin?.preferences ?? parentHost.preferences), saveMode: "manual" },
       notice: parentHost.notice,
       contextMenu: parentHost.contextMenu,

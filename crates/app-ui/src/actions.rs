@@ -44,6 +44,20 @@ pub enum Action {
     Fit,
     Copy,
     Paste,
+    MindmapToggle,
+    MindmapChild,
+    MindmapSibling,
+    MindmapCollapse,
+    MindmapLayout,
+    MindmapSelectSubtree,
+    MindmapSplitHeadings,
+    Search,
+    CardFold,
+    CardFoldAll,
+    CardExpandAll,
+    FitContent,
+    AutoLink,
+    ColorBrush,
 }
 
 impl Tool {
@@ -93,6 +107,7 @@ impl State {
             || self.scene.dragging()
             || self.input.sketch.is_some()
             || self.input.pan.is_some()
+            || self.extracting.is_some()
     }
     pub fn commit(&mut self, scene: bool, ink: bool) {
         if !(scene || ink) {
@@ -169,7 +184,34 @@ impl State {
     pub fn apply_color(&mut self, color: Option<Color>) {
         self.stroke_color = crate::paint::tint(color.as_ref(), accent()).hex();
         self.stroke_color.truncate(7);
-        let a = self.scene.set_color(color);
+        let a = if self.scene.selected_edge().is_none()
+            && self.mindmap_config().inherit_color
+            && self.scene.selected_indices().next().is_some()
+            && !self.scene.canvas.edges().is_empty()
+        {
+            let selected_ids: Vec<String> = self
+                .scene
+                .selected_indices()
+                .map(|i| self.scene.canvas.nodes()[i].id.clone())
+                .collect();
+            let mut next = self.scene.canvas.clone();
+            let mut changed = false;
+            for n in next.nodes_mut() {
+                if selected_ids.contains(&n.id) && n.color != color {
+                    n.color = color.clone();
+                    changed = true;
+                }
+            }
+            for e in next.edges_mut() {
+                if selected_ids.contains(&e.from_node) && e.color != color {
+                    e.color = color.clone();
+                    changed = true;
+                }
+            }
+            changed && self.scene.replace_canvas_with_selection(next, &selected_ids)
+        } else {
+            self.scene.set_color(color)
+        };
         let b = self.ink.recolor(&self.stroke_color);
         self.commit(a, b);
     }
@@ -189,6 +231,7 @@ impl State {
         self.ink.cancel();
         self.input.sketch = None;
         self.input.pan = None;
+        self.extracting = None;
         self.camera.stop();
     }
 
@@ -316,6 +359,9 @@ impl State {
         self.arrange_open = false;
         self.settings_open = false;
         self.history_open = false;
+        self.shape_pop_open = false;
+        self.connector_pop_open = false;
+        self.brush_pop_open = false;
         if self.exporting {
             return;
         }
@@ -456,7 +502,75 @@ impl State {
                 self.scene.duplicate_selected(),
                 self.ink.duplicate_selected(),
             ),
-            Delete => (self.scene.delete_selected(), self.ink.delete_selected()),
+            Delete => {
+                if self.mindmap_delete_selected() {
+                    return;
+                }
+                (self.scene.delete_selected(), self.ink.delete_selected())
+            }
+            MindmapToggle => {
+                self.mindmap_toggle_mode();
+                return;
+            }
+            MindmapChild => {
+                self.mindmap_create_child(None, tx);
+                return;
+            }
+            MindmapSibling => {
+                self.mindmap_create_sibling(false, tx);
+                return;
+            }
+            MindmapCollapse => {
+                self.mindmap_toggle_collapse();
+                return;
+            }
+            MindmapLayout => {
+                self.mindmap_layout();
+                return;
+            }
+            MindmapSelectSubtree => {
+                self.mindmap_select_subtree();
+                return;
+            }
+            MindmapSplitHeadings => {
+                self.mindmap_split_headings();
+                return;
+            }
+            Search => {
+                self.open_search(tx);
+                return;
+            }
+            CardFold => {
+                self.fold_selected_cards(None, false);
+                return;
+            }
+            CardFoldAll => {
+                self.fold_selected_cards(Some(true), true);
+                return;
+            }
+            CardExpandAll => {
+                self.fold_selected_cards(Some(false), true);
+                return;
+            }
+            FitContent => {
+                self.fit_selected_nodes();
+                return;
+            }
+            AutoLink => {
+                self.auto_link_canvas_nodes();
+                return;
+            }
+            ColorBrush => {
+                self.color_brush = !self.color_brush;
+                if self.color_brush {
+                    self.change_tool(crate::state::Tool::Select);
+                    self.color_brush = true;
+                    self.message = Some("连续刷色模式已开启：点击节点或连线即可着色，按 Esc 退出".into());
+                } else {
+                    self.message = Some("已退出连续刷色模式".into());
+                }
+                return;
+            }
             Back => (self.scene.send_to_back(), self.ink.send_to_back()),
             Front => (self.scene.bring_to_front(), self.ink.bring_to_front()),
             Copy => {

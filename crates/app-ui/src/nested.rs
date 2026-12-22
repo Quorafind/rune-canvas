@@ -277,6 +277,24 @@ impl Nesting {
     pub fn cancel_entry(&mut self) {
         self.entry = None;
     }
+}
+
+pub struct ExtractDrag {
+    pub source_path: PathBuf,
+    pub source_rect: Rect,
+    pub nodes: Vec<canvas_schema::Node>,
+    pub edges: Vec<canvas_schema::Edge>,
+    pub source_ids: Vec<String>,
+    pub box_rect: Rect,
+    pub title: String,
+    pub cursor_world: Point,
+    pub outside: bool,
+    pub copy: bool,
+    pub attachments: HashMap<String, PathBuf>,
+    pub markdown: HashMap<PathBuf, String>,
+}
+
+impl Nesting {
 
     pub fn clear_previews(&mut self) {
         self.cards.clear();
@@ -546,6 +564,251 @@ impl State {
         }
         self.zoom(at, factor);
     }
+
+    /// 按住 Alt 从子画布预览区直接拖出内部卡牌到当前画布（Alt 移出并保存子画布，Alt+Shift 复制）。
+    pub fn begin_nested_extract(&mut self, screen: Point, world: Point, copy: bool) -> bool {
+        if !self.ready || self.navigating_busy() || self.editing.index.is_some() {
+            return false;
+        }
+        let Some(host_idx) = self.scene.hit_at(world, self.camera.zoom()) else {
+            return false;
+        };
+        let Some(file) = self.nested_file(host_idx).map(str::to_owned) else {
+            return false;
+        };
+        let Some(source_path) = self.links.get(&file).cloned() else {
+            return false;
+        };
+        let rect = self.screen_rect(host_idx);
+        let z = self.camera.zoom() as f32;
+        let (title_h, pw, ph) = content(rect.width as f32, rect.height as f32, z);
+        if pw <= 0. || ph <= 0. {
+            return false;
+        }
+        let body_x = rect.x + f64::from(rect.width as f32 - pw) * 0.5;
+        let body_y = rect.y + f64::from(title_h) + f64::from(rect.height as f32 - title_h - ph) * 0.5;
+        let local = Point::new(screen.x - body_x, screen.y - body_y);
+        if local.x < 0. || local.y < 0. || local.x > f64::from(pw) || local.y > f64::from(ph) {
+            return false;
+        }
+        let Some(snapshot) = self
+            .nesting
+            .cards
+            .get(&source_path)
+            .and_then(|slot| slot.visible.as_ref())
+        else {
+            return false;
+        };
+        let board = &snapshot.board;
+        let Some(hit_i) = nested_preview::hit_preview(board, pw, ph, local) else {
+            return false;
+        };
+        let child_nodes = board.scene.canvas.nodes();
+        let hit_node = &child_nodes[hit_i];
+        let mut picked_indices = vec![hit_i];
+        if matches!(hit_node.kind, NodeKind::Group { .. }) {
+            let g_rect = board.scene.rect(hit_i);
+            for (idx, item) in child_nodes.iter().enumerate() {
+                if idx == hit_i || board.scene.hidden(idx) {
+                    continue;
+                }
+                let r = board.scene.rect(idx);
+                if r.x >= g_rect.x
+                    && r.y >= g_rect.y
+                    && r.x + r.width <= g_rect.x + g_rect.width
+                    && r.y + r.height <= g_rect.y + g_rect.height
+                {
+                    let _ = item;
+                    picked_indices.push(idx);
+                }
+            }
+        }
+        picked_indices.sort_unstable();
+        picked_indices.dedup();
+        let source_ids: Vec<String> = picked_indices
+            .iter()
+            .map(|&idx| child_nodes[idx].id.clone())
+            .collect();
+        let id_set: std::collections::HashSet<&str> = source_ids.iter().map(String::as_str).collect();
+        let nodes: Vec<canvas_schema::Node> = picked_indices
+            .iter()
+            .map(|&idx| child_nodes[idx].clone())
+            .collect();
+        let edges: Vec<canvas_schema::Edge> = board
+            .scene
+            .canvas
+            .edges()
+            .iter()
+            .filter(|e| {
+                e.from_node != e.to_node
+                    && id_set.contains(e.from_node.as_str())
+                    && id_set.contains(e.to_node.as_str())
+            })
+            .cloned()
+            .collect();
+        let mut attachments = HashMap::new();
+        let mut markdown = HashMap::new();
+        for n in &nodes {
+            let file_ref = match &n.kind {
+                NodeKind::File { file, .. }
+                | NodeKind::Group {
+                    background: Some(file),
+                    ..
+                } => Some(file.as_str()),
+                _ => None,
+            };
+            if let Some(f) = file_ref
+                && let Some(resolved) = board.document.attachments.get(f)
+            {
+                attachments.insert(f.to_owned(), resolved.clone());
+                if let Some(md) = board.document.markdown.get(resolved) {
+                    markdown.insert(resolved.clone(), md.clone());
+                }
+            }
+        }
+        let mut low = Point::new(f64::INFINITY, f64::INFINITY);
+        let mut high = -low;
+        for n in &nodes {
+            low.x = low.x.min(n.x as f64);
+            low.y = low.y.min(n.y as f64);
+            high.x = high.x.max((n.x + n.width) as f64);
+            high.y = high.y.max((n.y + n.height) as f64);
+        }
+        let box_rect = Rect::new(low.x, low.y, (high.x - low.x).max(40.), (high.y - low.y).max(32.));
+        let title = canvas_kit::fold::card_title(hit_node);
+        let source_rect = self.scene.rect(host_idx);
+        self.extracting = Some(ExtractDrag {
+            source_path,
+            source_rect,
+            nodes,
+            edges,
+            source_ids,
+            box_rect,
+            title,
+            cursor_world: world,
+            outside: false,
+            copy,
+            attachments,
+            markdown,
+        });
+        true
+    }
+
+    pub fn update_nested_extract(&mut self, world: Point, copy: bool) {
+        if let Some(drag) = self.extracting.as_mut() {
+            drag.cursor_world = world;
+            drag.copy = copy;
+            drag.outside = !drag.source_rect.contains(world);
+        }
+    }
+
+    pub fn finish_nested_extract(&mut self, commit: bool) {
+        let Some(drag) = self.extracting.take() else {
+            return;
+        };
+        if !commit || !drag.outside || drag.nodes.is_empty() {
+            return;
+        }
+        if let Some(self_path) = self.path.as_ref()
+            && drag.nodes.iter().any(|n| {
+                matches!(&n.kind, NodeKind::File { file, .. } if is_canvas(Path::new(file))
+                    && drag.attachments.get(file).is_some_and(|p| same_path(p, self_path)))
+            })
+        {
+            self.message = Some("不能将当前画布自身作为嵌套卡片拖出".into());
+            return;
+        }
+        let dx = (drag.cursor_world.x - (drag.box_rect.x + drag.box_rect.width * 0.5)).round() as i64;
+        let dy = (drag.cursor_world.y - (drag.box_rect.y + drag.box_rect.height * 0.5)).round() as i64;
+        let mut next = self.scene.canvas.clone();
+        let mut id_map = HashMap::new();
+        let mut inserted_ids = Vec::with_capacity(drag.nodes.len());
+        let mut seq = next.nodes().len() + 1;
+        let mut alloc_node_id = |canvas: &canvas_schema::Canvas| {
+            loop {
+                let candidate = format!("rune-{seq}");
+                seq += 1;
+                if !canvas.nodes().iter().any(|n| n.id == candidate) {
+                    return candidate;
+                }
+            }
+        };
+        for mut n in drag.nodes {
+            let new_id = alloc_node_id(&next);
+            id_map.insert(n.id.clone(), new_id.clone());
+            n.id = new_id.clone();
+            n.x += dx;
+            n.y += dy;
+            inserted_ids.push(new_id);
+            next.nodes_mut().push(n);
+        }
+        let mut eseq = next.edges().len() + 1;
+        for mut e in drag.edges {
+            if let (Some(from), Some(to)) = (id_map.get(&e.from_node), id_map.get(&e.to_node)) {
+                let edge_id = loop {
+                    let candidate = format!("edge-{eseq}");
+                    eseq += 1;
+                    if !next.edges().iter().any(|ex| ex.id == candidate) {
+                        break candidate;
+                    }
+                };
+                e.id = edge_id;
+                e.from_node = from.clone();
+                e.to_node = to.clone();
+                next.edges_mut().push(e);
+            }
+        }
+        for (k, v) in drag.attachments {
+            self.links.entry(k).or_insert(v);
+        }
+        for (k, v) in drag.markdown {
+            self.markdown.entry(k).or_insert(v);
+        }
+        let count = inserted_ids.len();
+        if !self.apply_mindmap_canvas(next, &inserted_ids) {
+            return;
+        }
+        if drag.copy {
+            self.message = Some(format!("已从子画布复制 {count} 张卡片到当前画布"));
+            return;
+        }
+        match remove_nodes_from_canvas_file(&drag.source_path, &drag.source_ids) {
+            Ok(()) => {
+                if let Some(slot) = self.nesting.cards.get_mut(&drag.source_path) {
+                    slot.refresh();
+                }
+                self.message = Some(format!("已从子画布移出 {count} 张卡片到当前画布（已保存子画布）"));
+            }
+            Err(err) => {
+                self.message = Some(format!("已将卡片放入当前画布，但更新子画布失败：{err}"));
+            }
+        }
+    }
+}
+
+fn remove_nodes_from_canvas_file(path: &Path, ids: &[String]) -> Result<(), String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut canvas = canvas_schema::Canvas::from_json(&raw).map_err(|e| e.to_string())?;
+    let remove: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    canvas.nodes_mut().retain(|n| !remove.contains(n.id.as_str()));
+    canvas
+        .edges_mut()
+        .retain(|e| !remove.contains(e.from_node.as_str()) && !remove.contains(e.to_node.as_str()));
+    let json = canvas.to_json().map_err(|e| e.to_string())?;
+    let parent = path.parent().ok_or_else(|| "子画布缺少父目录".to_string())?;
+    let tmp = parent.join(format!(
+        ".rune-extract-{}-{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
 }
 
 type Stamp = Option<(SystemTime, u64)>;
@@ -1023,4 +1286,113 @@ pub fn card(s: &State, i: usize, file: &str, w: f32, h: f32, z: f32) -> El {
             body.absolute((w - pw) * 0.5, title + (h - title - ph) * 0.5)
                 .inert(),
         )
+}
+
+#[cfg(test)]
+mod extract_tests {
+    use super::*;
+    use canvas_schema::{Canvas, Edge, Node, NodeKind};
+
+    #[test]
+    fn alt_drag_extracts_card_from_nested_canvas_move_and_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let child_path = dir.path().join("child.canvas");
+        let child_canvas = Canvas {
+            nodes: Some(vec![
+                Node::new(
+                    "c1",
+                    0,
+                    0,
+                    240,
+                    140,
+                    NodeKind::Text {
+                        text: "子画布卡片一".into(),
+                    },
+                ),
+                Node::new(
+                    "c2",
+                    320,
+                    0,
+                    240,
+                    140,
+                    NodeKind::Text {
+                        text: "子画布卡片二".into(),
+                    },
+                ),
+            ]),
+            edges: Some(vec![Edge::new("ce1", "c1", "c2")]),
+            extra: Default::default(),
+        };
+        std::fs::write(&child_path, child_canvas.to_json().unwrap()).unwrap();
+        let child_path = std::fs::canonicalize(&child_path).unwrap();
+
+        let parent_path = dir.path().join("parent.canvas");
+        let parent_canvas = Canvas {
+            nodes: Some(vec![Node::new(
+                "sub",
+                100,
+                100,
+                560,
+                360,
+                NodeKind::File {
+                    file: "child.canvas".into(),
+                    subpath: None,
+                },
+            )]),
+            edges: Some(vec![]),
+            extra: Default::default(),
+        };
+        std::fs::write(&parent_path, parent_canvas.to_json().unwrap()).unwrap();
+        let parent_path = std::fs::canonicalize(&parent_path).unwrap();
+
+        let mut s = State::open(parent_path.clone());
+        while s.storage.busy() {
+            let _ = s.storage.try_recv();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.ready = true;
+        s.path = Some(parent_path);
+        s.dir = dir.path().to_path_buf();
+        s.scene = Scene::new(parent_canvas);
+        s.links.insert("child.canvas".into(), child_path.clone());
+        s.camera = Camera::new(Point::ZERO, 1.);
+
+        // 直接载入子画布预览快照
+        let mut loader = Loader {
+            trail: vec![],
+            asset_root: None,
+            watch: Vec::new(),
+            remaining: MAX_PREVIEWS,
+        };
+        let board = loader.load(&child_path, 1).unwrap();
+        let mut slot = Slot::new(None);
+        slot.visible = Some(Snapshot {
+            board,
+            watch: Arc::new(loader.watch),
+        });
+        s.nesting.cards.insert(child_path.clone(), slot);
+
+        // 命中子画布中偏左的 c1 卡片区域
+        let hit_pt = Point::new(240., 295.);
+        // 1) Alt+Shift 复制拖出：父画布新增，子画布文件不变
+        assert!(s.begin_nested_extract(hit_pt, hit_pt, true));
+        s.update_nested_extract(Point::new(820., 300.), true);
+        assert!(s.extracting.as_ref().unwrap().outside);
+        s.finish_nested_extract(true);
+        assert_eq!(s.scene.canvas.nodes().len(), 2);
+        let disk_after_copy =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(disk_after_copy.nodes().len(), 2);
+
+        // 2) Alt 移出拖出：父画布再新增，且子画布文件移除 c1 及关联边
+        assert!(s.begin_nested_extract(hit_pt, hit_pt, false));
+        s.update_nested_extract(Point::new(860., 460.), false);
+        s.finish_nested_extract(true);
+        assert_eq!(s.scene.canvas.nodes().len(), 3);
+        let disk_after_move =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(disk_after_move.nodes().len(), 1);
+        assert_eq!(disk_after_move.nodes()[0].id, "c2");
+        assert!(disk_after_move.edges().is_empty());
+    }
 }

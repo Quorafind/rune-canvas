@@ -41,17 +41,24 @@ jobs:
       - name: Run official Obsidian ESLint (eslint-plugin-obsidianmd)
         run: npm run lint
 
-      - name: Verify pure-Node Obsidian plugin build & size budget (< 5 MB)
+      - name: Verify pure-Node Obsidian & Morz plugin builds & size budget (< 5 MB)
         run: |
           npm run build
+          npm run build:morz
           node -e '
             const fs = require("node:fs");
             const stat = fs.statSync("main.js");
             const cssStat = fs.statSync("styles.css");
+            const morzStat = fs.statSync("dist/morz/rune-canvas/main.js");
+            const morzCss = fs.statSync("dist/morz/rune-canvas/styles.css");
             if (stat.size >= 5 * 1024 * 1024) {
               throw new Error(`main.js (${stat.size} bytes) exceeds 5 MB Obsidian Sync limit`);
             }
-            console.log(`Verified build: main.js=${stat.size} bytes, styles.css=${cssStat.size} bytes`);
+            if (morzStat.size >= 5 * 1024 * 1024) {
+              throw new Error(`morz main.js (${morzStat.size} bytes) exceeds 5 MB limit`);
+            }
+            console.log(`Verified Obsidian build: main.js=${stat.size} bytes, styles.css=${cssStat.size} bytes`);
+            console.log(`Verified Morz build: main.js=${morzStat.size} bytes, styles.css=${morzCss.size} bytes`);
           '
 
   unit-tests:
@@ -70,10 +77,14 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Build Morz bundle for plugin smoke tests
+        run: npm run build:morz
+
       - name: Run JS & Obsidian plugin tests
         run: >
           node --test --test-timeout=60000
           tests/autosave.test.mjs
+          tests/canvas-kit.test.mjs
           tests/diagrams.test.mjs
           tests/edit-native-chart.test.mjs
           tests/embedded-editor.test.mjs
@@ -82,6 +93,8 @@ jobs:
           tests/media-plan.test.mjs
           tests/media.test.mjs
           tests/mermaid-preview.test.mjs
+          tests/mindmap.test.mjs
+          tests/morz-plugin.test.mjs
           tests/nested-transition.test.mjs
           tests/note-embeds.test.mjs
           tests/obsidian-bases.test.mjs
@@ -94,6 +107,7 @@ jobs:
           tests/rune-frame.test.mjs
           tests/theme-shapes-save.test.mjs
           tests/tooltips.test.mjs
+          tests/touch-gestures.test.mjs
           tests/viewport-plan.test.mjs
           tests/zip.test.mjs
           web/ui/context-menu.test.mjs

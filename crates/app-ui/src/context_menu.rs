@@ -217,6 +217,35 @@ fn items(s: &State) -> Vec<Item> {
         }
         entries.extend([
             item(
+                "context-search",
+                "画布内搜索",
+                &icons::SEARCH,
+                "Ctrl+F",
+                Search,
+            )
+            .separated(),
+            item(
+                "context-auto-link",
+                "按双链自动连线",
+                &icons::LINK,
+                "",
+                AutoLink,
+            ),
+            item(
+                "context-fold-all",
+                "全部折叠卡片",
+                &icons::FOLD_CARD,
+                "",
+                CardFoldAll,
+            ),
+            item(
+                "context-expand-all",
+                "全部展开卡片",
+                &icons::FIT_CONTENT,
+                "",
+                CardExpandAll,
+            ),
+            item(
                 "context-select-all",
                 "全选",
                 &icons::ALL,
@@ -286,6 +315,77 @@ fn items(s: &State) -> Vec<Item> {
                 "",
                 Command::Contents,
             ));
+        }
+        if !group {
+            entries.push(
+                item(
+                    "context-card-fold",
+                    if canvas_kit::fold::is_card_folded(node) {
+                        "展开卡片"
+                    } else {
+                        "折叠卡片"
+                    },
+                    &icons::FOLD_CARD,
+                    "",
+                    CardFold,
+                )
+                .separated(),
+            );
+            entries.push(item(
+                "context-fit-content",
+                "贴合内容尺寸",
+                &icons::FIT_CONTENT,
+                "",
+                FitContent,
+            ));
+            entries.push(
+                item(
+                    "context-mm-child",
+                    "脑图：创建子节点",
+                    &icons::MINDMAP,
+                    "Tab",
+                    MindmapChild,
+                )
+                .separated(),
+            );
+            if crate::mindmap::has_parent(&s.scene.canvas, i) {
+                entries.push(item(
+                    "context-mm-sibling",
+                    "脑图：创建兄弟节点",
+                    &icons::PLUS,
+                    "Enter",
+                    MindmapSibling,
+                ));
+            }
+            if crate::mindmap::has_children(&s.scene.canvas, i) {
+                entries.push(item(
+                    "context-mm-collapse",
+                    if s.scene.mindmap_collapsed(i) {
+                        "脑图：展开子树"
+                    } else {
+                        "脑图：折叠子树"
+                    },
+                    &icons::DOWN,
+                    "Ctrl+/",
+                    MindmapCollapse,
+                ));
+                entries.push(item(
+                    "context-mm-subtree",
+                    "脑图：选中整棵子树",
+                    &icons::ALL,
+                    "",
+                    MindmapSelectSubtree,
+                ));
+            }
+            if s.source(i).is_some() {
+                entries.push(item(
+                    "context-mm-split",
+                    "脑图：按标题拆分",
+                    &icons::FLOW_RIGHT,
+                    "",
+                    MindmapSplitHeadings,
+                ));
+            }
         }
         if s.source(i).is_some()
             || matches!(node.kind, NodeKind::Link { .. })

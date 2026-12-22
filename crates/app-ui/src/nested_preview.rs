@@ -34,9 +34,23 @@ impl Projection {
     fn screen(&self, p: Point) -> Point {
         (p - self.origin) * self.scale + self.offset
     }
+    fn world(&self, p: Point) -> Point {
+        (p - self.offset) / self.scale + self.origin
+    }
     fn xy(&self, p: Point) -> [f32; 2] {
         xy(self.screen(p))
     }
+}
+
+/// 将预览容器内局部坐标反算到子画布世界坐标并命中可见卡片。
+pub fn hit_preview(board: &Board, w: f32, h: f32, local: Point) -> Option<usize> {
+    let scale = board.scale(w, h);
+    if !(scale > 0. && scale.is_finite() && w > 0. && h > 0.) {
+        return None;
+    }
+    let proj = Projection::new(board.bounds, w, h, scale);
+    let world = proj.world(local);
+    board.scene.hit_at(world, scale)
 }
 
 fn xy(p: Point) -> [f32; 2] {

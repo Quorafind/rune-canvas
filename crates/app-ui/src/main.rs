@@ -14,6 +14,7 @@ mod history;
 mod icons;
 mod input;
 mod media;
+mod mindmap;
 mod nested;
 mod nested_bar;
 mod nested_preview;

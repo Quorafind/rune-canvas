@@ -42,7 +42,10 @@ const js = build(binding, 'esm')
 const bytes = readFileSync(join(stage, 'core_bg.wasm'))
 const module = await WebAssembly.compile(bytes)
 const exports = new Set(WebAssembly.Module.exports(module).map(item => item.name))
-for (const name of ['canvas_json', 'from_excalidraw_md', 'to_excalidraw_md', 'parse_markdown', 'outline','arrange_items']) {
+for (const name of [
+  'canvas_json', 'from_excalidraw_md', 'to_excalidraw_md', 'parse_markdown', 'outline', 'arrange_items',
+  'kit_mindmap_state', 'kit_mindmap_op', 'kit_search', 'kit_fold_cards', 'kit_fit_nodes', 'kit_auto_link',
+]) {
   if (!exports.has(name)) throw new Error('WASM 缺少导出函数 ' + name)
 }
 mkdirSync(output, { recursive: true })

@@ -111,7 +111,20 @@ export function createView(root,s,host,core,actions) {
     entry.media?.destroy()
     entry.base?.destroy()
     entry.embed?.destroy()
+    if(entry.mmToggles?.length){while(entry.mmToggles.length)entry.mmToggles.pop().remove()}
+    entry.cardFoldBtn?.remove()
     entry.el.remove()
+  }
+  function cardFoldTitle(node) {
+    if (typeof node.alias === 'string' && node.alias.trim()) return node.alias.trim().slice(0, 32)
+    let raw = ''
+    if (node.type === 'text') raw = source(node) || ''
+    else if (node.type === 'file') raw = (node.file || '').split('/').pop().replace(/\.md$/i, '')
+    else if (node.type === 'link') raw = (node.url || '').replace(/^https?:\/\//i, '').replace(/\/$/, '')
+    const line = raw.split(/\r?\n/).map(l => l.trim()).find(Boolean) || ''
+    const clean = line.replace(/^#+\s*/, '').trim()
+    if (!clean) return '空白卡片'
+    return clean.length > 32 ? clean.slice(0, 32) + '…' : clean
   }
   function reset() {
     clearBatch()
@@ -276,7 +289,68 @@ export function createView(root,s,host,core,actions) {
     const {el}=entry, group=node.type==='group', spec=specOf(node)
     el.hidden=s.hidden.has(node.id)
     placeNode(el,r)
-    el.classList.toggle('rc-selected',s.selected.has(node.id))
+    entry.el.classList.toggle('rc-selected',s.selected.has(node.id))
+    el.classList.toggle('rc-node-neighbor',Boolean(s.connected?.neighbors?.has(node.id)))
+    el.classList.toggle('rc-search-hit',Boolean(s.searchHits?.has(node.id)))
+    el.classList.toggle('rc-search-current',s.searchCurrent?.kind==='node'&&s.searchCurrent.id===node.id)
+    const mmCollapsed=Boolean(node.collapsed)
+    el.classList.toggle('rc-mm-collapsed',mmCollapsed)
+    const sideRaw=node.type!=='group'?s.mmParents?.get(node.id):null
+    const mmSides=Array.isArray(sideRaw)?sideRaw:sideRaw?[sideRaw]:null
+    if(mmSides?.length){
+      const count=s.mmCounts?.get(node.id)||0
+      const list=entry.mmToggles??=[]
+      while(list.length>mmSides.length)list.pop().remove()
+      for(let i=0;i<mmSides.length;i++){
+        let btn=list[i]
+        if(!btn){
+          btn=append(el,'rc-mm-toggle',null,'button')
+          btn.type='button'
+          btn.dataset.interactive=''
+          list.push(btn)
+        }
+        btn.dataset.mmCollapse=node.id
+        btn.dataset.side=mmSides[i]
+        btn.dataset.collapsed=String(mmCollapsed)
+        btn.textContent=mmCollapsed?(count>0?'+'+count:'+'):'−'
+        const label=mmCollapsed?`展开子树（已折叠 ${count} 个节点） · Ctrl+/`:'折叠子树 · Ctrl+/'
+        btn.title=label
+        btn.setAttribute('aria-label',label)
+      }
+    }else if(entry.mmToggles?.length){
+      while(entry.mmToggles.length)entry.mmToggles.pop().remove()
+    }
+    const foldableCard=!group&&!isDrawing(node)&&(spec||isCanvas(node)||isBase(node)||!isShape(node))
+    const cardFolded=foldableCard&&Boolean(node.runeFolded)
+    el.classList.toggle('rc-card-folded',cardFolded)
+    if(foldableCard){
+      if(!entry.cardFoldBtn){
+        const fbtn=append(el,'rc-card-fold',null,'button')
+        fbtn.type='button'
+        fbtn.dataset.interactive=''
+        entry.cardFoldBtn=fbtn
+      }
+      entry.cardFoldBtn.dataset.cardFold=node.id
+      if(entry.cardFoldState!==cardFolded){
+        entry.cardFoldState=cardFolded
+        entry.cardFoldBtn.replaceChildren(icon(doc,cardFolded?'right':'down',14))
+        const tip=cardFolded?'展开卡片':'折叠卡片为标题栏'
+        entry.cardFoldBtn.title=tip
+        entry.cardFoldBtn.setAttribute('aria-label',tip)
+      }
+      if(cardFolded){
+        if(!entry.cardFoldBar){
+          const bar=append(entry.body,'rc-card-fold-bar')
+          bar.append(icon(doc,node.type==='link'?'link':node.type==='file'?'file':'note',15))
+          entry.cardFoldLabel=append(bar,'','','span')
+          entry.cardFoldBar=bar
+        }
+        entry.cardFoldLabel.textContent=cardFoldTitle(node)
+      }
+    }else if(entry.cardFoldBtn){
+      entry.cardFoldBtn.remove()
+      entry.cardFoldBtn=null
+    }
     if(entry.baseSource){
       const src=s.drafts.get(node.file)??s.originals.get(node.file)
       if(src!=null&&entry.baseSource.textContent!==src)entry.baseSource.textContent=src
@@ -425,44 +499,54 @@ export function createView(root,s,host,core,actions) {
     const routed=native?nativeEdgePath(b,raw):null
     const d=routed?.d??b.path
     const mid=routed?.mid??b.mid
-    const tint=active?'var(--rc-accent, #22675e)':colorOf(edge.color,'var(--rc-dim, #899d99)')
+    const connEdges=s.connected?.edges
+    const hasFocus=Boolean(connEdges&&connEdges.size>0)
+    const searchHitEdge=edge.id!=null&&s.searchCurrent?.kind==='edge'&&s.searchCurrent.id===edge.id
+    const focused=searchHitEdge||(hasFocus&&edge.id!=null&&connEdges.has(edge.id))
+    const dimmed=hasFocus&&!active&&!focused
+    const tint=(active||focused)?'var(--rc-accent, #22675e)':colorOf(edge.color,'var(--rc-dim, #899d99)')
     const scale=clamp(Math.sqrt(s.camera.z),.55,2)/s.camera.z
     const width=raw&&Number.isFinite(raw.strokeWidth)?clamp(raw.strokeWidth,.5,24):null
     const dash=raw?.strokeStyle==='dashed'?(8*scale+' '+(6*scale)):raw?.strokeStyle==='dotted'?(scale+' '+(4*scale)):null
+    const wireClass=focused?'rc-wire-focus':dimmed?'rc-wire-dim':''
     if(edge.id!=null){
-      const hit=svg(doc,'path',{d,class:'rc-link-hit',fill:'none',stroke:'transparent','stroke-width':14/s.camera.z})
+      const hit=svg(doc,'path',{d,class:'rc-link-hit',fill:'none',stroke:'transparent','stroke-width':(s.touchMode?26:14)/s.camera.z})
       hit.dataset.edge=edge.id
       layer.append(hit)
     }
-    if(visual||native){
+    if(visual||native||focused){
       const pathAttrs={
-        d,stroke:tint,'stroke-width':width?Math.max(width,scale*(active?2.4:1.6)):scale*(active?2.8:1.85),
+        d,stroke:tint,'stroke-width':width?Math.max(width,scale*(active||focused?2.5:1.6)):scale*(active?2.8:focused?2.5:1.85),
         fill:'none','stroke-linecap':'round','stroke-linejoin':'round'
       }
       if(dash)pathAttrs['stroke-dasharray']=dash
-      if(native)pathAttrs.class='rc-native-wire'
+      const cls=[native?'rc-native-wire':'',wireClass].filter(Boolean).join(' ')
+      if(cls)pathAttrs.class=cls
       layer.append(svg(doc,'path',pathAttrs))
       for(const [p,side,on] of [[b.p,b.start,edge.fromEnd==='arrow'],[b.q,b.end,edge.toEnd!=='none']]) {
         if(on){
           const poly=svg(doc,'polygon',{points:arrow(p,side,10*scale),fill:tint})
-          if(native)poly.setAttribute('class','rc-native-wire')
+          if(cls)poly.setAttribute('class',cls)
           layer.append(poly)
         }
       }
     }
     if(edge.label){
-      const w=18+Array.from(edge.label).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)
+      const compact=s.preferences?.compactEdgeLabels&&!active&&!focused&&edge.label.length>14
+      const displayLabel=compact?edge.label.slice(0,12)+'…':edge.label
+      const w=18+Array.from(displayLabel).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)
       const g=svg(doc,'g',{transform:'translate('+mid.x+' '+mid.y+')','pointer-events':'all',cursor:'pointer'})
+      if(wireClass)g.setAttribute('class',wireClass)
       if(edge.id!=null)g.dataset.edge=edge.id
-      g.append(svg(doc,'rect',{x:-w/2,y:-11,width:w,height:22,rx:8,fill:'var(--rc-paper, #f6f7f4)',stroke:tint,'stroke-opacity':.45}))
+      g.append(svg(doc,'rect',{x:-w/2,y:-11,width:w,height:22,rx:8,fill:'var(--rc-paper, #f6f7f4)',stroke:tint,'stroke-opacity':focused?.85:.45}))
       const label=svg(doc,'text',{'text-anchor':'middle',y:4,fill:tint,'font-size':12,'font-weight':600})
-      label.textContent=edge.label
+      label.textContent=displayLabel
       g.append(label)
       layer.append(g)
     }
   }
   function resize(layer,x,y,id,isInk=false){
-    const n=10/s.camera.z
+    const n=(s.touchMode?18:10)/s.camera.z
     const r=svg(doc,'rect',{x:x-n/2,y:y-n/2,width:n,height:n,rx:n/5,fill:'var(--rc-accent, #22675e)',stroke:'var(--rc-card, white)','stroke-width':1.2/s.camera.z,class:'rc-resize'})
     if(isInk)r.dataset.inkResize=''
     else r.dataset.resize=id
@@ -470,7 +554,14 @@ export function createView(root,s,host,core,actions) {
   }
   function knob(layer,p,id,side,focus=false,edge=null,end=''){
     const unit=1/s.camera.z
-    const c=svg(doc,'circle',{cx:p.x,cy:p.y,r:(focus?8:5)*unit,fill:focus?'var(--rc-accent, #22675e)':'var(--rc-card, white)',stroke:'var(--rc-accent, #22675e)','stroke-width':1.8*unit,class:'rc-knob'})
+    const radius=(s.touchMode?(focus?10:7.5):(focus?8:5))*unit
+    if(s.touchMode){
+      const halo=svg(doc,'circle',{cx:p.x,cy:p.y,r:16*unit,fill:'transparent',class:'rc-knob'})
+      halo.dataset.port=id; halo.dataset.side=side
+      if(edge){halo.dataset.rewire=edge.id;halo.dataset.end=end}
+      layer.append(halo)
+    }
+    const c=svg(doc,'circle',{cx:p.x,cy:p.y,r:radius,fill:focus?'var(--rc-accent, #22675e)':'var(--rc-card, white)',stroke:'var(--rc-accent, #22675e)','stroke-width':1.8*unit,class:'rc-knob'})
     c.dataset.port=id; c.dataset.side=side
     if(edge){c.dataset.rewire=edge.id;c.dataset.end=end}
     layer.append(c)
@@ -577,7 +668,7 @@ export function createView(root,s,host,core,actions) {
       const r=s.display(n)
       if(batch?.has(id))controls.append(svg(doc,'rect',{...rectAttrs(r,unit),fill:'none',stroke:'var(--rc-accent, #22675e)','stroke-width':2*unit}))
       for(const side of sides)knob(controls,anchor(r,side),id,side,g?.magnet?.id===id&&g.magnet.side===side)
-      if(s.selected.has(id)&&!s.collapsed.has(id))resize(controls,r.x+r.width,r.y+r.height,id)
+      if(s.selected.has(id)&&!s.collapsed.has(id)&&!n.runeFolded)resize(controls,r.x+r.width,r.y+r.height,id)
     }
     // 单选折线/箭头/多边形时渲染顶点拖拽手柄与线段中点插点手柄。
     if(s.selected.size===1&&!s.selectedInk.size&&(!g||g.kind==='vertex')){
@@ -593,7 +684,7 @@ export function createView(root,s,host,core,actions) {
             if(Math.hypot(b[0]-a[0],b[1]-a[1])*s.camera.z<22)continue
             const mx=(a[0]+b[0])/2, my=(a[1]+b[1])/2
             const mid=svg(doc,'circle',{
-              cx:mx,cy:my,r:4*unit,fill:'var(--rc-card, white)',stroke:'var(--rc-accent, #22675e)',
+              cx:mx,cy:my,r:(s.touchMode?6.5:4)*unit,fill:'var(--rc-card, white)',stroke:'var(--rc-accent, #22675e)',
               'stroke-width':1.4*unit,'fill-opacity':.9,'stroke-opacity':.75,class:'rc-midpoint-handle'
             })
             mid.dataset.midpointNode=onlyId
@@ -604,7 +695,7 @@ export function createView(root,s,host,core,actions) {
             const [vx,vy]=pts[i]
             const activeVertex=g?.kind==='vertex'&&g.index===i
             const dot=svg(doc,'circle',{
-              cx:vx,cy:vy,r:(activeVertex?6.5:5.2)*unit,
+              cx:vx,cy:vy,r:(activeVertex?(s.touchMode?10:6.5):(s.touchMode?8.5:5.2))*unit,
               fill:activeVertex?'var(--rc-accent, #22675e)':'var(--rc-card, white)',
               stroke:'var(--rc-accent, #22675e)','stroke-width':2*unit,class:'rc-vertex-handle'
             })
@@ -669,6 +760,36 @@ export function createView(root,s,host,core,actions) {
       resize(controls,inkBox.x+inkBox.width+4*unit,inkBox.y+inkBox.height+4*unit,'',true)
     }
     if(g?.marquee)controls.append(svg(doc,'rect',{...rectAttrs(g.marquee),fill:'var(--rc-accent, #22675e)','fill-opacity':.12,stroke:'var(--rc-accent, #22675e)','stroke-width':unit}))
+    if(g?.kind==='extract'&&g.moved&&g.payload?.box){
+      const box=g.payload.box
+      const gx=g.to.x-box.width/2, gy=g.to.y-box.height/2
+      const ready=Boolean(g.outside)
+      const stroke=ready?'var(--rc-accent, #22675e)':'var(--rc-warn, #bf713d)'
+      const ghost=svg(doc,'g',{class:'rc-extract-ghost','pointer-events':'none'})
+      const frameAttrs={
+        x:gx,y:gy,width:Math.max(40,box.width),height:Math.max(32,box.height),rx:14,
+        fill:ready?'var(--rc-card, white)':'var(--rc-paper, #f6f7f4)','fill-opacity':ready?.86:.62,
+        stroke,'stroke-width':2.2*unit
+      }
+      if(!ready)frameAttrs['stroke-dasharray']=6*unit+' '+4*unit
+      ghost.append(svg(doc,'rect',frameAttrs))
+      const count=g.payload.nodes?.length||1
+      const title=g.payload.title||'卡片'
+      const modeText=!ready?'拖出子画布边界以释放':g.copy?`复制到当前画布（${count} 项）`:`移出到当前画布（${count} 项）`
+      const pillW=Math.max(120,Array.from(modeText).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)+20)
+      const badge=svg(doc,'g',{transform:`translate(${g.to.x} ${gy-16*unit}) scale(${unit})`})
+      badge.append(svg(doc,'rect',{x:-pillW/2,y:-12,width:pillW,height:24,rx:8,fill:stroke}))
+      const bt=svg(doc,'text',{'text-anchor':'middle',y:4,fill:'white','font-size':12,'font-weight':600})
+      bt.textContent=modeText
+      badge.append(bt)
+      ghost.append(badge)
+      const previewLabel=svg(doc,'text',{
+        x:gx+16,y:gy+28,fill:'var(--rc-ink, #213130)','font-size':14,'font-weight':600,'fill-opacity':.88
+      })
+      previewLabel.textContent=title.length>22?title.slice(0,22)+'…':title
+      ghost.append(previewLabel)
+      controls.append(ghost)
+    }
     if(g?.guides&&s.preferences?.smartGuides!==false)drawGuides(controls,g.guides,unit)
     if(!skipWires)wires.replaceChildren(lines)
     if(g?.kind==='wire'&&g.moved)g.wiresDrawn=true
@@ -716,7 +837,7 @@ export function createView(root,s,host,core,actions) {
     for(let i=s.nodes.length-1;i>=0;i--){
       const n=s.nodes[i]
       if(s.hidden.has(n.id))continue
-      if(!specOf(n)&&isShape(n)?hitShape(n,p,6/s.camera.z):contains(s.display(n),p)){
+      if(!specOf(n)&&isShape(n)?hitShape(n,p,(s.touchMode?14:6)/s.camera.z):contains(s.display(n),p)){
         if(preferNodes&&n.type==='group')group??=n
         else return n
       }
@@ -752,7 +873,7 @@ export function createView(root,s,host,core,actions) {
     const edgesShifted=s.edges.length>0&&s.w>0&&s.h>0&&
       cameraNeedsSync(wireCam,s.camera,s.w,s.h,viewportMargins(s.w,s.h))
     // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏或连线端点变化时重建 SVG。
-    if(full||s.polyline||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
+    if(full||s.polyline||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract'||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
        (s.edges.length||s.selected.size||s.selectedInk.size||s.gesture?.guides)))drawEdges(full,moving)
     lastScale=s.camera.z
     cursor()
@@ -771,6 +892,12 @@ export function createView(root,s,host,core,actions) {
         }
       }
       return entry?.embed?.enter?.()
+    },
+    probeNested(id, clientX, clientY){
+      return entries.get(id)?.embed?.hitAtClient?.(clientX, clientY) ?? null
+    },
+    removeFromNested(id, sourceIds){
+      return entries.get(id)?.embed?.removeExtracted?.(sourceIds)
     },
     refreshTheme(){
       atlas?.refreshTheme?.()

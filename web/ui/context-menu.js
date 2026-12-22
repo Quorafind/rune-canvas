@@ -22,6 +22,7 @@ const paths = {
   layers:'M12 3L21 8L12 13L3 8Z M3 13L12 18L21 13 M3 17L12 22L21 17',
   'folder-search':'M3 6H10L12 8H21V19H3Z M10.5 13.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M14.8 15.3L17 17.5',
   database:'M4 6a8 3 0 1 0 16 0a8 3 0 1 0 -16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0',
+  'git-fork':'M6 6a2.5 2.5 0 1 0 0 .01 M18 6a2.5 2.5 0 1 0 0 .01 M12 18a2.5 2.5 0 1 0 0 .01 M6 8.5v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3v-2 M12 13.5v2',
 }
 function menuIcon(doc, name) {
   if (Object.hasOwn(aliases,name)) return icon(doc,aliases[name],17)

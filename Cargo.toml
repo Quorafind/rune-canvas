@@ -6,11 +6,12 @@ exclude = [".upstream"]
 
 [workspace.package]
 edition = "2024"
-version = "0.3.3"
+version = "0.4.0"
 
 [workspace.dependencies]
 arrange = { path = "crates/arrange" }
 animation = { path = "crates/animation" }
+canvas-kit = { path = "crates/canvas-kit" }
 canvas-schema = { path = "crates/canvas-schema" }
 editor = { path = "crates/editor" }
 exchange = { path = "crates/exchange" }

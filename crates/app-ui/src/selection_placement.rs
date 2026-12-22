@@ -154,11 +154,33 @@ pub(super) fn position(s: &State, w: f32, h: f32, ui: Layout, count: usize) -> O
     let blockers = [
         Some(Rect::new(0., 0., doc_width, header_height)),
         Some(Rect::new(
+            viewport.width * 0.5 - if w < 920. { 44. } else { 82. },
+            14.,
+            if w < 920. { 88. } else { 164. },
+            header_height,
+        )),
+        Some(Rect::new(
             viewport.width - actions_width,
             0.,
             actions_width,
             header_height,
         )),
+        s.mindmap_config().enabled.then(|| {
+            Rect::new(
+                viewport.width * 0.5 - 166.,
+                header_height,
+                332.,
+                header_height,
+            )
+        }),
+        s.search_open.then(|| {
+            Rect::new(
+                viewport.width - 366.,
+                header_height,
+                356.,
+                84.,
+            )
+        }),
         s.palette_open
             .then(|| Rect::new(12., 70., 264., if h < 580. { 333. } else { 411. })),
         s.audio

@@ -71,6 +71,9 @@ export async function buildPlugin() {
   if (code.includes('mermaidAPI') || code.includes('flowchart-elk')) {
     throw new Error('插件包不应内联 Mermaid，应复用 Obsidian 内置 loadMermaid()')
   }
+  if (code.includes('rc-morz-') || code.includes('morz:plugin-view')) {
+    throw new Error('Obsidian 插件包不得包含 Morz 专属代码或事件')
+  }
   new Function(code)
 
   const bytes = Buffer.byteLength(code)
@@ -81,6 +84,9 @@ export async function buildPlugin() {
   const styles = (await buildSharedCss(root, { includeMath: false })) + '\n' + (await readUtf8(root, 'web/note-embeds.css'))
   if (styles.includes('RuneKaTeX_')) {
     throw new Error('插件样式不应内联 KaTeX 字体，应复用 Obsidian 内置 MathJax 样式')
+  }
+  if (styles.includes('.rc-morz-') || styles.includes('--mz-chrome-height')) {
+    throw new Error('Obsidian 插件样式不得混入 Morz 专属 CSS 变量或选择器')
   }
 
   await Promise.all([

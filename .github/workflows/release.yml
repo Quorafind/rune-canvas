@@ -103,8 +103,10 @@ jobs:
       - name: Run official Obsidian ESLint CI
         run: npm run lint
 
-      - name: Build Obsidian plugin (reproducible pure-Node build)
-        run: npm run build
+      - name: Build Obsidian & Morz plugins (reproducible pure-Node build)
+        run: |
+          npm run build
+          npm run build:morz
 
       - name: Build offline Rune surface WASM & standalone Web bundle
         run: |
@@ -116,17 +118,19 @@ jobs:
           npm test
           bun obsidian/smoke.mjs --bundle
 
-      - name: Package Web & Obsidian archives
+      - name: Package Web, Obsidian & Morz archives
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-assets
           cp docs/THIRD-PARTY.txt dist/obsidian/rune-canvas/THIRD-PARTY.txt
+          cp docs/THIRD-PARTY.txt dist/morz/rune-canvas/THIRD-PARTY.txt
           cp docs/THIRD-PARTY.txt dist/web/THIRD-PARTY.txt
           cp main.js release-assets/main.js
           cp manifest.json release-assets/manifest.json
           cp styles.css release-assets/styles.css
           (cd dist/obsidian && zip -r ../../release-assets/Rune-Canvas-Obsidian.zip rune-canvas)
+          (cd dist/morz && zip -r ../../release-assets/Rune-Canvas-Morz.zip rune-canvas)
           (cd dist/web && zip -r ../../release-assets/Rune-Canvas-Web.zip .)
 
       - name: Generate artifact attestations
@@ -137,6 +141,7 @@ jobs:
             manifest.json
             styles.css
             release-assets/Rune-Canvas-Obsidian.zip
+            release-assets/Rune-Canvas-Morz.zip
             release-assets/Rune-Canvas-Web.zip
 
       - uses: actions/upload-artifact@v4

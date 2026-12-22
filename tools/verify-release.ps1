@@ -1,4 +1,4 @@
-# 只读核对发布 ZIP、清单、展开目录及可选的插件安装目录。
+﻿# 只读核对发布 ZIP、清单、展开目录及可选的插件安装目录。
 param([string]$InstalledPlugin)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -7,6 +7,7 @@ $dist = Join-Path $root 'dist'
 $targets = @{
     "Rune-Canvas-Windows-x64.zip" = @("windows", "Rune-Canvas")
     "Rune-Canvas-Obsidian.zip" = @("obsidian", "rune-canvas")
+    "Rune-Canvas-Morz.zip" = @("morz", "rune-canvas")
     "Rune-Canvas-Web.zip" = @("web", "")
 }
 $hashes = @{}

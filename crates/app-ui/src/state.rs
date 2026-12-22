@@ -43,6 +43,7 @@ pub enum Tool {
 pub struct Input {
     pub tool: Tool,
     pub space: bool,
+    pub space_panned: bool,
     pub pan: Option<(Point, f64)>,
     pub last_click: Option<Click>,
     pub click_candidate: bool,
@@ -87,6 +88,7 @@ enum AutoSaveMark {
 pub struct State {
     pub title: String,
     pub nesting: crate::nested::Nesting,
+    pub extracting: Option<crate::nested::ExtractDrag>,
     pub embed_editor: Option<crate::embed_editor::Editor>,
     pub diagrams: crate::diagrams::Diagrams,
     pub pages: crate::pages::Pages,
@@ -99,6 +101,20 @@ pub struct State {
     pub pins: crate::pin::Pins,
     pub palette: crate::palette::Panel,
     pub palette_open: bool,
+    pub last_shape: Tool,
+    pub last_connector: Tool,
+    pub last_brush: Tool,
+    pub shape_pop_open: bool,
+    pub connector_pop_open: bool,
+    pub brush_pop_open: bool,
+    pub color_brush: bool,
+    pub highlight_connected: bool,
+    pub search_open: bool,
+    pub search_query: TextEdit,
+    pub search_hits: Vec<canvas_kit::search::SearchHit>,
+    pub search_index: usize,
+    pub search_include_groups: bool,
+    pub search_include_edges: bool,
     pub settings_open: bool,
     pub history_open: bool,
     pub history_entries: Vec<HistoryEntry>,
@@ -114,6 +130,7 @@ pub struct State {
     pub arrange_open: bool,
     pub arrange_options: arrange::Options,
     pub arranging: Option<crate::arrangement::Pending>,
+    pub mindmap: crate::mindmap::Config,
     pub menu_open: bool,
     pub context_menu: Option<Point>,
     pub stroke_width: f64,
@@ -209,6 +226,7 @@ impl State {
         Self {
             title,
             nesting: Default::default(),
+            extracting: None,
             embed_editor: None,
             diagrams: Default::default(),
             pages: Default::default(),
@@ -221,6 +239,20 @@ impl State {
             pins: Default::default(),
             palette: Default::default(),
             palette_open: false,
+            last_shape: Tool::Rectangle,
+            last_connector: Tool::Arrow,
+            last_brush: Tool::Pen,
+            shape_pop_open: false,
+            connector_pop_open: false,
+            brush_pop_open: false,
+            color_brush: false,
+            highlight_connected: true,
+            search_open: false,
+            search_query: TextEdit::default(),
+            search_hits: Vec::new(),
+            search_index: 0,
+            search_include_groups: true,
+            search_include_edges: true,
             settings_open: false,
             history_open: false,
             history_entries: Vec::new(),
@@ -236,6 +268,7 @@ impl State {
             arrange_open: false,
             arrange_options: Default::default(),
             arranging: None,
+            mindmap: Default::default(),
             menu_open: false,
             context_menu: None,
             stroke_width: 4.,
@@ -362,6 +395,7 @@ impl State {
     pub(crate) fn clear_document(&mut self) {
         self.nesting.finish_animation();
         self.nesting.clear_previews();
+        self.extracting = None;
         self.context_menu = None;
         self.pages.update(Vec::new());
         self.diagrams.update(Vec::new());
@@ -389,6 +423,14 @@ impl State {
         self.history_entries.clear();
         self.menu_open = false;
         self.palette_open = false;
+        self.shape_pop_open = false;
+        self.connector_pop_open = false;
+        self.brush_pop_open = false;
+        self.color_brush = false;
+        self.search_open = false;
+        self.search_query = TextEdit::default();
+        self.search_hits.clear();
+        self.search_index = 0;
     }
 
     pub(crate) fn loaded(&mut self, doc: Document) {
@@ -403,6 +445,7 @@ impl State {
         let snap = self.scene.snap;
         self.scene = Scene::new(doc.canvas);
         self.scene.snap = snap;
+        self.mindmap = crate::mindmap::Config::from_canvas(&self.scene.canvas, self.mindmap);
         self.links = doc.attachments;
         self.markdown = doc.markdown;
         self.drawings = doc.drawings;

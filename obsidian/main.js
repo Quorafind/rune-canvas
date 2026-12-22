@@ -376,6 +376,27 @@ class CanvasView extends ItemView {
         return false;
       });
     }
+    const isEditingTarget = (event) => Boolean(event?.target?.closest?.(
+      "input,textarea,[contenteditable=true],[contenteditable=plaintext-only],.rc-native-editing,.rc-arrange,.rc-quick-settings,.rc-history,.rc-context-menu,.rc-base-content"
+    ));
+    const bindScopeKey = (modifiers, key, action, value) => {
+      this.scope.register(modifiers, key, (event) => {
+        if (event?.defaultPrevented || isEditingTarget(event)) return;
+        if (!this.isReady()) return false;
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        run(() => this.studio.action(action, value))();
+        return false;
+      });
+    };
+    bindScopeKey(["Mod"], "/", "mindmap-collapse");
+    bindScopeKey(["Mod"], "f", "search");
+    bindScopeKey(["Mod", "Shift"], "k", "quick-link");
+    bindScopeKey(["Alt"], "m", "mindmap-toggle");
+    for (const [arrow, side] of [["ArrowUp", "top"], ["ArrowDown", "bottom"], ["ArrowLeft", "left"], ["ArrowRight", "right"]]) {
+      bindScopeKey(["Mod"], arrow, "mindmap-float", side);
+      bindScopeKey(["Alt"], arrow, "mindmap-navigate", side);
+    }
   }
 
   getViewType() { return VIEW; }
@@ -660,6 +681,7 @@ class CanvasView extends ItemView {
   host() {
     const host={
       ...this.document.info,
+      get identity() { return this.document?.source?.path ?? null; },
       pickVaultFile: (baseOnly) => this.pickVaultFile(baseOnly),
       revealFile: (ref) => this.revealFile(ref),
       openBase: node=>openBase(this,node),
@@ -728,6 +750,14 @@ class CanvasView extends ItemView {
       },
       readText: (file) => this.document.readText(file),
       writeText: (file, text) => this.document.writeText(file, text),
+      getResolvedLinks: () => {
+        const raw = this.app.metadataCache?.resolvedLinks || {};
+        const out = {};
+        for (const [source, targets] of Object.entries(raw)) {
+          if (targets && typeof targets === "object") out[source] = Object.keys(targets);
+        }
+        return out;
+      },
       importFiles: async (files) => {
         if (!this.isReady()) throw new Error("请等待画布加载完成");
         return this.document.importFiles(files, report);
@@ -1098,6 +1128,15 @@ export default class RuneCanvasPlugin extends Plugin {
       ["record", "开始或结束录音"], ["fit", "适合窗口"], ["arrange", "排列组内或选中对象"], ["base", "插入 Bases 数据库"],
       ["ungroup", "取消分组并保留内容"], ["select-contents", "选择组内对象"],
       ["history", "查看画布历史记录"], ["settings", "打开画板快捷设置"],
+      ["mindmap-toggle", "切换脑图模式"], ["mindmap-child", "脑图：创建子节点"],
+      ["mindmap-sibling", "脑图：创建兄弟节点"], ["mindmap-float", "脑图：创建浮动节点"],
+      ["mindmap-collapse", "脑图：折叠或展开子树"], ["mindmap-layout", "脑图：重新整理布局"],
+      ["mindmap-select-subtree", "脑图：选中整棵子树"], ["mindmap-split-headings", "脑图：按 Markdown 标题拆分为脑图"],
+      ["mindmap-export-md", "脑图：导出为 Markdown 大纲"],
+      ["search", "画布内搜索"], ["card-fold", "折叠或展开选中卡片"],
+      ["card-fold-all", "全部折叠画布卡片"], ["card-expand-all", "全部展开画布卡片"],
+      ["fit-content", "卡片贴合内容尺寸"], ["auto-link", "按双链自动补齐连线"],
+      ["quick-link", "快速连接到画布节点"], ["color-brush", "切换连续刷色模式"],
     ]) {
       contextual(id, name, activeView, (view) => view.studio.action(id));
     }

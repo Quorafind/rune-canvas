@@ -1,0 +1,27 @@
+{
+  "id": "rune-canvas",
+  "name": "Rune Canvas",
+  "nameI18n": {
+    "zh": "Rune Canvas 画布"
+  },
+  "version": "0.4.0",
+  "description": "Edit JSON Canvas and Excalidraw drawings with MindMap mode, live Markdown, LaTeX, Mermaid, PDF pages, media, autosave, and version history.",
+  "descriptionI18n": {
+    "zh": "支持脑图模式、JSON Canvas 与 Excalidraw 双向编辑、实时 Markdown、公式、图表、PDF、媒体、自动保存与历史版本。"
+  },
+  "category": "visualization",
+  "icon": "layout-dashboard",
+  "author": "Boninall",
+  "sdk": 1,
+  "main": "main.js",
+  "styles": "styles.css",
+  "minAppVersion": "0.3.21",
+  "permissions": [
+    "vault:read",
+    "vault:write",
+    "workspace",
+    "editor:direct",
+    "views",
+    "settings"
+  ]
+}

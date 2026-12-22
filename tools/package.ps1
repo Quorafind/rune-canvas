@@ -1,4 +1,4 @@
-# 只打包列出的产物，不将源码缓存、个人设置或本机路径加入成品。
+﻿# 只打包列出的产物，不将源码缓存、个人设置或本机路径加入成品。
 param([string]$Executable = "$PSScriptRoot/../target/release/rune-canvas.exe", [switch]$Repack)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -7,7 +7,7 @@ $windows = Join-Path $dist 'windows/Rune-Canvas'
 if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) { throw '请先编译 Windows 发布版' }
 $staging = Join-Path $root ("target/packages-" + [guid]::NewGuid().ToString("N"))
 $null = New-Item -ItemType Directory -Path $staging
-$archives = @('Rune-Canvas-Windows-x64', 'Rune-Canvas-Obsidian', 'Rune-Canvas-Web')
+$archives = @('Rune-Canvas-Windows-x64', 'Rune-Canvas-Obsidian', 'Rune-Canvas-Morz', 'Rune-Canvas-Web')
 foreach ($name in $archives) {
     $previous = Join-Path $dist "$name.zip"
     if ((Test-Path -LiteralPath $previous) -and -not $Repack) {
@@ -27,6 +27,7 @@ foreach ($asset in 'Studio.canvas','Interchange.excalidraw.md','Embeds.canvas','
 Copy-Item -LiteralPath "$root/docs/THIRD-PARTY.txt" -Destination "$windows/THIRD-PARTY.txt"
 Copy-Item -LiteralPath "$root/docs/THIRD-PARTY.txt" -Destination "$dist/web/THIRD-PARTY.txt"
 Copy-Item -LiteralPath "$root/docs/THIRD-PARTY.txt" -Destination "$dist/obsidian/rune-canvas/THIRD-PARTY.txt"
+Copy-Item -LiteralPath "$root/docs/THIRD-PARTY.txt" -Destination "$dist/morz/rune-canvas/THIRD-PARTY.txt"
 Copy-Item -LiteralPath "$root/docs/windows.md" -Destination "$windows/使用说明.md"
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -39,8 +40,9 @@ function Publish-CanvasArchive {
 }
 Publish-CanvasArchive 'windows/Rune-Canvas' 'Rune-Canvas-Windows-x64' $true
 Publish-CanvasArchive 'obsidian/rune-canvas' 'Rune-Canvas-Obsidian' $true
+Publish-CanvasArchive 'morz/rune-canvas' 'Rune-Canvas-Morz' $true
 Publish-CanvasArchive 'web' 'Rune-Canvas-Web' $false
-# 先构建三份成品再发布。替换成功时，旧版留在同一磁盘的本次暂存目录。
+# 先构建全部成品再发布。替换成功时，旧版留在同一磁盘的本次暂存目录。
 foreach ($name in $archives) {
     $file = Join-Path $dist "$name.zip"
     $next = Join-Path $staging "$name.zip"

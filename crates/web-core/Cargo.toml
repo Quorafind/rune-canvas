@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 arrange.workspace = true
 animation.workspace = true
 base64 = "0.22"
+canvas-kit.workspace = true
 canvas-schema.workspace = true
 editor.workspace = true
 exchange.workspace = true

@@ -4,7 +4,9 @@ use crate::{
     state::{Action, State, Tool},
 };
 use canvas_schema::{End, NodeKind};
-use rune::{Color, Cursor, El, Icon, TextStyle, Tx, col, el, icon, row, text, tok::motion};
+use rune::{
+    Color, Cursor, El, Icon, Key, TextStyle, Tx, col, el, icon, row, text, text_input, tok::motion,
+};
 
 #[path = "arrange_panel.rs"]
 mod arrange_panel;
@@ -141,16 +143,20 @@ impl Layout {
     }
 }
 
-/// 返回底部工具栏颜色按钮中心 X 与工具栏顶边 Y，供颜色浮层精准锚定在其正上方。
+fn dock_x(w: f32, ui: Layout) -> f32 {
+    let width = ui.width(9, 3);
+    let left_limit = ui.margin + ui.width(4, 1) + 8.;
+    let right_limit = w - ui.margin - ui.zoom_width() - 8. - width;
+    ((w - width) * 0.5).clamp(left_limit, right_limit.max(left_limit))
+}
+
+/// 返回底部居中 9 槽创作 Dock 中颜色按钮中心 X 与工具栏顶边 Y，供颜色浮层精准锚定在其正上方。
 pub(crate) fn palette_anchor(w: f32, h: f32) -> (f32, f32) {
     let ui = Layout::new(w);
-    let width = ui.width(15, 4);
-    let bar_x = ((w - width) * 0.5)
-        .min(w - ui.margin - ui.zoom_width() - 10. - width)
-        .max(ui.margin);
+    let bar_x = dock_x(w, ui);
     let bar_top = h - ui.margin - ui.height();
-    // 顺序：select, hand, divider, pen, eraser, palette
-    let center_x = bar_x + 5. + 4. * ui.side + 5. + 5. * ui.gap + ui.side * 0.5;
+    // 顺序：select, hand, |, note, group, |, shape, connector, |, pen, eraser, palette
+    let center_x = bar_x + 5. + 8. * ui.side + 3. * 5. + 11. * ui.gap + ui.side * 0.5;
     (center_x, bar_top)
 }
 
@@ -208,25 +214,131 @@ fn stroke_color(s: &State) -> Color {
     u32::from_str_radix(hex, 16).map_or_else(|_| ink(), Color::srgb)
 }
 
+fn history_island(s: &State, h: f32, ui: Layout) -> El {
+    ui.rail("history-island", "历史与辅助")
+        .absolute(ui.margin, h - ui.margin - ui.height())
+        .child(ui.button("undo", "撤销  Ctrl+Z", &icons::UNDO, None, Action::Undo))
+        .child(ui.button(
+            "redo",
+            "重做  Ctrl+Shift+Z",
+            &icons::REDO,
+            None,
+            Action::Redo,
+        ))
+        .child(divider())
+        .child(ui.button(
+            "search",
+            "搜索画布  Ctrl+F",
+            &icons::SEARCH,
+            Some(s.search_open),
+            Action::Search,
+        ))
+        .child(
+            ui.cell("help", "操作指南  ?", None)
+                .on_press(|s: &mut State| {
+                    s.palette_open = false;
+                    s.shape_pop_open = false;
+                    s.connector_pop_open = false;
+                    s.brush_pop_open = false;
+                    s.help = true;
+                })
+                .child(icon(&icons::HELP, 19.).color(ink())),
+        )
+}
+
 fn toolbar(s: &State, w: f32, h: f32, ui: Layout) -> El {
     let tool = if s.input.space {
         Tool::Hand
     } else {
         s.input.tool
     };
-    let pen = match tool {
-        Tool::Pencil => (&icons::PENCIL, "铅笔  B", Tool::Pencil),
-        Tool::Highlighter => (&icons::MARKER, "荧光笔  M", Tool::Highlighter),
-        _ => (&icons::PEN, "钢笔  P", Tool::Pen),
+    let is_shape = matches!(tool, Tool::Rectangle | Tool::Ellipse | Tool::Diamond);
+    let is_conn = matches!(tool, Tool::Arrow | Tool::Line);
+    let is_brush = matches!(tool, Tool::Pen | Tool::Pencil | Tool::Highlighter);
+    let active_shape = if is_shape { tool } else { s.last_shape };
+    let active_conn = if is_conn { tool } else { s.last_connector };
+    let active_brush = if is_brush { tool } else { s.last_brush };
+
+    let (shape_key, shape_glyph, shape_tip) = match active_shape {
+        Tool::Ellipse => ("ellipse", &icons::ELLIPSE, "形状工具（椭圆 · O，再次点击切换）"),
+        Tool::Diamond => ("diamond", &icons::DIAMOND, "形状工具（菱形 · D，再次点击切换）"),
+        _ => ("rectangle", &icons::RECTANGLE, "形状工具（矩形 · R，再次点击切换）"),
     };
+    let (conn_key, conn_glyph, conn_tip) = match active_conn {
+        Tool::Line => ("line", &icons::LINE, "线条工具（直线 · L，再次点击切换）"),
+        _ => ("arrow", &icons::ARROW, "线条工具（箭头 · A，再次点击切换）"),
+    };
+    let (pen_glyph, pen_tip) = match active_brush {
+        Tool::Pencil => (&icons::PENCIL, "画笔（铅笔 · B，再次点击切换）"),
+        Tool::Highlighter => (&icons::MARKER, "画笔（荧光笔 · M，再次点击切换）"),
+        _ => (&icons::PEN, "画笔（钢笔 · P，再次点击切换）"),
+    };
+
     let choice = |key, label, glyph, kind| {
         ui.button(key, label, glyph, Some(tool == kind), Action::Tool(kind))
     };
-    let width = ui.width(15, 4);
-    let x = ((w - width) * 0.5)
-        .min(w - ui.margin - ui.zoom_width() - 10. - width)
-        .max(ui.margin);
-    ui.rail("tools", "绘图工具")
+    let shape_btn = ui
+        .cell(shape_key, shape_tip, Some(is_shape || s.shape_pop_open))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if matches!(s.input.tool, Tool::Rectangle | Tool::Ellipse | Tool::Diamond) {
+                s.connector_pop_open = false;
+                s.brush_pop_open = false;
+                s.palette_open = false;
+                s.shape_pop_open = !s.shape_pop_open;
+            } else {
+                s.act(Action::Tool(s.last_shape), tx);
+            }
+        })
+        .child(icon(shape_glyph, ui.side.min(19.)).color(if is_shape || s.shape_pop_open {
+            Color::WHITE
+        } else {
+            ink()
+        }));
+
+    let conn_btn = ui
+        .cell(conn_key, conn_tip, Some(is_conn || s.connector_pop_open))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if matches!(s.input.tool, Tool::Arrow | Tool::Line) {
+                s.shape_pop_open = false;
+                s.brush_pop_open = false;
+                s.palette_open = false;
+                s.connector_pop_open = !s.connector_pop_open;
+            } else {
+                s.act(Action::Tool(s.last_connector), tx);
+            }
+        })
+        .child(icon(conn_glyph, ui.side.min(19.)).color(if is_conn || s.connector_pop_open {
+            Color::WHITE
+        } else {
+            ink()
+        }));
+
+    let pen_active = is_brush || s.brush_pop_open;
+    let pen_btn = ui
+        .cell("pen", pen_tip, Some(pen_active))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if matches!(s.input.tool, Tool::Pen | Tool::Pencil | Tool::Highlighter) {
+                s.shape_pop_open = false;
+                s.connector_pop_open = false;
+                s.brush_pop_open = !s.brush_pop_open;
+            } else {
+                s.act(Action::Tool(s.last_brush), tx);
+            }
+        })
+        .child(icon(pen_glyph, ui.side.min(19.)).color(if pen_active {
+            Color::WHITE
+        } else {
+            ink()
+        }))
+        .child(
+            el().absolute(7., ui.side - 5.)
+                .size((ui.side - 14.).max(8.), 2.5)
+                .radius(1.2)
+                .fill(stroke_color(s)),
+        );
+
+    let x = dock_x(w, ui);
+    ui.rail("tools", "画布创作工具")
         .absolute(x, h - ui.margin - ui.height())
         .child(choice(
             "select",
@@ -236,40 +348,234 @@ fn toolbar(s: &State, w: f32, h: f32, ui: Layout) -> El {
         ))
         .child(choice("hand", "平移  H", &icons::HAND, Tool::Hand))
         .child(divider())
-        .child(choice("pen", pen.1, pen.0, pen.2))
-        .child(choice("eraser", "橡皮  E", &icons::ERASER, Tool::Eraser))
-        .child(ui.palette(s, "palette", stroke_color(s)))
-        .child(divider())
-        .child(choice(
-            "rectangle",
-            "矩形  R",
-            &icons::RECTANGLE,
-            Tool::Rectangle,
-        ))
-        .child(choice("ellipse", "椭圆  O", &icons::ELLIPSE, Tool::Ellipse))
-        .child(choice("diamond", "菱形  D", &icons::DIAMOND, Tool::Diamond))
-        .child(choice("arrow", "箭头  A", &icons::ARROW, Tool::Arrow))
-        .child(choice("line", "直线  L", &icons::LINE, Tool::Line))
-        .child(divider())
         .child(ui.button("note", "添加文本  T", &icons::TYPE, None, Action::Note))
         .child(ui.button("group", "新建分组  G", &icons::GROUP, None, Action::Group))
         .child(divider())
-        .child(ui.button("undo", "撤销  Ctrl+Z", &icons::UNDO, None, Action::Undo))
-        .child(ui.button(
-            "redo",
-            "重做  Ctrl+Shift+Z",
-            &icons::REDO,
-            None,
-            Action::Redo,
-        ))
-        .child(
-            ui.cell("help", "操作指南  ?", None)
-                .on_press(|s: &mut State| {
-                    s.palette_open = false;
-                    s.help = true;
-                })
-                .child(icon(&icons::HELP, 19.).color(ink())),
-        )
+        .child(shape_btn)
+        .child(conn_btn)
+        .child(divider())
+        .child(pen_btn)
+        .child(choice("eraser", "橡皮  E", &icons::ERASER, Tool::Eraser))
+        .child(ui.palette(s, "palette", stroke_color(s)))
+}
+
+fn dock_flyout(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
+    let bar_x = dock_x(w, ui);
+    let bar_top = h - ui.margin - ui.height();
+    let pop_y = (bar_top - 8. - ui.height()).max(12.);
+    if s.shape_pop_open {
+        let anchor = bar_x + 5. + 4. * ui.side + 2. * 5. + 6. * ui.gap + ui.side * 0.5;
+        let pw = ui.width(3, 0);
+        let x = (anchor - pw * 0.5).clamp(10., (w - pw - 10.).max(10.));
+        return Some(
+            ui.rail("shape-pop", "选择形状")
+                .absolute(x, pop_y)
+                .child(ui.button("pop-rectangle", "矩形  R", &icons::RECTANGLE, Some(s.input.tool == Tool::Rectangle), Action::Tool(Tool::Rectangle)))
+                .child(ui.button("pop-ellipse", "椭圆  O", &icons::ELLIPSE, Some(s.input.tool == Tool::Ellipse), Action::Tool(Tool::Ellipse)))
+                .child(ui.button("pop-diamond", "菱形  D", &icons::DIAMOND, Some(s.input.tool == Tool::Diamond), Action::Tool(Tool::Diamond))),
+        );
+    }
+    if s.connector_pop_open {
+        let anchor = bar_x + 5. + 5. * ui.side + 2. * 5. + 7. * ui.gap + ui.side * 0.5;
+        let pw = ui.width(2, 0);
+        let x = (anchor - pw * 0.5).clamp(10., (w - pw - 10.).max(10.));
+        return Some(
+            ui.rail("connector-pop", "选择线条")
+                .absolute(x, pop_y)
+                .child(ui.button("pop-arrow", "箭头  A", &icons::ARROW, Some(s.input.tool == Tool::Arrow), Action::Tool(Tool::Arrow)))
+                .child(ui.button("pop-line", "直线  L", &icons::LINE, Some(s.input.tool == Tool::Line), Action::Tool(Tool::Line))),
+        );
+    }
+    if s.brush_pop_open {
+        let anchor = bar_x + 5. + 6. * ui.side + 3. * 5. + 9. * ui.gap + ui.side * 0.5;
+        let pw = ui.width(3, 0);
+        let x = (anchor - pw * 0.5).clamp(10., (w - pw - 10.).max(10.));
+        return Some(
+            ui.rail("brush-pop", "选择画笔")
+                .absolute(x, pop_y)
+                .child(ui.button("pop-pen", "钢笔  P", &icons::PEN, Some(s.input.tool == Tool::Pen), Action::Tool(Tool::Pen)))
+                .child(ui.button("pop-pencil", "铅笔  B", &icons::PENCIL, Some(s.input.tool == Tool::Pencil), Action::Tool(Tool::Pencil)))
+                .child(ui.button("pop-highlighter", "荧光笔  M", &icons::MARKER, Some(s.input.tool == Tool::Highlighter), Action::Tool(Tool::Highlighter))),
+        );
+    }
+    None
+}
+
+fn mode_switch(s: &State, w: f32, ui: Layout) -> El {
+    let mm = s.mindmap_config().enabled;
+    let show_text = w >= 920.;
+    let seg = |key: &'static str, title: &'static str, glyph: &'static Icon, active: bool, target: bool| {
+        let fg = if active { Color::WHITE } else { ink() };
+        let mut btn = row()
+            .key(key)
+            .role("tab")
+            .label(title)
+            .checked(active)
+            .focusable(true)
+            .h(ui.side - 2.)
+            .px(if show_text { 10. } else { 8. })
+            .gap(5.)
+            .center()
+            .radius(9.)
+            .cursor(Cursor::Pointer)
+            .fill(if active { accent() } else { Color::TRANSPARENT })
+            .hover(if active { Color::srgb(0x1a544e) } else { Color::srgb(0xe9f0ed) })
+            .on_press(move |s: &mut State| s.mindmap_set_mode(target))
+            .child(icon(glyph, 16.).color(fg));
+        if show_text {
+            btn = btn.child(text(title).font(TextStyle::new(12.5, 560.)).color(fg));
+        }
+        btn
+    };
+    let est_w = if show_text { 152. } else { 78. };
+    ui.rail("mode-switch", "画布模式切换")
+        .gap(2.)
+        .px(4.)
+        .absolute(((w - est_w) * 0.5).max(ui.margin), 20.)
+        .child(seg("mode-canvas", "画布", &icons::CANVAS_MODE, !mm, false))
+        .child(seg("mode-mindmap", "脑图", &icons::MINDMAP, mm, true))
+}
+
+fn search_bar(s: &State, w: f32, ui: Layout) -> Option<El> {
+    if !s.search_open {
+        return None;
+    }
+    let panel_w = 340_f32.min((w - 2. * ui.margin).max(200.));
+    let count_text = if s.search_query.text.trim().is_empty() {
+        String::new()
+    } else if s.search_hits.is_empty() {
+        "0 匹配".into()
+    } else {
+        format!("{} / {}", s.search_index + 1, s.search_hits.len())
+    };
+    let chip = |key: &'static str, title: &'static str, active: bool, toggle: fn(&mut State)| {
+        el().key(key)
+            .role("button")
+            .label(title)
+            .checked(active)
+            .focusable(true)
+            .h(24.)
+            .px(9.)
+            .radius(7.)
+            .center()
+            .cursor(Cursor::Pointer)
+            .fill(if active { accent() } else { Color::TRANSPARENT })
+            .border(1., if active { accent() } else { outline() })
+            .on_press(move |s: &mut State| {
+                toggle(s);
+                s.run_search(true);
+            })
+            .child(
+                text(title)
+                    .font(TextStyle::new(11.5, 520.))
+                    .color(if active { Color::WHITE } else { ink() }),
+            )
+    };
+    let field = text_input(&s.search_query, TextStyle::new(13., 450.).lh(26.))
+        .single_line()
+        .key("canvas-search-input")
+        .label("搜索画布内容")
+        .placeholder("搜索卡片、笔记、分组或连线…", muted())
+        .color(ink())
+        .caret(accent(), accent().alpha(0.18))
+        .grow(1.)
+        .h(28.)
+        .on_edit(|s: &mut State| &mut s.search_query)
+        .on_input_change(|s: &mut State, _| s.run_search(true))
+        .on_submit(|s: &mut State, _| s.step_search(1))
+        .on_key(|s: &mut State, e, tx| {
+            if e.key == Key::Escape {
+                s.close_search(tx);
+                return true;
+            }
+            if e.key == Key::Enter && e.mods.shift {
+                s.step_search(-1);
+                return true;
+            }
+            false
+        });
+    Some(
+        col()
+            .key("search-panel")
+            .role("search")
+            .label("画布内搜索")
+            .absolute((w - ui.margin - panel_w).max(ui.margin), 28. + ui.height())
+            .w(panel_w)
+            .padding(8.)
+            .gap(6.)
+            .radius(14.)
+            .fill(Color::WHITE)
+            .border(1., outline())
+            .shadow(6., 22., ink().alpha(0.15))
+            .hit()
+            .on_press(|_: &mut State| {})
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(4.)
+                    .child(icon(&icons::SEARCH, 15.).color(muted()))
+                    .child(field)
+                    .child(
+                        text(count_text)
+                            .font(TextStyle::new(11.5, 500.))
+                            .color(muted()),
+                    )
+                    .child(
+                        el().key("search-prev")
+                            .role("button")
+                            .label("上一个匹配")
+                            .size(26., 26.)
+                            .radius(7.)
+                            .center()
+                            .cursor(Cursor::Pointer)
+                            .hover(Color::srgb(0xe9f0ed))
+                            .on_press(|s: &mut State| s.step_search(-1))
+                            .child(icon(&icons::LEFT, 15.).color(ink())),
+                    )
+                    .child(
+                        el().key("search-next")
+                            .role("button")
+                            .label("下一个匹配")
+                            .size(26., 26.)
+                            .radius(7.)
+                            .center()
+                            .cursor(Cursor::Pointer)
+                            .hover(Color::srgb(0xe9f0ed))
+                            .on_press(|s: &mut State| s.step_search(1))
+                            .child(icon(&icons::RIGHT, 15.).color(ink())),
+                    )
+                    .child(
+                        el().key("search-close")
+                            .role("button")
+                            .label("关闭搜索")
+                            .size(26., 26.)
+                            .radius(7.)
+                            .center()
+                            .cursor(Cursor::Pointer)
+                            .hover(Color::srgb(0xe9f0ed))
+                            .on_press(|s: &mut State, tx: &mut Tx| s.close_search(tx))
+                            .child(icon(&icons::CLOSE, 15.).color(muted())),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.)
+                    .child(chip("search-filter-group", "分组", s.search_include_groups, |s| {
+                        s.search_include_groups = !s.search_include_groups;
+                    }))
+                    .child(chip("search-filter-edge", "连线", s.search_include_edges, |s| {
+                        s.search_include_edges = !s.search_include_edges;
+                    }))
+                    .child(
+                        text("Enter 下一个 · Shift+Enter 上一个")
+                            .font(TextStyle::new(11., 430.))
+                            .color(muted()),
+                    ),
+            ),
+    )
 }
 
 fn zoom(s: &State, w: f32, h: f32, ui: Layout) -> El {
@@ -580,6 +886,29 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 count += 1;
             }
         }
+        let foldable = !strokes
+            && s.scene.selected_indices().any(|idx| {
+                let n = &s.scene.canvas.nodes()[idx];
+                !matches!(n.kind, NodeKind::Group { .. }) && !n.extra.contains_key("excalidraw")
+            });
+        if foldable {
+            strip = strip
+                .child(ui.button(
+                    "selection-card-fold",
+                    "折叠 / 展开卡片",
+                    &icons::FOLD_CARD,
+                    None,
+                    Action::CardFold,
+                ))
+                .child(ui.button(
+                    "selection-fit-content",
+                    "贴合内容尺寸",
+                    &icons::FIT_CONTENT,
+                    None,
+                    Action::FitContent,
+                ));
+            count += 2;
+        }
         if multi {
             strip = strip.child(ui.button(
                 "selection-group",
@@ -807,6 +1136,31 @@ fn menu(s: &State, h: f32, ui: Layout) -> El {
             ))
             .child(rule())
             .child(menu_item(
+                "menu-search",
+                "画布内搜索",
+                &icons::SEARCH,
+                "Ctrl+F",
+                Some(Action::Search),
+            ))
+            .child(menu_item(
+                "menu-auto-link",
+                "按双链自动连线",
+                &icons::LINK,
+                "双链",
+                Some(Action::AutoLink),
+            ))
+            .child(menu_item(
+                "menu-mindmap",
+                if s.mindmap_config().enabled {
+                    "关闭脑图模式"
+                } else {
+                    "开启脑图模式"
+                },
+                &icons::MINDMAP,
+                "Alt+M",
+                Some(Action::MindmapToggle),
+            ))
+            .child(menu_item(
                 "menu-select-all",
                 "全选",
                 &icons::ALL,
@@ -871,7 +1225,10 @@ fn help(w: f32, h: f32, ui: Layout) -> El {
         ("矩形 / 椭圆 / 菱形", "R / O / D"),
         ("箭头 / 直线 / 文本 / 新组", "A / L / T / G"),
         ("连线 / 重连端点", "拖动节点边缘圆点 / Shift 拖动圆点"),
-        ("调整大小 / 编辑内容", "拖动右下角 / 双击"),
+        ("调整大小 / 编辑内容", "拖动右下角 / 双击 / 短按 Space"),
+        ("脑图：子节点 / 兄弟节点", "Tab / Enter（Shift+Enter 向上插）"),
+        ("脑图：浮动节点 / 方向子节点", "Ctrl+方向 / Ctrl+Shift+方向"),
+        ("脑图：导航 / 折叠子树 / 模式", "Alt+方向 / Ctrl+/ / Alt+M"),
         ("撤销 / 重做 / 取消", "Ctrl+Z / Ctrl+Shift+Z / Esc"),
         ("保存 / 另存为其他格式", "Ctrl+S / 左上角文档菜单"),
     ] {
@@ -992,11 +1349,81 @@ fn status(s: &State, h: f32, ui: Layout) -> El {
         }
     };
     text(label)
-        .absolute(ui.margin + 3., h - ui.margin - ui.height() * 0.5 - 8.)
-        .max_w(185.)
+        .absolute(ui.margin + 3., h - ui.margin - ui.height() - 22.)
+        .max_w(210.)
         .truncate()
         .font(TextStyle::new(12., 450.))
         .color(muted())
+}
+
+fn mindmap_bar(s: &State, w: f32, ui: Layout) -> Option<El> {
+    let cfg = s.mindmap_config();
+    if !cfg.enabled {
+        return None;
+    }
+    let y = 26. + ui.height();
+    let mut bar = ui
+        .rail("mindmap-bar", "脑图模式控制栏")
+        .gap(3.)
+        .px(6.);
+    for dir in crate::mindmap::Direction::ALL {
+        let active = cfg.direction == dir;
+        bar = bar.child(
+            el().key(format!("mm-dir-{}", dir.code()))
+                .role("button")
+                .label(dir.label())
+                .focusable(true)
+                .h(28.)
+                .px(8.)
+                .radius(8.)
+                .center()
+                .cursor(Cursor::Pointer)
+                .fill(if active { accent() } else { Color::TRANSPARENT })
+                .hover(if active {
+                    Color::srgb(0x1a544e)
+                } else {
+                    Color::srgb(0xe9f0ed)
+                })
+                .on_press(move |s: &mut State| s.mindmap_set_direction(dir))
+                .child(
+                    text(dir.label())
+                        .font(TextStyle::new(12., 540.))
+                        .color(if active { Color::WHITE } else { ink() }),
+                ),
+        );
+    }
+    bar = bar
+        .child(divider())
+        .child(
+            el().key("mm-layout")
+                .role("button")
+                .label("重新整理脑图布局")
+                .focusable(true)
+                .h(28.)
+                .px(8.)
+                .radius(8.)
+                .center()
+                .cursor(Cursor::Pointer)
+                .hover(Color::srgb(0xe9f0ed))
+                .on_press(|s: &mut State, tx: &mut Tx| s.act(Action::MindmapLayout, tx))
+                .child(text("整理").font(TextStyle::new(12., 520.)).color(ink())),
+        )
+        .child(
+            el().key("mm-split")
+                .role("button")
+                .label("按 Markdown 标题拆分为脑图")
+                .focusable(true)
+                .h(28.)
+                .px(8.)
+                .radius(8.)
+                .center()
+                .cursor(Cursor::Pointer)
+                .hover(Color::srgb(0xe9f0ed))
+                .on_press(|s: &mut State| s.mindmap_split_headings())
+                .child(text("拆标题").font(TextStyle::new(12., 520.)).color(ink())),
+        );
+    let est_w = 316_f32.min(w - 2. * ui.margin);
+    Some(bar.absolute(((w - est_w) * 0.5).max(ui.margin), y))
 }
 
 pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
@@ -1004,9 +1431,20 @@ pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
     root = root.child(identity(s, w, ui));
     if s.ready {
         root = root
+            .child(mode_switch(s, w, ui))
             .child(actions(s, w, ui))
+            .child(history_island(s, h, ui))
             .child(toolbar(s, w, h, ui))
             .child(zoom(s, w, h, ui));
+        if let Some(pop) = dock_flyout(s, w, h, ui) {
+            root = root.child(pop);
+        }
+        if let Some(bar) = mindmap_bar(s, w, ui) {
+            root = root.child(bar);
+        }
+        if let Some(search) = search_bar(s, w, ui) {
+            root = root.child(search);
+        }
         if w >= 1100. {
             root = root.child(status(s, h, ui));
         }
@@ -1285,7 +1723,10 @@ mod tests {
     fn rails_fit_without_covering_one_another() {
         for width in [640., 714., 715., 770., 900., 1079., 1080., 1320.] {
             let ui = Layout::new(width);
-            assert!(ui.width(15, 4) + ui.zoom_width() + 10. + 2. * ui.margin <= width);
+            // 底部三段式悬浮岛：左下历史岛 + 居中 9 槽 Dock + 右下缩放岛互不覆盖
+            assert!(
+                ui.width(4, 1) + ui.width(9, 3) + ui.zoom_width() + 16. + 2. * ui.margin <= width
+            );
             assert!(
                 ui.title_limit(width) + 180. + 2. * ui.margin + ui.actions_width(width) < width
             );

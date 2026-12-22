@@ -1,4 +1,4 @@
-# Rune Canvas 0.3.3
+# Rune Canvas 0.4.0
 
 [English](README.md) | **简体中文**
 
@@ -14,7 +14,8 @@
 
 前往 [GitHub Releases](https://github.com/Quorafind/rune-canvas/releases) 下载最新成品：
 
-- **Obsidian 桌面插件**：下载 Release 中的 `main.js`、`manifest.json`、`styles.css`（或通过 BRAT 添加 `Quorafind/rune-canvas`）放到目标库的 `.obsidian/plugins/rune-canvas/` 目录；在 Obsidian 1.7.2 或更高版本启用 Rune Canvas 后，右键画布文件选择“用 Rune Canvas 打开”。支持无 `iframe` 原生 CodeMirror Live Preview、自动保存与版本历史回档。[安装与功能说明](obsidian/README.md)
+- **Obsidian 插件（桌面端 & 移动端）**：下载 Release 中的 `main.js`、`manifest.json`、`styles.css`（或通过 BRAT 添加 `Quorafind/rune-canvas`）放到目标库的 `.obsidian/plugins/rune-canvas/` 目录；在 Obsidian 1.7.2 或更高版本启用 Rune Canvas 后，右键画布文件选择“用 Rune Canvas 打开”。支持无 `iframe` 原生 CodeMirror Live Preview、完整脑图模式、移动端多指触控、自动保存与版本历史回档。[安装与功能说明](obsidian/README.md)
+- **Morz 原生插件（SDK v1.30，Morz >= 0.3.21）**：可在 Morz 插件市场搜索安装（自动收录自 [`Quorafind/rune-canvas-morz`](https://github.com/Quorafind/rune-canvas-morz)，已配置 `morz-plugin` topic），也可下载 Release 中的 `Rune-Canvas-Morz.zip` 解压（或源码运行 `npm run build:morz` 获取 `dist/morz/rune-canvas/`），在 Morz 中打开「设置 → 第三方插件 → 从本地文件夹安装」选中该目录并启用。自动接管 `.canvas` / `.excalidraw` / `.excalidraw.md` 视图与 `![[...]]` 嵌入，复用宿主公式、Mermaid、PDF 渲染与内嵌实时 Markdown 编辑器。
 - **Windows 独立桌面版**：从源码编译或解压桌面包启动 `rune-canvas.exe`（支持设定附件查找目录、自动保存与版本历史回档）。[桌面操作说明](docs/windows.md)
 - **静态网页版**：本地构建后打开 `dist/web/index.html`，或在源码目录运行 `node tools/serve.mjs` 打开 [媒体示例](http://127.0.0.1:4179/) 或 [公式、图表和 PDF 示例](http://127.0.0.1:4179/#embeds)。
 
@@ -42,6 +43,10 @@ Windows 和 macOS 近景视频优先走系统播放器。低分辨率视频流�
 
 ## 操作
 
+- **脑图模式与全套快捷键**　支持 5 向紧凑布局（向右 `LR` / 向左 `RL` / 双向 `BI` / 向下 `TB` / 向上 `BT`）、节点出边侧子树折叠徽标（`−` / `+N`，兼容 `node.collapsed`）、主分支自动继承主题色、按多级 Markdown 标题（`#`–`######`）一键拆分为脑图以及导出为 Markdown 大纲。脑图快捷键全局直通兼容 `Obsidian-Canvas-MindMap`：`Tab` 创建子节点、`Enter`/`Shift+Enter` 创建兄弟节点、短按 `Space` 或 `F2` 编辑（长按拖动仍平移）、`Ctrl+方向键` 创建浮动节点、`Ctrl+Shift+方向键` 指定方向建子节点、`Alt+方向键` 导航、`Alt+Shift+方向键` 调整兄弟顺序、`Ctrl+/` 折叠子树、`Alt+M` 切换脑图模式栏。
+- **画布效率工具集（Rust/WASM `canvas-kit`）**　`Ctrl+F` 画布全文模糊检索与平滑跳转、单卡片自身折叠（`runeFolded`）、自适应贴合与碰撞推开、双链 8 方位自动建边与 `Ctrl+Shift+K` 快速连线、关联连线高亮聚焦与连续刷色。
+- **子画布直拖提取**　除了滚轮缩放进入最多 5 层子画布外，还可直接从子画布预览区把内部卡片拖到当前画布：桌面端按住 `Alt` 拖动移出（自动保存子画布），`Alt+Shift` 拖动复制；移动端长按武装后直接拖出。
+- **顶底分离工具条与移动端多指触控**　顶部居中独立 `[ 画布 | 脑图 ]` 模式胶囊，底部三段式悬浮岛精简创作 Dock；移动端支持单指划空白/未选卡片顺滑平移、两段式长按武装拖动/框选/弹出菜单、双指捏合缩放懒衔接平移、双指轻点撤销、三指轻点重做与手写笔防误触。
 - **新建与菜单**　双击空白，在指针位置新建卡片并输入文字。右键单击显示当前对象可用的操作，按住右键拖动平移。图标停留后显示提示和快捷键。
 - **排列**　用 [Arrange.canvas](examples/Arrange.canvas) 试用。选择一个组或多项后点击排列按钮。21 种方式包含对齐、水平和垂直拉伸、网格、瀑布流、环形和基于连线的流程布局。Ctrl+Shift+L 打开面板，Ctrl+Shift+G 取消分组。[计算规则](crates/arrange/README.md)
 - **偏好与自动保存**　右上角齿轮调整网格、磁吸、辅助线、缩放中心与自动保存开关/等待间隔（2–120 秒）。Obsidian 全局设置可设新文件类型、排列默认值和保存策略。手动保存为默认方式。
@@ -121,7 +126,7 @@ bun test crates/web-core/core.test.mjs
 bun obsidian/smoke.mjs --bundle
 ```
 
-网页位于 `dist/web`，插件位于 `dist/obsidian/rune-canvas`。源码目录下的 `obsidian/main.js` 仍带模块导入，安装时请使用 dist 内的成品。Windows 完成 release 构建后运行 `./tools/package.ps1` 生成三个压缩包。已有同名 ZIP 时，使用 `-Repack` 同时备份旧版并发布新版。
+网页位于 `dist/web`，Obsidian 插件位于 `dist/obsidian/rune-canvas`，Morz 原生插件位于 `dist/morz/rune-canvas`。源码目录下的 `obsidian/main.js` 与 `morz/main.js` 仍带模块导入，安装时请使用 dist 内的成品。Windows 完成 release 构建后运行 `./tools/package.ps1` 生成四份压缩包。已有同名 ZIP 时，使用 `-Repack` 同时备份旧版并发布新版。
 
 ## 验证与测帧
 

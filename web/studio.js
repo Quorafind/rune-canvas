@@ -1,4 +1,6 @@
-import { append, ask, chrome } from './ui/chrome.js'
+import { append, ask, chrome, icon } from './ui/chrome.js'
+import { createSearchPanel, openQuickLinkPicker } from './ui/search-panel.js'
+import { delayCall, stopDelay } from './timers.js'
 import { Camera, bounds, colorOf, contains, uid } from './ui/geometry.js'
 import { createView, markdown, isBase } from './ui/view.js'
 import { showContextMenu } from './ui/context-menu.js'
@@ -14,6 +16,12 @@ import {specOf,withSpec} from './embedded.js'
 import {editEmbed} from './embedded-editor.js'
 import {arrangeSelection,contents} from './arrangement.js'
 import {normalizePreferences} from './preferences.js'
+import {
+  MINDMAP_DIRECTIONS, collectSubtreeIds, computeCollapsedState, createChildNode,
+  createFloatingNode, createSiblingNode, deleteMindmapNode, exportMindmapToMarkdown,
+  findRootId, hasMindmapParent, layoutAllMindmaps, layoutMindmapTree, navigateMindmap,
+  normalizeMindmap, reorderSibling, splitMarkdownToMindmap, toggleNodeCollapse,
+} from './mindmap.js'
 
 const clone = value => structuredClone(value)
 const documentName = /\.(canvas|excalidraw(?:\.md)?)$/i
@@ -47,6 +55,8 @@ export function mount(root,host,core,navigation={}) {
     shapeStyle:{backgroundColor:'transparent',fillStyle:'solid',strokeStyle:'solid',roughness:1,roundness:null},
     polyline:null,
     selected:new Set(),selectedInk:new Set(),edge:null,active:null,hidden:new Map(),collapsed:new Map(),
+    mmCounts:new Map(),mmParents:new Map(),spacePanned:false,touchMode:false,
+    searchHits:new Set(),searchCurrent:null,colorBrush:false,connected:null,
     drafts:new Map(), originals:new Map(), saving:false,locked:false,pinned:false,
     get nodes(){return this.board.nodes||[]},
     get edges(){return this.board.edges||[]},
@@ -60,6 +70,7 @@ export function mount(root,host,core,navigation={}) {
   let layoutRequest=0,historyRequest=0,defaults=normalizePreferences(host.preferences),overrides={}
   let restored=false,composing=false
   let saveError=null,activeSavePromise=null,assetVersion=0
+  let closeQuickLink=null,autoResizeTimer=null,connKey=''
   const {depth=0,ancestors=[],leave,inline=false}=navigation
   let expanded=null,returnScale=0,enteredAt=0,assetDirty=false
   if(inline)root.classList.add('rc-inline-view')
@@ -92,11 +103,12 @@ export function mount(root,host,core,navigation={}) {
       },
       activate(card){
         if(s.locked||expanded||s.gesture||recorder||s.saving||inline)return false
-        ui.toggle('');view.blur();s.camera.stop();expanded=card;return true
+        ui.toggle('');view.blur();s.camera.stop();expanded=card;host.onNestedChange?.(true);return true
       },
       deactivate(card){
         if(expanded!==card)return
         expanded=null
+        host.onNestedChange?.(false)
         enteredAt=win.performance.now()
         view.stage.focus({preventScroll:true});repaint()
       }
@@ -123,6 +135,54 @@ export function mount(root,host,core,navigation={}) {
     remove(id){ void deleteHistoryEntry(id) },
     clear(){ void clearHistoryEntries() },
   } : null
+  const searchUi = createSearchPanel(root, {
+    icon,
+    onQuery: async (query, opts) => {
+      if (!core.searchCanvas) return []
+      const noteTexts = await collectNoteTexts(true)
+      return core.searchCanvas(s.board, query, noteTexts, opts) || []
+    },
+    onJump: (hits, idx) => {
+      s.searchHits = new Set(hits.filter(h => h.kind === 'node').map(h => h.id))
+      s.searchCurrent = idx >= 0 && hits[idx] ? hits[idx] : null
+      if (s.searchCurrent) {
+        if (s.searchCurrent.kind === 'node') {
+          const targetId = s.searchCurrent.id
+          if (!s.hidden.has(targetId)) {
+            clear()
+            s.selected.add(targetId)
+            focusNode(targetId)
+          }
+        } else if (s.searchCurrent.kind === 'edge') {
+          const edge = s.edges.find(e => e.id === s.searchCurrent.id)
+          if (edge) {
+            clear()
+            s.edge = edge.id
+            const from = s.nodes.find(n => n.id === edge.fromNode)
+            const to = s.nodes.find(n => n.id === edge.toNode)
+            const box = bounds([from, to].filter(Boolean).map(n => s.display(n)))
+            if (box) { shouldFit = false; s.camera.focus(box, s.w, s.h) }
+          }
+        }
+      }
+      repaint()
+    },
+    onEdit: hit => {
+      if (!hit) return
+      if (hit.kind === 'node') {
+        const node = s.nodes.find(n => n.id === hit.id)
+        if (node) void edit(node)
+      } else if (hit.kind === 'edge') {
+        clear(); s.edge = hit.id; void edit(null)
+      }
+    },
+    onClose: () => {
+      s.searchHits.clear()
+      s.searchCurrent = null
+      view.stage.focus?.({ preventScroll: true })
+      repaint()
+    },
+  })
   const ui=chrome(root,action,Boolean(host.pin),typeof host.package==='function',{
     global:host.openSettings,
     nested:Boolean(leave||host.nested),
@@ -132,7 +192,7 @@ export function mount(root,host,core,navigation={}) {
       updatePreferences(defaults)
     },
     reset(){overrides={};updatePreferences(defaults)}
-  }, historyHooks, Boolean(host.revealFile))
+  }, historyHooks, Boolean(host.revealFile), [searchUi.element])
   async function refreshHistory(showLoading=false){
     if(!host.history||!ui.history||signal.aborted)return
     const req=++historyRequest, token=docGeneration
@@ -212,7 +272,7 @@ export function mount(root,host,core,navigation={}) {
     }catch(e){error(e)}
     finally{if(!signal.aborted)ui.history.setBusy(false)}
   }
-  const gestures=installGestures(s,view,{clear,hideMenu,fold,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
+  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,toggleMindmapCollapse,probeNestedCard,completeExtract,touchFeedback,touchUndo,touchRedo,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
   if(leave&&!inline){
     const back=append(root,'rc-sub-back','← 返回上一级  ·  第 '+depth+' 层','button')
     back.dataset.interactive=''
@@ -234,9 +294,18 @@ export function mount(root,host,core,navigation={}) {
     else clear()
     const generation=docGeneration
     const chosen=selectedNodes()
+    const mmCfg=mindmapConfig()
+    const singleNode=chosen.length===1&&!s.selectedInk.size?chosen[0]:null
+    const mindmapMenu={
+      enabled:mmCfg.enabled,
+      hasParent:Boolean(singleNode&&hasMindmapParent(core,s.board,singleNode.id)),
+      hasChildren:Boolean(singleNode&&s.mmParents.has(singleNode.id)),
+      collapsed:Boolean(singleNode?.collapsed),
+      canSplitHeadings:Boolean(singleNode&&!isShape(singleNode)&&!specOf(singleNode)&&(singleNode.type==='text'||markdown(singleNode))),
+    }
     const items=canvasMenuItems({edge,target:node,count:chosen.length+s.selectedInk.size,
       groups:chosen.filter(n=>n.type==='group').length,canPaste:!!clipboard,vault:!!host.pickVaultFile,
-      canReveal:Boolean(host.revealFile),
+      canReveal:Boolean(host.revealFile),mindmap:mindmapMenu,
       canEdit:node&&!isDrawing(node)&&(node.type!=='file'||markdown(node)||isBase(node)||isCanvas(node)||specOf(node))},(name,val)=>{
       if(generation===docGeneration&&!signal.aborted)return action(name,val,at)
     })
@@ -247,6 +316,29 @@ export function mount(root,host,core,navigation={}) {
   const mic=append(root,'rc-audio-box')
   mic.dataset.interactive=''
   drop.hidden=true
+  const touchRing=append(root,'rc-touch-ring')
+  touchRing.hidden=true
+  function touchFeedback(point, phase) {
+    if (!point || phase === 'clear') {
+      touchRing.hidden = true
+      touchRing.classList.remove('rc-touch-ring-armed')
+      return
+    }
+    touchRing.style.left = Math.round(point.x) + 'px'
+    touchRing.style.top = Math.round(point.y) + 'px'
+    touchRing.hidden = false
+    touchRing.classList.toggle('rc-touch-ring-armed', phase === 'armed')
+  }
+  function touchUndo() {
+    if (!past.length) return
+    history(true)
+    ui.notice('已撤销（双指轻点）')
+  }
+  function touchRedo() {
+    if (!future.length) return
+    history(false)
+    ui.notice('已重做（三指轻点）')
+  }
 
   function error(value, isError = true) {
     if(signal.aborted)return
@@ -317,15 +409,249 @@ export function mount(root,host,core,navigation={}) {
       tool:s.space?'hand':s.tool,selection:s.selected.size+s.selectedInk.size+(edge?1:0),
       selectedNodes:s.selected.size,selectedGroups,selectedInk:s.selectedInk.size,edge,target,editing:s.active!=null,
       canEdit:!!edge||s.selected.size===1&&target&&!isDrawing(target)&&(target.type!=='file'||markdown(target)||isBase(target)||isCanvas(target)),
+      canFoldCard:selectedNodes().some(n=>n.type!=='group'&&!isShape(n)&&!isDrawing(n)),
+      searchOpen:searchUi.isOpen,colorBrush:s.colorBrush,
       undo:!!past.length,redo:!!future.length,zoom:s.camera.z,
       nodeCount:s.nodes.length,edgeCount:s.edges.filter(e=>e.fromNode!==e.toNode).length,inkCount:s.strokes.length,
       color:s.color,width:s.width,opacity:s.opacity,
-      shapeStyleTarget,shapeStyle:s.shapeStyle,isShapeTool:primitives.includes(s.tool)
+      shapeStyleTarget,shapeStyle:s.shapeStyle,isShapeTool:primitives.includes(s.tool),
+      mindmap:mindmapConfig()
     })
   }
   function repaint(all=true) {
     full ||= all
     if(frame===null&&!signal.aborted) frame=win.requestAnimationFrame(draw)
+  }
+  function syncConnected() {
+    if (!s.preferences.highlightConnected || !s.selected.size || s.edge != null || !core.connectedSubgraph) {
+      s.connected = null
+      connKey = ''
+      return
+    }
+    const ids = [...s.selected].sort()
+    const key = revision + '|' + ids.join(',')
+    if (key === connKey) return
+    connKey = key
+    const res = core.connectedSubgraph(s.board, ids)
+    const edges = new Set([...(res?.outgoingEdges || []), ...(res?.incomingEdges || [])])
+    const neighbors = new Set(res?.neighborNodes || [])
+    s.connected = edges.size || neighbors.size ? { edges, neighbors } : null
+  }
+  async function collectNoteTexts(loadMissing = false) {
+    const texts = {}
+    const pending = []
+    const token = docGeneration
+    for (const n of s.nodes) {
+      if (!markdown(n)) continue
+      const existing = s.drafts.get(n.file) ?? s.originals.get(n.file)
+      if (typeof existing === 'string') {
+        texts[n.file] = existing
+      } else if (loadMissing && typeof host.readText === 'function') {
+        pending.push(
+          Promise.resolve(host.readText(n.file))
+            .then(raw => {
+              if (typeof raw === 'string' && token === docGeneration && !signal.aborted) {
+                s.originals.set(n.file, raw)
+                texts[n.file] = raw
+              }
+            })
+            .catch(() => {})
+        )
+      }
+    }
+    if (pending.length) await Promise.all(pending)
+    return texts
+  }
+  function toggleCardFold(id) {
+    if (!core.foldCards) return
+    const res = core.foldCards(s.board, [id], undefined)
+    if (!res?.changed) return
+    const prev = s.board
+    s.board = res.canvas
+    commit(prev)
+  }
+  function brushTarget(node, edgeId) {
+    if (edgeId != null) {
+      const nextEdges = s.edges.map(e => e.id === edgeId ? recolor(e, s.color) : e)
+      clear()
+      s.edge = edgeId
+      change({ edges: nextEdges })
+      return
+    }
+    if (!node) return
+    const outSet = new Set(core.connectedSubgraph ? (core.connectedSubgraph(s.board, [node.id])?.outgoingEdges || []) : [])
+    const patch = {
+      nodes: s.nodes.map(n => n.id === node.id ? recolor(n, s.color) : n),
+    }
+    if (outSet.size && s.edges.length) {
+      patch.edges = s.edges.map(e => outSet.has(e.id) ? recolor(e, s.color) : e)
+    }
+    clear()
+    s.selected.add(node.id)
+    change(patch)
+  }
+  function probeNestedCard(nodeId, clientX, clientY) {
+    if (inline || expanded || s.locked || loading || s.saving) return null
+    const hostNode = s.nodes.find(n => n.id === nodeId)
+    if (!hostNode || !isCanvas(hostNode)) return null
+    return view.probeNested?.(nodeId, clientX, clientY) ?? null
+  }
+  async function completeExtract(g) {
+    if (!g?.payload?.nodes?.length || signal.aborted) return
+    const { sourceCanvasId, payload, to, copy } = g
+    const selfPath = host.identity || null
+    if (selfPath && payload.nodes.some(n => isCanvas(n) && n.file === selfPath)) {
+      error('不能将当前画布自身作为嵌套卡片拖出')
+      return
+    }
+    const box = payload.box || bounds(payload.nodes)
+    if (!box) return
+    const dx = Math.round(to.x - (box.x + box.width / 2))
+    const dy = Math.round(to.y - (box.y + box.height / 2))
+    const idMap = new Map()
+    const insertedNodes = payload.nodes.map(n => {
+      const nextId = uid()
+      idMap.set(n.id, nextId)
+      return { ...clone(n), id: nextId, x: Math.round(n.x + dx), y: Math.round(n.y + dy) }
+    })
+    const insertedEdges = (payload.edges || [])
+      .filter(e => idMap.has(e.fromNode) && idMap.has(e.toNode))
+      .map(e => ({ ...clone(e), id: uid(), fromNode: idMap.get(e.fromNode), toNode: idMap.get(e.toNode) }))
+    const prev = snapshot()
+    if (payload.drafts && Object.keys(payload.drafts).length) {
+      const nextDrafts = new Map(s.drafts)
+      for (const [file, text] of Object.entries(payload.drafts)) {
+        if (!nextDrafts.has(file)) nextDrafts.set(file, text)
+      }
+      s.drafts = nextDrafts
+    }
+    const nextBoard = {
+      ...s.board,
+      nodes: [...s.nodes, ...insertedNodes],
+      ...(insertedEdges.length ? { edges: [...s.edges, ...insertedEdges] } : {}),
+    }
+    s.board = nextBoard
+    clear()
+    for (const n of insertedNodes) s.selected.add(n.id)
+    commit(prev.board, prev.drafts)
+    const count = insertedNodes.length
+    if (copy) {
+      ui.notice(`已从子画布复制 ${count} 张卡片到当前画布`)
+      return
+    }
+    try {
+      const res = await view.removeFromNested?.(sourceCanvasId, payload.sourceIds)
+      if (res?.ok && res.saved) {
+        ui.notice(`已从子画布移出 ${count} 张卡片到当前画布（已保存子画布）`)
+      } else if (res?.ok) {
+        ui.notice(`已从子画布移出 ${count} 张卡片（子画布尚未写入磁盘，请记得保存）`)
+      } else {
+        error(`已将卡片放入当前画布，但更新子画布失败：${res?.reason || '未知原因'}`)
+      }
+    } catch (e) {
+      error(`已将卡片放入当前画布，但保存子画布失败：${e?.message || e}`)
+    }
+  }
+  function hitAtClient(clientX, clientY) {
+    if (signal.aborted || loading || s.locked) return null
+    const rect = view.stage.getBoundingClientRect?.()
+    if (!rect || !rect.width || !rect.height) return null
+    if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return null
+    const sx = (clientX - rect.left) * ((s.w || rect.width) / rect.width)
+    const sy = (clientY - rect.top) * ((s.h || rect.height) / rect.height)
+    const world = s.camera.world({ x: sx, y: sy })
+    const hitNode = view.hit(world)
+    if (!hitNode) return null
+    const pickedIds = new Set([hitNode.id])
+    if (hitNode.type === 'group') {
+      const collapsedSet = s.collapsed.get(hitNode.id)
+      for (const item of s.nodes) {
+        if (collapsedSet ? collapsedSet.has(item.id) : contains(hitNode, item)) pickedIds.add(item.id)
+      }
+    }
+    const pickedNodes = s.nodes.filter(n => pickedIds.has(n.id)).map(n => {
+      const item = clone(n)
+      if (item.type === 'file' && typeof item.file === 'string' && typeof host.resolveNodePath === 'function') {
+        item.file = host.resolveNodePath(item.file) || item.file
+      }
+      return item
+    })
+    const pickedEdges = s.edges
+      .filter(e => e.fromNode !== e.toNode && pickedIds.has(e.fromNode) && pickedIds.has(e.toNode))
+      .map(clone)
+    const pickedDrafts = {}
+    for (const n of pickedNodes) {
+      if (markdown(n) && s.drafts.has(n.file)) pickedDrafts[n.file] = s.drafts.get(n.file)
+    }
+    const rawTitle = hitNode.type === 'text'
+      ? (hitNode.text || '').split(/\r?\n/).find(l => l.trim()) || '文本卡片'
+      : hitNode.type === 'file'
+        ? (hitNode.file || '').split('/').pop()
+        : hitNode.type === 'link'
+          ? (hitNode.url || '网页链接')
+          : (hitNode.label || '分组')
+    return {
+      nodes: pickedNodes,
+      edges: pickedEdges,
+      sourceIds: [...pickedIds],
+      drafts: pickedDrafts,
+      box: bounds(pickedNodes),
+      title: rawTitle.replace(/^#+\s*/, '').trim() || '卡片',
+    }
+  }
+  async function removeExtracted(nodeIds) {
+    if (signal.aborted || loading || s.locked || s.saving || recorder) {
+      return { ok: false, reason: '子画布当前正忙或正在保存' }
+    }
+    const removeSet = new Set(nodeIds || [])
+    if (!removeSet.size) return { ok: false, reason: '没有可移除的卡片' }
+    const nextNodes = s.nodes.filter(n => !removeSet.has(n.id))
+    if (nextNodes.length === s.nodes.length) return { ok: false, reason: '子画布中未找到对应卡片' }
+    const nextEdges = s.edges.filter(e => !removeSet.has(e.fromNode) && !removeSet.has(e.toNode))
+    const prev = s.board
+    s.board = { ...s.board, nodes: nextNodes, edges: nextEdges }
+    clear()
+    commit(prev)
+    const saved = await save(s.format, false, false)
+    return { ok: true, saved: Boolean(saved) }
+  }
+  function openQuickLink(source) {
+    if (!source || source.type === 'group' || !core.linkPair) return
+    closeQuickLink?.()
+    const linked = new Set(s.edges.filter(e => e.fromNode === source.id).map(e => e.toNode))
+    const candidates = s.nodes
+      .filter(n => n.id !== source.id && n.type !== 'group' && !isShape(n) && !s.hidden.has(n.id) && !linked.has(n.id))
+      .map(n => {
+        const raw = n.type === 'text' ? (n.text || '') : n.type === 'file' ? (n.file || '') : (n.url || '')
+        const first = raw.split(/\r?\n/).map(l => l.trim()).find(Boolean) || '空白卡片'
+        return {
+          id: n.id,
+          icon: n.type === 'link' ? 'link' : n.type === 'file' ? 'file' : 'note',
+          label: first.replace(/^#+\s*/, '').slice(0, 60),
+        }
+      })
+    closeQuickLink = openQuickLinkPicker(root, {
+      icon,
+      sourceId: source.id,
+      candidates,
+      onFilter: async q => {
+        if (!core.searchCanvas) return candidates.map(c => c.id)
+        const noteTexts = await collectNoteTexts(false)
+        const hits = core.searchCanvas(s.board, q, noteTexts, { includeGroups: false, includeEdges: false }) || []
+        return hits.filter(h => h.kind === 'node').map(h => h.id)
+      },
+      onPick: targetId => {
+        closeQuickLink = null
+        const res = core.linkPair(s.board, source.id, targetId)
+        if (!res?.canvas) return
+        const prev = s.board
+        s.board = res.canvas
+        clear()
+        if (res.edgeId) s.edge = res.edgeId
+        commit(prev)
+        ui.notice('已建立连线')
+      },
+    })
   }
   function draw(t) {
     frame=null
@@ -333,6 +659,7 @@ export function mount(root,host,core,navigation={}) {
     const dt=lastFrame?Math.max(.001,Math.min(.05,(t-lastFrame)/1000)):1/60
     lastFrame=t
     const moving=s.camera.tick(dt)
+    syncConnected()
     view.draw(full,moving)
     if(full)chromeUpdate()
     else ui.zoom(s.camera.z)
@@ -354,6 +681,33 @@ export function mount(root,host,core,navigation={}) {
     }
     return ids
   }
+  function mindmapConfig() {
+    return normalizeMindmap(s.board.runeMindmap, s.preferences)
+  }
+  function focusNode(id) {
+    const node=s.nodes.find(n=>n.id===id)
+    if(!node)return
+    shouldFit=false
+    s.camera.focus(s.display(node),s.w,s.h)
+  }
+  function focusAndEdit(id) {
+    clear()
+    s.selected.add(id)
+    s.tool='select'
+    focusNode(id)
+    view.draw(true)
+    view.edit(id)
+    repaint()
+  }
+  function toggleMindmapCollapse(id) {
+    const res=toggleNodeCollapse(core,s.board,id,mindmapConfig())
+    if(!res)return
+    const prev=s.board
+    s.board=res.board
+    refreshFolds()
+    if([...s.selected].some(sel=>s.hidden.has(sel))){clear();s.selected.add(id)}
+    commit(prev)
+  }
   function fold(id) {
     const n=s.nodes.find(item=>item.id===id)
     if(n?.type!=='group')return
@@ -370,6 +724,13 @@ export function mount(root,host,core,navigation={}) {
     for(const [group,children] of s.collapsed) {
       if(!ids.has(group)){s.collapsed.delete(group);continue}
       for(const child of children)if(child!==group)s.hidden.set(child,group)
+    }
+    // 再叠加脑图节点级子树折叠（通过 WASM canvas-kit 生成森林，兼容 node.collapsed 字段）。
+    const mm=computeCollapsedState(core,s.board)
+    s.mmCounts=mm.counts
+    s.mmParents=mm.parents
+    for(const [child,ancestor] of mm.hidden){
+      if(!s.hidden.has(child))s.hidden.set(child,ancestor)
     }
   }
   const viewportCenter=()=>({x:s.w/2,y:s.h/2})
@@ -411,6 +772,7 @@ export function mount(root,host,core,navigation={}) {
     editGroup=group
     revision=++sequence
     future.length=0
+    refreshFolds()
     notify()
   }
   function change(values){
@@ -428,7 +790,14 @@ export function mount(root,host,core,navigation={}) {
     revision=item.revision
     clear();refreshFolds();notify()
   }
-  function leftEdit(){composing=false;editGroup=null;repaint()}
+  function leftEdit(){
+    composing=false;editGroup=null
+    const activeEl=doc.activeElement
+    if(!activeEl||activeEl===doc.body||root.contains?.(activeEl)){
+      view.stage.focus?.({preventScroll:true})
+    }
+    repaint()
+  }
   function editText(id,text) {
     const node=s.nodes.find(n=>n.id===id)
     if(!node)return
@@ -441,6 +810,21 @@ export function mount(root,host,core,navigation={}) {
       else s.drafts.set(node.file,text)
     }else if(node.text!==text)s.board={...s.board,nodes:s.nodes.map(n=>n.id===id?{...n,text}:n)}
     commit(prev.board,prev.drafts,s.active===id?id:null)
+    if(s.preferences.autoResizeNodes&&node.type==='text'&&!isShape(node)&&!node.runeFolded&&core.fitNodes){
+      const token=docGeneration
+      stopDelay(doc,autoResizeTimer)
+      autoResizeTimer=delayCall(doc,()=>{
+        if(signal.aborted||token!==docGeneration)return
+        const latest=s.nodes.find(n=>n.id===id)
+        if(!latest||latest.runeFolded)return
+        const res=core.fitNodes(s.board,[id],{},{adjustWidth:false,pushNeighbors:true})
+        if(res?.changed&&res.canvas){
+          const before=s.board
+          s.board=res.canvas
+          commit(before,s.drafts,s.active===id?id:null)
+        }
+      },220)
+    }
   }
   async function prompt(title,initial,accept,multiline=false) {
     if(s.locked||signal.aborted)return null
@@ -661,6 +1045,10 @@ export function mount(root,host,core,navigation={}) {
       const style=key==='width'?{strokeWidth:value}:{opacity:value*100}
       return {...n,excalidraw:{...n.excalidraw,...style}}
     })
+    if(key==='color'&&s.selected.size&&mindmapConfig().inheritColor&&s.edges.length){
+      const nextEdges=s.edges.map(e=>s.selected.has(e.fromNode)?recolor(e,value):e)
+      if(nextEdges.some((e,i)=>e!==s.edges[i]))update.edges=nextEdges
+    }
     if(s.selectedInk.size)update.runeInk=s.strokes.map(st=>s.selectedInk.has(st.id)?{...st,[key]:key==='color'?colorOf(value,'#213130'):value}:st)
     if(s.edge!=null&&key==='color') update.edges=s.edges.map(e=>e.id===s.edge?recolor(e,value):e)
     if(Object.keys(update).length)change(update)
@@ -731,6 +1119,15 @@ export function mount(root,host,core,navigation={}) {
     change({nodes:[...s.nodes,...added]})
     if(added.length>1)fit()
   }
+  function insertText(text,clientX,clientY,world){
+    if(expanded)return expanded.studio.insertText(text,clientX,clientY,world)
+    if(signal.aborted||typeof text!=='string'||!text.trim())return
+    const p=world??(clientX==null?middle():s.camera.world(gestures.screen({clientX,clientY})))
+    const lines=text.split(/\r?\n/).length
+    const h=Math.max(120,Math.min(360,80+lines*24))
+    const item={...newItem('text',300,h,p),text}
+    add(item)
+  }
   async function importFiles(files,x,y) {
     if(!files.length)return
     const g=docGeneration
@@ -757,9 +1154,12 @@ export function mount(root,host,core,navigation={}) {
     view.reset();clear()
     if(s.title!==title||s.format!==format){overrides={};s.preferences={...defaults}}
     restored=unsaved;composing=false;assetDirty=false;saveError=null
+    stopDelay(doc,autoResizeTimer);closeQuickLink?.();closeQuickLink=null
+    searchUi.close();s.searchHits.clear();s.searchCurrent=null;s.colorBrush=false;s.connected=null;connKey=''
     docGeneration++;s.board=next;s.active=null;s.title=title;s.format=format
     s.drafts=new Map(Object.entries(draft||{}));s.originals.clear()
     s.collapsed.clear();s.hidden.clear()
+    refreshFolds()
     past.length=future.length=0
     clipboard=null;editGroup=null;dirty=unsaved;revision=++sequence;s.tool='select'
     savedRevision=unsaved?null:revision
@@ -886,6 +1286,7 @@ export function mount(root,host,core,navigation={}) {
     gestures.finishPolyline?.()
     gestures.cancel()
     view.ink.cursor(null)
+    if(name!=='select'&&s.colorBrush)s.colorBrush=false
     s.tool=name
     if(brushes.includes(name)) {
       ;[s.width,s.opacity]=brushDefaults[name]
@@ -916,7 +1317,27 @@ export function mount(root,host,core,navigation={}) {
         else if(dirty)await save()
         return
       }
-      if(['menu','help','palette','shapes','settings','history'].includes(name)||name==='arrange'&&!value?.mode) {ui.toggle(name);return}
+      if(name==='search'){
+        ui.toggle('')
+        view.blur()
+        searchUi.show()
+        chromeUpdate()
+        return
+      }
+      if(name==='color-brush'){
+        s.colorBrush=!s.colorBrush
+        if(s.colorBrush){
+          gestures.finishPolyline?.()
+          gestures.cancel()
+          s.tool='select'
+          ui.notice('连续刷色模式已开启：点击节点或连线即可着色，按 Esc 退出')
+        }else{
+          ui.notice('已退出连续刷色模式')
+        }
+        repaint()
+        return
+      }
+      if(['menu','help','palette','shapes','connectors','brushes','settings','history'].includes(name)||name==='arrange'&&!value?.mode) {ui.toggle(name);return}
       if(name==='shape-style'){applyShapeProp(value);return}
       if(ui.opened!=='palette')ui.toggle('')
       view.blur()
@@ -971,7 +1392,230 @@ export function mount(root,host,core,navigation={}) {
         case 'cut':clipboard=capture();if(clipboard)eraseSelection();break
         case 'paste':paste(clipboard,at);break
         case 'duplicate':paste(capture());break
-        case 'delete':eraseSelection();break
+        case 'delete':{
+          const mmCfg=mindmapConfig()
+          if(s.selected.size===1&&!s.selectedInk.size&&s.edge==null){
+            const onlyId=[...s.selected][0]
+            if(hasMindmapParent(core,s.board,onlyId)&&(mmCfg.enabled||mmCfg.autoLayout)){
+              const res=deleteMindmapNode(core,s.board,onlyId,mmCfg)
+              if(res){
+                const prev=s.board
+                s.board=res.board
+                clear()
+                if(res.nextFocus&&s.nodes.some(n=>n.id===res.nextFocus)){
+                  s.selected.add(res.nextFocus)
+                  focusNode(res.nextFocus)
+                }
+                commit(prev)
+                break
+              }
+            }
+          }
+          eraseSelection()
+          break
+        }
+        case 'mindmap-toggle':{
+          const cfg=mindmapConfig()
+          const nextEnabled=typeof value==='boolean'?value:!cfg.enabled
+          if(nextEnabled===cfg.enabled)break
+          change({runeMindmap:{...cfg,enabled:nextEnabled}})
+          ui.notice(nextEnabled?'已切换到脑图模式（Tab 子节点 · Enter 兄弟节点 · Space 编辑）':'已切换到自由画布模式（脑图快捷键仍保持直通）')
+          break
+        }
+        case 'mindmap-direction':{
+          const dir=String(value||'').toUpperCase()
+          if(!MINDMAP_DIRECTIONS.includes(dir))break
+          const cfg={...mindmapConfig(),direction:dir,enabled:true}
+          const prev=s.board
+          const next={...layoutAllMindmaps(core,s.board,cfg,{preserveSides:false}),runeMindmap:cfg}
+          s.board=next
+          commit(prev)
+          break
+        }
+        case 'mindmap-child':{
+          const target=selectedNodes()[0]
+          if(!target||target.type==='group')break
+          const overrideSide=typeof value==='string'?value:null
+          const res=createChildNode(core,s.board,target.id,mindmapConfig(),overrideSide)
+          if(!res)break
+          const prev=s.board
+          s.board=res.board
+          commit(prev)
+          focusAndEdit(res.createdId)
+          break
+        }
+        case 'mindmap-sibling':case 'mindmap-sibling-before':{
+          const target=selectedNodes()[0]
+          if(!target||target.type==='group')break
+          const res=createSiblingNode(core,s.board,target.id,mindmapConfig(),name==='mindmap-sibling-before')
+          if(!res)break
+          const prev=s.board
+          s.board=res.board
+          commit(prev)
+          focusAndEdit(res.createdId)
+          break
+        }
+        case 'mindmap-float':{
+          const target=selectedNodes()[0]
+          if(!target){
+            addNote(at)
+            break
+          }
+          const res=createFloatingNode(core,s.board,target.id,value||'right',mindmapConfig())
+          if(!res)break
+          const prev=s.board
+          s.board=res.board
+          commit(prev)
+          focusAndEdit(res.createdId)
+          break
+        }
+        case 'mindmap-collapse':{
+          const target=selectedNodes()[0]
+          if(target)toggleMindmapCollapse(target.id)
+          break
+        }
+        case 'mindmap-layout':{
+          const cfg=mindmapConfig()
+          const target=selectedNodes()[0]
+          const prev=s.board
+          let next
+          if(target&&target.type!=='group'){
+            const rootId=findRootId(core,s.board,target.id)
+            next=rootId?layoutMindmapTree(core,s.board,rootId,cfg,{preserveSides:false}):s.board
+          }else{
+            next=layoutAllMindmaps(core,s.board,cfg,{preserveSides:false})
+          }
+          if(next!==prev){s.board=next;commit(prev);ui.notice('已按当前方向重新整理脑图布局')}
+          else ui.notice('脑图布局已是最新状态')
+          break
+        }
+        case 'mindmap-select-subtree':{
+          const target=selectedNodes()[0]
+          if(!target||target.type==='group')break
+          const ids=collectSubtreeIds(core,s.board,target.id)
+          clear()
+          for(const id of ids)if(!s.hidden.has(id))s.selected.add(id)
+          repaint()
+          break
+        }
+        case 'mindmap-move-sibling':{
+          const target=selectedNodes()[0]
+          if(!target||target.type==='group')break
+          const delta=Number(value)||0
+          const next=reorderSibling(core,s.board,target.id,delta,mindmapConfig())
+          if(next){const prev=s.board;s.board=next;commit(prev);focusNode(target.id)}
+          break
+        }
+        case 'mindmap-navigate':{
+          const target=selectedNodes()[0]
+          if(!target)break
+          const nextId=navigateMindmap(core,s.board,target.id,value,s.hidden)
+          if(!nextId)break
+          clear()
+          s.selected.add(nextId)
+          focusNode(nextId)
+          repaint()
+          break
+        }
+        case 'mindmap-split-headings':{
+          const target=selectedNodes()[0]
+          if(!target||target.type==='group'||isShape(target)||specOf(target)){
+            ui.notice('请先选中一张文本卡片或 Markdown 笔记卡片');break
+          }
+          let sourceText=''
+          if(target.type==='text'){
+            sourceText=target.text||''
+          }else if(markdown(target)){
+            sourceText=s.drafts.get(target.file)??s.originals.get(target.file)??await host.readText?.(target.file)??''
+          }
+          const res=splitMarkdownToMindmap(core,s.board,target.id,sourceText,mindmapConfig())
+          if(!res){ui.notice('当前卡片中未找到 Markdown 标题（# ~ ######）');break}
+          const prev=s.board
+          s.board=res.board
+          commit(prev)
+          ui.notice(`已按 Markdown 标题拆分生成 ${res.addedIds.length} 个脑图节点`)
+          break
+        }
+        case 'mindmap-export-md':{
+          const target=selectedNodes()[0]
+          const hasSubtree=target&&target.type!=='group'&&(s.mmParents.has(target.id)||hasMindmapParent(core,s.board,target.id))
+          const rootId=hasSubtree?(value==='subtree'?target.id:findRootId(core,s.board,target.id)):null
+          const noteTexts={}
+          for(const n of s.nodes){
+            if(markdown(n)){
+              const txt=s.drafts.get(n.file)??s.originals.get(n.file)
+              if(typeof txt==='string')noteTexts[n.file]=txt
+            }
+          }
+          const md=exportMindmapToMarkdown(core,s.board,rootId,noteTexts)
+          if(!md){ui.notice('画布中暂无可导出的脑图节点');break}
+          let copied=false
+          try{
+            if(typeof host.copyText==='function'){await host.copyText(md);copied=true}
+            else if(win.navigator?.clipboard?.writeText){await win.navigator.clipboard.writeText(md);copied=true}
+          }catch{/* 剪贴板受限时回退为画布大纲卡片 */}
+          if(copied){
+            ui.notice('已将脑图 Markdown 大纲复制到剪贴板')
+          }else{
+            const item={...newItem('text',380,280,middle()),text:md}
+            add(item)
+            ui.notice('已生成脑图 Markdown 大纲卡片')
+          }
+          break
+        }
+        case 'card-fold':{
+          const ids=selectedNodes().map(n=>n.id)
+          if(!ids.length||!core.foldCards)break
+          const res=core.foldCards(s.board,ids,undefined)
+          if(res?.changed){const prev=s.board;s.board=res.canvas;commit(prev)}
+          break
+        }
+        case 'card-fold-all':case 'card-expand-all':{
+          if(!core.foldCards)break
+          const target=name==='card-fold-all'
+          const res=core.foldCards(s.board,[],target)
+          if(res?.changed){
+            const prev=s.board;s.board=res.canvas;commit(prev)
+            ui.notice(target?`已折叠 ${res.changed} 张卡片`:`已展开 ${res.changed} 张卡片`)
+          }else{
+            ui.notice(target?'当前没有可折叠的卡片':'所有卡片均已展开')
+          }
+          break
+        }
+        case 'fit-content':{
+          if(!core.fitNodes)break
+          const ids=selectedNodes().map(n=>n.id)
+          if(!ids.length)break
+          const noteTexts=await collectNoteTexts(true)
+          const res=core.fitNodes(s.board,ids,noteTexts,{adjustWidth:true,pushNeighbors:true})
+          if(res?.changed){
+            const prev=s.board;s.board=res.canvas;commit(prev)
+            ui.notice(`已贴合 ${res.changed} 张卡片内容尺寸并自动避让相邻节点`)
+          }else{
+            ui.notice('所选卡片尺寸已贴合内容')
+          }
+          break
+        }
+        case 'auto-link':{
+          if(!core.autoLinkNodes)break
+          const ids=selectedNodes().map(n=>n.id)
+          const noteTexts=await collectNoteTexts(true)
+          const resolvedLinks=(await host.getResolvedLinks?.())||{}
+          const res=core.autoLinkNodes(s.board,ids,noteTexts,resolvedLinks)
+          if(res?.added>0){
+            const prev=s.board;s.board=res.canvas;commit(prev)
+            ui.notice(`已根据双链自动补齐 ${res.added} 条连线`)
+          }else{
+            ui.notice('画布内暂未发现新的双链关联')
+          }
+          break
+        }
+        case 'quick-link':{
+          const target=selectedNodes()[0]
+          if(!target||target.type==='group'){ui.notice('请先选中一张卡片再快速连线');break}
+          openQuickLink(target)
+          break
+        }
         case 'select-all':{
           clear()
           for(const n of s.nodes)if(!s.hidden.has(n.id))s.selected.add(n.id)
@@ -993,7 +1637,7 @@ export function mount(root,host,core,navigation={}) {
     if(expanded||inline)return
     const mod=e.ctrlKey||e.metaKey
     const key=e.key.toLowerCase()
-    const inPanel=e.target.closest?.('.rc-arrange,.rc-quick-settings,.rc-history,.rc-context-menu,.rc-base-content')
+    const inPanel=e.target.closest?.('.rc-arrange,.rc-quick-settings,.rc-history,.rc-context-menu,.rc-base-content,.rc-search-panel,.rc-quick-link')
     if(inPanel&&!(mod&&key==='s'))return
     const input=e.target.closest?.('input,textarea,[contenteditable=true],[contenteditable=plaintext-only],.rc-native-editing')
     if(e.isComposing)return
@@ -1005,20 +1649,80 @@ export function mount(root,host,core,navigation={}) {
       return
     }
     if(input&&!(mod&&(key==='s'||key==='m'&&e.shiftKey)))return
-    const order=mod&&e.shiftKey?({arrowleft:'left',arrowright:'right',arrowup:'top',arrowdown:'bottom'})[key]:
-      e.altKey&&!mod?({h:'distribute-x',v:'distribute-y'})[key]:null
-    if(order&&s.selected.size+s.selectedInk.size){
-      e.preventDefault();e.stopPropagation()
-      if(!e.repeat)void action('arrange',{...ui.arrangeOptions(),mode:order})
+    const arrowSide=({arrowleft:'left',arrowright:'right',arrowup:'top',arrowdown:'bottom'})[key]
+    if(e.altKey&&!mod){
+      if(arrowSide&&s.selected.size===1&&!s.selectedInk.size){
+        e.preventDefault();e.stopPropagation()
+        if(e.shiftKey){
+          const delta=(arrowSide==='top'||arrowSide==='left')?-1:1
+          if(!e.repeat)void action('mindmap-move-sibling',delta)
+        }else{
+          void action('mindmap-navigate',arrowSide)
+        }
+        return
+      }
+      if(!e.shiftKey&&key==='m'){
+        e.preventDefault();e.stopPropagation()
+        if(!e.repeat)void action('mindmap-toggle')
+        return
+      }
+      const distOrder=({h:'distribute-x',v:'distribute-y'})[key]
+      if(distOrder&&s.selected.size+s.selectedInk.size){
+        e.preventDefault();e.stopPropagation()
+        if(!e.repeat)void action('arrange',{...ui.arrangeOptions(),mode:distOrder})
+        return
+      }
       return
     }
-    if(e.altKey)return
+    if(mod&&!e.altKey&&arrowSide){
+      if(e.shiftKey){
+        const chosen=selectedNodes()
+        if(s.selected.size===1&&!s.selectedInk.size&&chosen[0]?.type!=='group'){
+          e.preventDefault();e.stopPropagation()
+          if(!e.repeat)void action('mindmap-child',arrowSide)
+          return
+        }
+        if(s.selected.size+s.selectedInk.size){
+          e.preventDefault();e.stopPropagation()
+          if(!e.repeat)void action('arrange',{...ui.arrangeOptions(),mode:arrowSide})
+          return
+        }
+      }else if(s.selected.size===1&&!s.selectedInk.size){
+        e.preventDefault();e.stopPropagation()
+        if(!e.repeat)void action('mindmap-float',arrowSide)
+        return
+      }
+    }
+    if(mod&&!e.altKey&&!e.shiftKey&&key==='/'){
+      if(s.selected.size===1&&!s.selectedInk.size){
+        e.preventDefault();e.stopPropagation()
+        if(!e.repeat)void action('mindmap-collapse')
+        return
+      }
+    }
     let command=mod?modKeys[key]:letters[key]
+    if(mod&&!e.altKey&&!e.shiftKey&&key==='f')command='search'
+    if(mod&&!e.altKey&&e.shiftKey&&key==='k')command='quick-link'
     if(mod&&key==='z'&&e.shiftKey)command='redo'
     if(mod&&key==='g'&&e.shiftKey)command='ungroup'
     if(mod&&key==='l'&&e.shiftKey)command='arrange'
     if(mod&&key==='s'&&e.shiftKey)command='save-as'
     if(mod&&key==='m'&&e.shiftKey)command='save-excalidraw.md'
+    if(!mod && key==='tab'){
+      const node=selectedNodes()[0]
+      if(s.selected.size===1&&!s.selectedInk.size&&node&&node.type!=='group'){
+        e.preventDefault();e.stopPropagation()
+        if(!e.repeat)void action('mindmap-child')
+        return
+      }
+    }
+    if(!mod && key==='f2'){
+      if(s.selected.size===1||s.edge!=null){
+        e.preventDefault();e.stopPropagation()
+        if(!e.repeat)void action('edit')
+        return
+      }
+    }
     if(!mod && ['delete','backspace'].includes(key)){
       if(s.polyline){e.preventDefault();e.stopPropagation();gestures.undoPolylinePoint?.();return}
       command='delete'
@@ -1027,11 +1731,18 @@ export function mount(root,host,core,navigation={}) {
       if(s.polyline){e.preventDefault();e.stopPropagation();gestures.finishPolyline?.();return}
       const node=selectedNodes()[0]
       if(node?.type==='group'){fold(node.id);e.preventDefault();return}
+      if(s.selected.size===1&&!s.selectedInk.size&&node&&hasMindmapParent(core,s.board,node.id)){
+        e.preventDefault();e.stopPropagation()
+        if(!e.repeat)void action(e.shiftKey?'mindmap-sibling-before':'mindmap-sibling')
+        return
+      }
       command='edit'
     }
     if(!mod && key==='escape') {
       e.preventDefault()
-      if(s.polyline){
+      if(searchUi.isOpen){searchUi.close();chromeUpdate()}
+      else if(s.colorBrush){s.colorBrush=false;ui.notice('已退出连续刷色模式');repaint()}
+      else if(s.polyline){
         if(s.polyline.points.length>=2)gestures.finishPolyline?.()
         else gestures.cancelPolyline?.()
       }
@@ -1042,15 +1753,32 @@ export function mount(root,host,core,navigation={}) {
       else {clear();repaint()}
       return
     }
-    if(!mod && key===' '){s.space=true;e.preventDefault();repaint();return}
+    if(!mod && key===' '){
+      if(!e.repeat){s.space=true;s.spacePanned=false;repaint()}
+      e.preventDefault()
+      return
+    }
     if(!command)return
     if(command==='paste'&&!clipboard)return
     e.preventDefault();e.stopPropagation()
     if(!e.repeat||['plus','minus'].includes(command))void action(command)
   }
   listen(root,'keydown',keydown,{capture:true})
-  function unspace(){if(s.space){s.space=false;repaint()}}
-  listen(root,'keyup',e=>{if(e.key===' ')unspace()},{capture:true})
+  function unspace(triggerEdit=false){
+    if(!s.space)return
+    const panned=s.spacePanned
+    s.space=false
+    s.spacePanned=false
+    repaint()
+    if(triggerEdit&&!panned&&!s.gesture&&!s.locked&&s.active==null&&s.tool==='select'&&
+      s.selected.size===1&&!s.selectedInk.size&&s.edge==null){
+      const node=selectedNodes()[0]
+      if(node&&!isDrawing(node)&&!isShape(node)&&(node.type==='text'||markdown(node))){
+        void edit(node)
+      }
+    }
+  }
+  listen(root,'keyup',e=>{if(e.key===' ')unspace(true)},{capture:true})
   listen(root,'compositionstart',()=>{composing=true}, {capture:true})
   listen(root,'compositionend',()=>{composing=false}, {capture:true})
   listen(win,'blur',()=>{composing=false;unspace();gestures.cancel()})
@@ -1103,17 +1831,22 @@ export function mount(root,host,core,navigation={}) {
   })
   function destroy() {
     if(signal.aborted)return
+    stopDelay(doc,autoResizeTimer)
+    closeQuickLink?.();closeQuickLink=null
     contextMenu?.hide?.()
     lifetime.abort();observer.disconnect()
     if(frame!==null)win.cancelAnimationFrame(frame)
     recorder?.destroy()
+    searchUi.destroy()
     view.destroy();ui.destroy()
     root.replaceChildren()
     root.classList.remove('rc-studio')
   }
   load({},s.title,s.format)
   if(doc.activeElement===doc.body&&root.parentNode===doc.body)view.stage.focus({preventScroll:true})
-  return {destroy,load,serialize,drafts,fit,save,action,insertFiles,isDirty:()=>dirty||!!expanded?.studio.isDirty(),isRecording:()=>!!recorder||!!expanded?.studio.isRecording(),
+  return {destroy,load,serialize,drafts,fit,save,action,insertFiles,insertText,hitAtClient,removeExtracted,
+    leaveChild:()=>Boolean(expanded?.leave?.()),
+    isDirty:()=>dirty||!!expanded?.studio.isDirty(),isRecording:()=>!!recorder||!!expanded?.studio.isRecording(),
     activeChild:()=>!!expanded,isBusy:()=>s.saving||s.locked||!!s.gesture||!!s.polyline||!!expanded,notify:error,
     refit(active=false){
       resize();fit()

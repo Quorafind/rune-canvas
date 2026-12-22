@@ -9,11 +9,11 @@ mod route;
 mod snap;
 mod transform;
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 
 use animation::{Point, Rect, Spring, nearest_anchor};
-use canvas_schema::{Canvas, NodeKind};
+use canvas_schema::{Canvas, NodeKind, Side as SchemaSide};
 pub use commands::Clipboard;
 use history::Change;
 use link::{Anchor, Wire};
@@ -78,6 +78,9 @@ pub struct Scene {
     magnets: Tracks<Anchor>,
     parents: Vec<Option<usize>>,
     owners: Vec<usize>,
+    mm_hidden: HashMap<usize, usize>,
+    mm_counts: HashMap<usize, usize>,
+    mm_sides: HashMap<usize, Vec<SchemaSide>>,
     gesture: Option<Gesture>,
     history: VecDeque<Change>,
     future: VecDeque<Change>,
@@ -92,12 +95,14 @@ impl Scene {
             .enumerate()
             .map(|(i, n)| (n.id.clone(), i))
             .collect();
-        Self {
+        let mut scene = Self {
             parents: vec![None; canvas.nodes().len()],
             canvas,
             indices,
             ..Self::default()
-        }
+        };
+        scene.sync_mindmap_folds();
+        scene
     }
 
     pub fn selected(&self, index: usize) -> bool {
@@ -138,6 +143,14 @@ impl Scene {
     pub fn select(&mut self, index: usize) {
         if index < self.canvas.nodes().len() && !self.hidden(index) {
             self.set_selection(Selection::from([index]));
+        }
+    }
+
+    pub fn select_add(&mut self, index: usize) {
+        if index < self.canvas.nodes().len() && !self.hidden(index) {
+            let mut next = self.selection.clone();
+            next.insert(index);
+            self.set_selection(next);
         }
     }
 
@@ -185,10 +198,172 @@ impl Scene {
         self.update_owners();
     }
 
+    pub fn mindmap_collapsed(&self, index: usize) -> bool {
+        self.canvas
+            .nodes()
+            .get(index)
+            .is_some_and(|n| n.extra.get("collapsed").and_then(|v| v.as_bool()) == Some(true))
+    }
+
+    pub fn mindmap_hidden_count(&self, index: usize) -> usize {
+        self.mm_counts.get(&index).copied().unwrap_or(0)
+    }
+
+    pub fn mindmap_parent_sides(&self, index: usize) -> &[SchemaSide] {
+        self.mm_sides.get(&index).map_or(&[], Vec::as_slice)
+    }
+
+    /// 根据 JSON Canvas 节点扩展字段 `collapsed: true` 构建无环森林，同步脑图子树折叠映射。
+    pub fn sync_mindmap_folds(&mut self) {
+        self.mm_hidden.clear();
+        self.mm_counts.clear();
+        self.mm_sides.clear();
+        let nodes = self.canvas.nodes();
+        let n_len = nodes.len();
+        if n_len == 0 {
+            return;
+        }
+        let mut outgoing: Vec<Vec<(usize, Option<SchemaSide>)>> = vec![Vec::new(); n_len];
+        let mut incoming_non_group: Vec<Vec<(usize, bool)>> = vec![Vec::new(); n_len];
+        for e in self.canvas.edges() {
+            if e.from_node == e.to_node {
+                continue;
+            }
+            let (Some(&a), Some(&b)) =
+                (self.indices.get(&e.from_node), self.indices.get(&e.to_node))
+            else {
+                continue;
+            };
+            outgoing[a].push((b, e.from_side));
+            if !matches!(nodes[a].kind, NodeKind::Group { .. }) {
+                incoming_non_group[b].push((a, e.from_side.is_some() && e.to_side.is_some()));
+            }
+        }
+        // 构建无环生成森林
+        let mut visited = vec![false; n_len];
+        let mut parent: Vec<Option<usize>> = vec![None; n_len];
+        let mut children: Vec<Vec<(usize, Option<SchemaSide>)>> = vec![Vec::new(); n_len];
+        let bfs = |root: usize,
+                   visited: &mut [bool],
+                   parent: &mut [Option<usize>],
+                   children: &mut [Vec<(usize, Option<SchemaSide>)>]| {
+            if visited[root] {
+                return;
+            }
+            visited[root] = true;
+            let mut q = VecDeque::from([root]);
+            while let Some(u) = q.pop_front() {
+                for &(v, side) in &outgoing[u] {
+                    if visited[v] || matches!(nodes[v].kind, NodeKind::Group { .. }) {
+                        continue;
+                    }
+                    visited[v] = true;
+                    parent[v] = Some(u);
+                    children[u].push((v, side));
+                    q.push_back(v);
+                }
+            }
+        };
+        for (i, node) in nodes.iter().enumerate() {
+            if !matches!(node.kind, NodeKind::Group { .. }) && incoming_non_group[i].is_empty() {
+                bfs(i, &mut visited, &mut parent, &mut children);
+            }
+        }
+        let mut rem: Vec<usize> = (0..n_len)
+            .filter(|&i| !visited[i] && !matches!(nodes[i].kind, NodeKind::Group { .. }))
+            .collect();
+        rem.sort_by(|&a, &b| {
+            let ad = incoming_non_group[a].iter().any(|&(_, d)| d);
+            let bd = incoming_non_group[b].iter().any(|&(_, d)| d);
+            ad.cmp(&bd)
+                .then_with(|| nodes[a].x.cmp(&nodes[b].x))
+                .then_with(|| nodes[a].y.cmp(&nodes[b].y))
+        });
+        for i in rem {
+            bfs(i, &mut visited, &mut parent, &mut children);
+        }
+
+        for (i, kids) in children.iter().enumerate() {
+            if kids.is_empty() || matches!(nodes[i].kind, NodeKind::Group { .. }) {
+                continue;
+            }
+            let mut sides = Vec::new();
+            for &(child, explicit) in kids {
+                let side = explicit.unwrap_or_else(|| {
+                    let dx = (nodes[child].x + nodes[child].width / 2)
+                        - (nodes[i].x + nodes[i].width / 2);
+                    let dy = (nodes[child].y + nodes[child].height / 2)
+                        - (nodes[i].y + nodes[i].height / 2);
+                    if dx.abs() >= dy.abs() {
+                        if dx >= 0 {
+                            SchemaSide::Right
+                        } else {
+                            SchemaSide::Left
+                        }
+                    } else if dy >= 0 {
+                        SchemaSide::Bottom
+                    } else {
+                        SchemaSide::Top
+                    }
+                });
+                if !sides.contains(&side) {
+                    sides.push(side);
+                }
+            }
+            self.mm_sides.insert(i, sides);
+        }
+
+        // 按深度从外到内收集折叠后代
+        let mut folded: Vec<(usize, usize)> = Vec::new();
+        for i in 0..n_len {
+            if matches!(nodes[i].kind, NodeKind::Group { .. })
+                || !self.mindmap_collapsed(i)
+                || children[i].is_empty()
+            {
+                continue;
+            }
+            let mut desc = HashSet::new();
+            let mut stack: Vec<usize> = children[i].iter().map(|&(c, _)| c).collect();
+            while let Some(u) = stack.pop() {
+                if desc.insert(u) {
+                    for &(c, _) in &children[u] {
+                        stack.push(c);
+                    }
+                }
+            }
+            self.mm_counts.insert(i, desc.len());
+            let mut depth = 0usize;
+            let mut cur = i;
+            while let Some(p) = parent[cur] {
+                depth += 1;
+                cur = p;
+            }
+            folded.push((depth, i));
+        }
+        folded.sort_by_key(|&(depth, _)| depth);
+        for (_, ancestor) in folded {
+            let mut stack: Vec<usize> = children[ancestor].iter().map(|&(c, _)| c).collect();
+            while let Some(u) = stack.pop() {
+                self.mm_hidden.entry(u).or_insert(ancestor);
+                for &(c, _) in &children[u] {
+                    stack.push(c);
+                }
+            }
+        }
+    }
+
     // 线性计算最外层代理组，复用已走过的父链，连线每帧只需两次索引查找。
     fn update_owners(&mut self) {
+        self.sync_mindmap_folds();
         self.owners.clear();
         if self.folds.is_empty() {
+            let visible_selection: Selection = self
+                .selected_indices()
+                .filter(|&i| !self.hidden(i))
+                .collect();
+            if visible_selection.len() != self.selection.len() {
+                self.set_selection(visible_selection);
+            }
             return;
         }
         self.owners.resize(self.parents.len(), usize::MAX);
@@ -215,7 +390,11 @@ impl Scene {
     }
 
     fn owner(&self, index: usize) -> usize {
-        self.owners.get(index).copied().unwrap_or(index)
+        let group_owner = self.owners.get(index).copied().unwrap_or(index);
+        if group_owner != index {
+            return group_owner;
+        }
+        self.mm_hidden.get(&index).copied().unwrap_or(index)
     }
 
     pub fn hidden(&self, index: usize) -> bool {

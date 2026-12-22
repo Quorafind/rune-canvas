@@ -89,8 +89,8 @@ test("现代设置搜索与旧版渲染提供同样的控件，显示时不写�
       assert.equal(def.render(new Setting(modern).setName(def.name).setDesc(def.desc)), undefined);
     }
   }
-  assert.equal(rows.filter((row) => row.heading).length, 4);
-  assert.equal(new Set(keys).size, 17);
+  assert.equal(rows.filter((row) => row.heading).length, 6);
+  assert.equal(new Set(keys).size, 28);
   assert(!keys.includes("confirmDiscard"));
   assert.equal(modern.rows.find((row) => row.name === "关闭画布时自动保存").control.value, true);
   assert.deepEqual(modern.rows.map((row) => row.name), rows.filter((row) => !row.heading).map((row) => row.name));
@@ -99,7 +99,7 @@ test("现代设置搜索与旧版渲染提供同样的控件，显示时不写�
   assert.equal(modern.rows.find((row) => row.name === "默认画布格式").control.value, "excalidraw.md");
   assert.match(modern.rows.find((row) => row.name === "保存方式").desc, /未命名.*恢复.*冲突.*录音/);
   tab.display();
-  assert.equal(rows.length, 22);
+  assert.equal(rows.length, 35);
   assert.equal(writes.length, 0);
 });
 

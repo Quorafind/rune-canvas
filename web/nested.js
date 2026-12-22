@@ -183,8 +183,26 @@ export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,d
     animate(true,frames)
   }
   go.onclick=enter
+  function hitAtClient(clientX, clientY){
+    if(!child||expanded||problem||signal.aborted)return null
+    const rect=preview.getBoundingClientRect?.()
+    if(!rect||!rect.width||!rect.height)return null
+    if(clientX<rect.left||clientX>rect.right||clientY<rect.top||clientY>rect.bottom)return null
+    const hit=child.hitAtClient?.(clientX, clientY)
+    if(!hit)return null
+    return {...hit, childIdentity:session?.identity??node.file}
+  }
+  async function removeExtracted(sourceIds){
+    if(!child||expanded||problem||signal.aborted)return {ok:false,reason:'子画布尚未就绪'}
+    const res=await child.removeExtracted?.(sourceIds)
+    if(res?.ok&&!expanded&&!signal.aborted){
+      scale()
+      child.refit?.()
+    }
+    return res||{ok:false,reason:'子画布不支持移除操作'}
+  }
   const card={
-    enter,leave,
+    enter,leave,hitAtClient,removeExtracted,
     get studio(){return child},
     update(visible){if(visible&&!loading)loading=load()},
     updatePreferences(values){child?.updatePreferences(values)},

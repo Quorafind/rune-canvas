@@ -1,0 +1,150 @@
+/* Morz 原生插件视图与内嵌画布样式：严格限定在 .rc-morz-* 作用域内，绝不覆写全局 .plugin-view-*。 */
+.rc-morz-host {
+  padding: 0;
+  overflow: hidden;
+}
+
+.rc-morz-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 260px;
+  overflow: hidden;
+  background: var(--ui-bg, var(--background-primary, #f4f7f7));
+  color: var(--ui-text, var(--text-normal, #192425));
+  --rc-bg: var(--ui-bg, var(--background-primary, #f4f7f7));
+  --rc-surface: var(--ui-panel, var(--background-secondary, #ffffff));
+  --rc-card: var(--ui-bg, var(--background-primary, #ffffff));
+  --rc-ink: var(--ui-text, var(--text-normal, #192425));
+  --rc-muted: var(--ui-muted, var(--text-muted, #5c6f70));
+  --rc-border: var(--ui-border, var(--background-modifier-border, rgba(22, 41, 43, 0.14)));
+  --rc-hover: var(--ui-hover, var(--background-modifier-hover, rgba(22, 41, 43, 0.06)));
+  --rc-accent: var(--ui-accent, var(--interactive-accent, #22675e));
+  --rc-on-accent: var(--ui-on-accent, var(--text-on-accent, #ffffff));
+}
+
+.rc-morz-root .rc-topbar {
+  min-height: var(--mz-chrome-height, 41px);
+  border-radius: var(--mz-radius-md, 8px);
+}
+
+.rc-morz-root .rc-btn {
+  border-radius: var(--mz-radius-sm, 6px);
+}
+
+.rc-morz-root .rc-morz-note {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.rc-morz-root .rc-morz-note-preview,
+.rc-morz-root .rc-morz-note-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+}
+
+.rc-morz-root .rc-morz-note-editor .cm-editor {
+  height: 100%;
+  background: transparent;
+}
+
+.rc-morz-root.rc-morz-drop-active::after {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border: 2px dashed var(--ui-accent, var(--interactive-accent, #22675e));
+  border-radius: var(--mz-radius-md, 8px);
+  pointer-events: none;
+  z-index: 25;
+}
+
+.rc-morz-load-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+  padding: 24px;
+  text-align: center;
+  color: var(--ui-text, var(--text-normal, #192425));
+}
+
+.rc-morz-load-error h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.rc-morz-load-error p {
+  margin: 0;
+  max-width: 420px;
+  color: var(--ui-muted, var(--text-muted, #5c6f70));
+  font-size: 13px;
+}
+
+.rc-morz-embed {
+  position: relative;
+  width: 100%;
+  height: 360px;
+  border: 1px solid var(--ui-border, var(--background-modifier-border, rgba(22, 41, 43, 0.14)));
+  border-radius: var(--mz-radius-md, 8px);
+  overflow: hidden;
+  background: var(--ui-panel, var(--background-secondary, #f4f7f7));
+}
+
+.rc-morz-embed-open {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 10;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-border, var(--background-modifier-border, rgba(22, 41, 43, 0.16)));
+  border-radius: var(--mz-radius-sm, 6px);
+  background: var(--ui-panel, var(--background-primary, #ffffff));
+  color: var(--ui-text, var(--text-normal, #192425));
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rc-morz-export-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--ui-border, var(--background-modifier-border, rgba(22, 41, 43, 0.16)));
+  border-radius: var(--mz-radius-md, 8px);
+  background: var(--ui-panel, var(--background-secondary, #f8fafa));
+  color: var(--ui-text, var(--text-normal, #192425));
+}
+
+.rc-morz-export-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.rc-morz-export-meta {
+  font-size: 12px;
+  color: var(--ui-muted, var(--text-muted, #5c6f70));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rc-morz-embed-open:hover {
+    background: var(--ui-hover, var(--background-modifier-hover, rgba(22, 41, 43, 0.08)));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rc-morz-root *,
+  .rc-morz-embed * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

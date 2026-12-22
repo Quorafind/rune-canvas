@@ -7,6 +7,7 @@ import { historyPanel } from './history-panel.js'
 
 const glyphs = {
   brand:'M4 17V7L12 3L20 7V17L12 21Z M4 7L12 11L20 7 M12 11V21 M8 5L16 9',
+  canvas:'M3 5Q3 3 5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19Z M7 8H12V12H7Z M14 13H17V16H14Z',
   select:'M4 3L21 11L13.4 13.4L11 21Z',
   hand:'M7 11V6a1.7 1.7 0 0 1 3.4 0v5 M10.4 7V4a1.7 1.7 0 0 1 3.4 0v7 M13.8 6a1.7 1.7 0 0 1 3.4 0v6 M17.2 9a1.7 1.7 0 0 1 3.4 0v5.8C20.6 19 18 22 14 22H12C9.5 22 8.6 21 7 19L3 13.5C1.5 11.5 3.5 9.5 5.3 11.2L7 13v-3',
   pen:'M3 21L5 15L17 3Q18 2 19 3L21 5Q22 6 21 7L9 19Z M15 5L19 9 M5 15L9 19',
@@ -37,7 +38,7 @@ const glyphs = {
   undo:'M9 4L3 10L9 16 M3 10H14C19 10 21 14 21 19',redo:'M15 4L21 10L15 16 M21 10H10C5 10 3 14 3 19',
   fit:'M3 9V4H8 M16 4H21V9 M3 15V20H8 M16 20H21V15 M8 9H16V15H8Z',
   save:'M5 3H16L21 8V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3Z M8 3V9H16V3 M7 20V14H17V20',
-  plus:'M12 5V19 M5 12H19',minus:'M5 12H19',down:'M6 9L12 15L18 9',right:'M9 6L15 12L9 18',
+  plus:'M12 5V19 M5 12H19',minus:'M5 12H19',down:'M6 9L12 15L18 9',right:'M9 6L15 12L9 18',left:'M15 6L9 12L15 18',
   link:'M10 13Q12 16 15 13L19 9A4.2 4.2 0 0 0 13 3L10.5 5.5 M14 11Q12 8 9 11L5 15A4.2 4.2 0 0 0 11 21L13.5 18.5',
   file:'M5 3H14L19 8V21H5Z M14 3V8H19 M8.5 12H15.5 M8.5 16H13',
   formula:'M17 5V3H5L12 12L5 21H17V19 M15 10L21 15 M21 10L15 15',
@@ -48,6 +49,10 @@ const glyphs = {
   record:'M9 6A3 3 0 0 1 15 6V11A3 3 0 0 1 9 11Z M5 10A7 7 0 0 0 19 10 M12 17V21 M9 21H15',
   history:'M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5 M12 7v5l3.2 2',
   settings:'M10 2H14L14.7 4.9L17 6.2L19.8 5.4L22 9.1L19.9 11.1V13L22 14.9L19.8 18.6L17 17.8L14.7 19.1L14 22H10L9.3 19.1L7 17.8L4.2 18.6L2 14.9L4.1 13V11.1L2 9.1L4.2 5.4L7 6.2L9.3 4.9Z M15.3 12a3.3 3.3 0 1 1-6.6 0a3.3 3.3 0 1 1 6.6 0',
+  search:'M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14Z M20 20L16 16',
+  'fold-card':'M4 7H20 M4 17H20 M12 10L9 13H15Z',
+  'fit-content':'M4 9V4H9 M20 9V4H15 M4 15V20H9 M20 15V20H15 M9 9L4 4 M15 9L20 4 M9 15L4 20 M15 15L20 20',
+  brush:'M18.37 2.63L14 7l-1.59-1.59a2 2 0 0 0-2.82 0L8 7l9 9 1.59-1.59a2 2 0 0 0 0-2.82L17 10l4.37-4.37a2.12 2.12 0 1 0-3-3Z M9 8c-2 3-4 3.5-7 4l8 10c2-1 6-5 6-7',
   help:'M2.5 12a9.5 9.5 0 1 0 19 0a9.5 9.5 0 1 0 -19 0 M9 9C9.4 5.8 15.3 5.6 15.1 9.4C15 11.5 12 11.4 12 14 M12 17H12.01',
   close:'M6 6L18 18 M18 6L6 18', check:'M5 12L10 17L19 7',
   new:'M12 5V19 M5 12H19',open:'M3 17V5H10L12 7H20V10 M3 19L6 10H22L19 19Z',
@@ -57,6 +62,7 @@ const glyphs = {
   front:'M5 15L12 8L19 15 M5 4H19 M12 8V21',back:'M5 9L12 16L19 9 M5 20H19 M12 16V3',
   start:'M4 12H20M11 5L4 12L11 19', end:'M4 12H20M13 5L20 12L13 19',
   reveal:'M3 6H10L12 8H21V19H3Z M10.5 13.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M14.8 15.3L17 17.5',
+  mindmap:'M4 12H9 M9 12C11 12 11 6 14 6H18 M9 12C11 12 11 18 14 18H18 M2.5 10.5A1.5 1.5 0 1 0 2.5 13.5A1.5 1.5 0 1 0 2.5 10.5 M19.5 4.5A1.5 1.5 0 1 0 19.5 7.5A1.5 1.5 0 1 0 19.5 4.5 M19.5 16.5A1.5 1.5 0 1 0 19.5 19.5A1.5 1.5 0 1 0 19.5 16.5',
   more:'M5 12h.5 M12 12h.5 M19 12h.5',
 }
 
@@ -86,18 +92,27 @@ const labels = {
   'elbow-arrow':'直角折线箭头','curve-arrow':'曲线箭头',polygon:'自由多边形（点击逐点闭合）',
   triangle:'三角形',parallelogram:'平行四边形',hexagon:'六边形',star:'五角星',
   'block-arrow':'方向宽箭头',cloud:'云朵',stickynote:'便签',text:'自由纯文本',
-  shapes:'更多 Excalidraw 形状',
-  note:'文本 · T',group:'分组 · G',
+  'shape-tool':'形状工具（点击使用 / 再次点击展开） · R/O/D',
+  'connector-tool':'线条与箭头（点击使用 / 再次点击展开） · A/L',
+  note:'文本卡片 · T',group:'新建分组 · G','mindmap-toggle':'脑图模式 · Alt+M',
+  'mode-canvas':'自由画布模式 · Alt+M','mode-mindmap':'脑图模式 · Alt+M',
+  search:'搜索画布 · Ctrl+F','color-brush':'连续刷色模式（点击节点统一着色）',
+  'card-fold':'折叠 / 展开卡片','fit-content':'贴合内容尺寸',
   undo:'撤销 · Ctrl+Z',redo:'重做 · Ctrl+Shift+Z',help:'操作指南 · ?',save:'保存 · Ctrl+S',palette:'颜色和笔触 · C',
   plus:'放大',minus:'缩小',fit:'适合窗口 · F',one:'回到 100%',import:'插入附件 · Ctrl+I',pin:'切换置顶',record:'录音',
   new:'新建画布',open:'打开画布',link:'添加链接',menu:'文档菜单',history:'历史记录',settings:'画布设置',duplicate:'复制所选 · Ctrl+D',delete:'删除所选',
-  edit:'编辑 · Enter',front:'置于顶层',back:'置于底层',start:'切换起点箭头',end:'切换终点箭头',
+  edit:'编辑 · F2',front:'置于顶层',back:'置于底层',start:'切换起点箭头',end:'切换终点箭头',
   'group-selection':'将所选节点组合 · Ctrl+G',close:'关闭',more:'更多操作',
 }
-const toolKeys = ['select','hand','|','pen','eraser','palette','|','rectangle','ellipse','diamond','arrow','line','shapes','|','note','group','|','undo','redo','help']
-const extraShapeTools = ['rounded-rectangle','elbow-arrow','curve-arrow','polygon','triangle','parallelogram','hexagon','star','block-arrow','cloud','stickynote','text']
 
-export function chrome(root, dispatch, canPin, canPackage, settings, historyHooks, canReveal = false) {
+// 底部居中精简创作 Dock（9 槽）：导航 | 内容 | 形状/线条 | 画笔/橡皮/样式
+const dockKeys = ['select','hand','|','note','group','|','shape-tool','connector-tool','|','pen','eraser','palette']
+const historyKeys = ['undo','redo','|','search','help']
+const shapeTools = ['rectangle','rounded-rectangle','ellipse','diamond','triangle','parallelogram','hexagon','star','block-arrow','cloud','stickynote','text']
+const connectorTools = ['arrow','line','elbow-arrow','curve-arrow','polygon']
+const drawBrushTools = ['pen','pencil','highlighter']
+
+export function chrome(root, dispatch, canPin, canPackage, settings, historyHooks, canReveal = false, extraObstacles = []) {
   const doc = root.ownerDocument
   const refs = new Map()
   const register = (k, el) => { el.dataset.action=k; refs.set(k,el); return el }
@@ -107,13 +122,26 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     el.title = title
     el.setAttribute('aria-label',title)
     if (alias==='palette') append(el,'rc-paint-dot')
+    else if (alias==='mindmap-toggle') el.append(icon(doc,'mindmap'))
     else if (glyphs[alias]) el.append(icon(doc,alias))
     return el
   }
   const strip = (parent,keys) => {
     for(const k of keys) {
       if (k==='|') append(parent, 'rc-divider')
-      else button(parent,k)
+      else if (k==='shape-tool') {
+        const b = button(parent, 'shape-tool', 'rectangle', labels['shape-tool'], 'rc-has-flyout')
+        append(b, 'rc-flyout-caret', null, 'span')
+      } else if (k==='connector-tool') {
+        const b = button(parent, 'connector-tool', 'arrow', labels['connector-tool'], 'rc-has-flyout')
+        append(b, 'rc-flyout-caret', null, 'span')
+      } else if (k==='pen') {
+        const b = button(parent, 'pen', 'pen', labels.pen, 'rc-has-flyout rc-brush-trigger')
+        append(b, 'rc-brush-bar', null, 'span')
+        append(b, 'rc-flyout-caret', null, 'span')
+      } else {
+        button(parent,k)
+      }
     }
   }
   const panel = (role,...names) => {
@@ -122,6 +150,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     return item
   }
 
+  // 1) 左上文档栏
   const docbar = panel('document','rc-glass')
   const trigger = button(docbar,'menu','',labels.menu,'rc-doc-trigger')
   const brand = append(trigger,'rc-brand')
@@ -136,6 +165,37 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   status.title='画布保存状态'
   status.setAttribute('aria-label','画布保存状态')
   refs.set('save-status', status)
+
+  // 2) 顶部居中：独立双态模式分段胶囊（画布 | 脑图），彻底与画笔工具分离
+  const modeSwitch = panel('mode-switch','rc-glass')
+  modeSwitch.setAttribute('role','tablist')
+  modeSwitch.setAttribute('aria-label','画布模式切换')
+  const modeCanvasBtn = button(modeSwitch,'mode-canvas','canvas',labels['mode-canvas'],'rc-mode-seg')
+  modeCanvasBtn.setAttribute('role','tab')
+  append(modeCanvasBtn,'rc-mode-label','画布','span')
+  const modeMindmapBtn = button(modeSwitch,'mode-mindmap','mindmap',labels['mode-mindmap'],'rc-mode-seg')
+  modeMindmapBtn.setAttribute('role','tab')
+  append(modeMindmapBtn,'rc-mode-label','脑图','span')
+
+  // 脑图模式下在模式胶囊正下方展开的紧凑控制条
+  const mmBar = panel('mm-bar','rc-glass')
+  mmBar.hidden = true
+  const mmDirs = [['LR','向右'],['RL','向左'],['BI','双向'],['TB','向下'],['BT','向上']]
+  const mmDirBtns = new Map()
+  for (const [dir, caption] of mmDirs) {
+    const b = button(mmBar, 'mm-dir-' + dir, '', '切换脑图方向：' + caption + ' (' + dir + ')', 'rc-mm-dir')
+    b.textContent = caption
+    mmDirBtns.set(dir, b)
+  }
+  append(mmBar, 'rc-divider')
+  const mmLayoutBtn = button(mmBar, 'mindmap-layout', '', '按当前方向重新整理脑图布局', 'rc-mm-act')
+  mmLayoutBtn.textContent = '整理'
+  const mmSplitBtn = button(mmBar, 'mindmap-split-headings', '', '将选中笔记/卡片的 Markdown 标题拆分为多级脑图', 'rc-mm-act')
+  mmSplitBtn.textContent = '拆标题'
+  const mmExportBtn = button(mmBar, 'mindmap-export-md', '', '将脑图导出为 Markdown 大纲', 'rc-mm-act')
+  mmExportBtn.textContent = '导大纲'
+
+  // 3) 右上管理栏
   const admin = panel('admin','rc-glass')
   const adminKeys = ['import','record']
   if (canPin) adminKeys.push('pin')
@@ -151,11 +211,23 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   gear.setAttribute('aria-haspopup','dialog')
   gear.setAttribute('aria-expanded','false')
   button(admin,'save','save', labels.save,'rc-save')
+
+  // 4) 底部三段式悬浮岛：左下（历史与搜索/帮助） + 居中（9 槽创作 Dock） + 右下（缩放）
+  const historyIsland = panel('history-island','rc-glass')
+  historyIsland.setAttribute('role','toolbar')
+  historyIsland.setAttribute('aria-label','历史与辅助')
+  strip(historyIsland, historyKeys)
+
   const tools = panel('tools','rc-glass')
-  strip(tools,toolKeys)
+  tools.setAttribute('role','toolbar')
+  tools.setAttribute('aria-label','画布创作工具')
+  strip(tools, dockKeys)
+
   const zoom = panel('zoom','rc-glass')
   strip(zoom,['minus','one','plus','|','fit'])
   const count = panel('count')
+
+  // 5) 选中对象悬浮操作栏
   const choice = panel('choice','rc-glass')
   choice.setAttribute('role','toolbar')
   choice.setAttribute('aria-label','选中对象操作')
@@ -164,7 +236,13 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   arrangeTrigger.setAttribute('aria-haspopup','dialog')
   arrangeTrigger.setAttribute('aria-expanded','false')
   arrangeTrigger.hidden=true
-  for (const [k, alias] of [['edit','pen'],['duplicate','duplicate'],['group-selection','group'],['front','front'],['back','back'],['start','start'],['end','end'],['delete','delete']]) button(choice,k,alias)
+  for (const [k, alias] of [
+    ['edit','pen'],['card-fold','fold-card'],['fit-content','fit-content'],
+    ['duplicate','duplicate'],['group-selection','group'],['front','front'],['back','back'],
+    ['start','start'],['end','end'],['delete','delete'],
+  ]) button(choice,k,alias)
+
+  // 6) 文档菜单
   const menu = panel('menu','rc-glass')
   for (const [k,g,name,hint] of [
     ['new','new','新建画布','Ctrl+N'],['open','open','打开画布','Ctrl+O'],
@@ -172,6 +250,8 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     ['save-canvas','export','另存为 JSON Canvas','.canvas'],['save-excalidraw','export','另存为 Excalidraw','.excalidraw'],
     ['save-excalidraw.md','file','另存为 Excalidraw MD','.excalidraw.md'],
     ...(canPackage ? [['package','export','下载含附件的 ZIP','.zip']] : []),
+    ['menu-search','search','画布内搜索','Ctrl+F'],
+    ['menu-auto-link','link','按双链自动连线','双链'],
     ['menu-import','import','插入附件','Ctrl+I'],['link','link','添加链接','Ctrl+K'],
     ['formula','formula','插入公式','LaTeX'],['mermaid','mermaid','插入 Mermaid','图表'],
     ['pdf','pdf','插入 PDF 页面','.pdf'],['menu-help','help','操作指南','?']
@@ -180,8 +260,12 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     append(b,'',name,'span')
     append(b,'',hint,'kbd')
   }
+
+  // 7) 颜色与笔触/样式面板（锚定在颜色按钮正上方）
   const colors = panel('colors','rc-glass')
   const heading = append(colors,'rc-panel-title','颜色与笔触')
+  const brushModeBtn = button(heading,'color-brush','brush',labels['color-brush'],'rc-color-brush-btn')
+  append(brushModeBtn,'','刷色','span')
   button(heading,'close','close')
   const brushes = append(colors,'rc-brushes')
   for(const k of ['pen','pencil','highlighter','eraser']) button(brushes,'brush-'+k,k,labels[k])
@@ -275,42 +359,58 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   startHeadBtn.title = '循环切换起点箭头样式'
   startHeadBtn.onclick = () => dispatch('shape-style', { cycleStartHead: true })
 
-  // 更多 Excalidraw 形状弹出面板
+  // 8) 形状弹出气泡（锚定在 shape-tool 正上方）
   const shapesPanel = panel('shapes', 'rc-glass')
-  const shapesHead = append(shapesPanel, 'rc-panel-title', '更多形状')
+  const shapesHead = append(shapesPanel, 'rc-panel-title', '几何形状与便签')
   button(shapesHead, 'shapes-close', 'close', '关闭')
-  const shapeSections = [
-    ['折线与箭头（单击逐点 / 拖动两点）', [
-      ['line', '折线'], ['arrow', '折线箭头'], ['elbow-arrow', '直角折线'], ['curve-arrow', '曲线箭头'], ['polygon', '自由多边形'],
-    ]],
-    ['几何与流程图（Excalidraw 兼容）', [
-      ['rounded-rectangle', '圆角矩形'], ['triangle', '三角形'], ['parallelogram', '平行四边形'],
-      ['hexagon', '六边形'], ['star', '五角星'], ['block-arrow', '宽箭头'], ['cloud', '云朵'],
-      ['stickynote', '便签'], ['text', '自由文本'],
-    ]],
-  ]
-  for (const [secTitle, items] of shapeSections) {
-    append(shapesPanel, 'rc-shape-sec-title', secTitle)
-    const grid = append(shapesPanel, 'rc-shape-grid')
-    for (const [key, caption] of items) {
-      const b = button(grid, 'shape-pick-' + key, key, labels[key] || caption, 'rc-shape-tile')
-      append(b, 'rc-shape-caption', caption, 'span')
-    }
+  const shapeGrid = append(shapesPanel, 'rc-shape-grid')
+  for (const [key, caption] of [
+    ['rectangle', '矩形 R'], ['rounded-rectangle', '圆角矩形'], ['ellipse', '椭圆 O'], ['diamond', '菱形 D'],
+    ['triangle', '三角形'], ['parallelogram', '平行四边形'], ['hexagon', '六边形'], ['star', '五角星'],
+    ['block-arrow', '宽箭头'], ['cloud', '云朵'], ['stickynote', '便签'], ['text', '自由文本'],
+  ]) {
+    const b = button(shapeGrid, 'shape-pick-' + key, key, labels[key] || caption, 'rc-shape-tile')
+    append(b, 'rc-shape-caption', caption, 'span')
   }
-  append(shapesPanel, 'rc-shape-tip', '提示：选折线或多边形后，单击可逐点绘制，双击或 Enter 结束，Backspace 撤点；选中后可拖动顶点或中点。')
 
+  // 9) 线条与箭头弹出气泡（锚定在 connector-tool 正上方）
+  const connectorsPanel = panel('connectors', 'rc-glass')
+  const connHead = append(connectorsPanel, 'rc-panel-title', '线条与多边形')
+  button(connHead, 'conn-close', 'close', '关闭')
+  const connGrid = append(connectorsPanel, 'rc-shape-grid rc-conn-grid')
+  for (const [key, caption] of [
+    ['arrow', '箭头 A'], ['line', '折线 L'], ['elbow-arrow', '直角折线'], ['curve-arrow', '曲线箭头'], ['polygon', '多边形'],
+  ]) {
+    const b = button(connGrid, 'shape-pick-' + key, key, labels[key] || caption, 'rc-shape-tile')
+    append(b, 'rc-shape-caption', caption, 'span')
+  }
+  append(connectorsPanel, 'rc-shape-tip', '单击可逐点绘制，双击或 Enter 结束，Backspace 撤点；拖动两点则直连。')
+
+  // 10) 画笔类型迷你弹出气泡（锚定在 pen 按钮正上方）
+  const brushPop = panel('brush-pop', 'rc-glass')
+  for (const [key, caption] of [['pen','钢笔 P'],['pencil','铅笔 B'],['highlighter','荧光笔 M']]) {
+    const b = button(brushPop, 'draw-pick-' + key, key, labels[key], 'rc-brush-tile')
+    append(b, 'rc-shape-caption', caption, 'span')
+  }
+
+  // 11) 帮助弹窗
   const tips=panel('help','rc-glass')
   const tipHead=append(tips,'rc-panel-title','画布操作')
   button(tipHead,'tips-close','close','关闭')
   for (const [left,right] of [
     ['缩放 / 平移','滚轮 / 空格拖动 / 中键'],['框选 / 多选','拖空白 / Shift 点选'],
+    ['触屏多指 / 长按','划空白平移 · 长按拖动或框选 · 双指撤销 / 三指重做'],
+    ['画布内搜索 / 快速连线','Ctrl+F / Ctrl+Shift+K'],
+    ['从子画布拖出卡片','Alt 拖出移入（Alt+Shift 复制）'],
     ['折线与多边形','单击逐点 / 双击或 Enter 结束 / Backspace 撤点'],
     ['编辑折线顶点','选中后拖动顶点，拖中点插点，双击顶点删点'],
-    ['绘图 / 擦除','P 钢笔  B 铅笔  M 荧光笔  E 橡皮'],['变更颜色或笔宽','C 调色板'],
-    ['编辑笔记或折叠组','双击 / Enter'],['添加图片、媒体或笔记','拖入文件 / Ctrl+I'],
+    ['绘图 / 擦除 / 调色板','P 钢笔  B 铅笔  M 荧光笔  E 橡皮  C 样式'],
+    ['脑图：建子节点 / 兄弟节点','Tab / Enter（Shift+Enter 向上插）'],
+    ['脑图：编辑 / 浮动节点 / 方向子节点','短按 Space / F2 / Ctrl+方向 / Ctrl+Shift+方向'],
+    ['脑图：导航 / 折叠子树 / 移序 / 模式','Alt+方向 / Ctrl+/ / Alt+Shift+方向 / Alt+M'],
     ['创建连线 / 重连','拖圆点 / Shift 拖动端点'],['吸附方形或直线','按住 Shift 绘制'],
-    ['全选 / 组合','Ctrl+A / Ctrl+G'],['保存 / 另存为','Ctrl+S / Ctrl+Shift+S'],
-    ['另存为 Excalidraw MD','Ctrl+Shift+M'],
+    ['全选 / 组合 / 排列','Ctrl+A / Ctrl+G / Ctrl+Shift+L'],
+    ['保存 / 另存为 / Excalidraw MD','Ctrl+S / Ctrl+Shift+S / Ctrl+Shift+M'],
     ['退出编辑或取消操作','Esc']
   ]) {
     const row=append(tips,'rc-help-row')
@@ -320,7 +420,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   const notice=panel('notice')
   notice.setAttribute('role','status')
   let timer
-  notice.hidden=menu.hidden=tips.hidden=colors.hidden=choice.hidden=shapesPanel.hidden=true
+  notice.hidden=menu.hidden=tips.hidden=colors.hidden=choice.hidden=shapesPanel.hidden=connectorsPanel.hidden=brushPop.hidden=true
   const arrangement=createArrangement(root,dispatch,closeArrange,{append,icon,svg})
   const quick=quickSettings(root,{
     ...settings,
@@ -332,40 +432,73 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     ...historyHooks,
     close(){toggle('');historyBtn?.focus?.({preventScroll:true})},
   }) : null
-  const obstacles = [docbar,admin,count,tools,zoom,menu,colors,shapesPanel,tips,notice,quick.element]
+  const obstacles = [
+    docbar,modeSwitch,mmBar,admin,historyIsland,count,tools,zoom,
+    menu,colors,shapesPanel,connectorsPanel,brushPop,tips,notice,quick.element,
+    ...extraObstacles,
+  ]
   if (historyUi) obstacles.push(historyUi.element)
   const placement=attachPlacement(root,choice,obstacles,arrangement.element)
   const pressed = (k,v) => refs.get(k)?.setAttribute('aria-pressed',String(Boolean(v)))
-  const panes={menu,help:tips,palette:colors,shapes:shapesPanel}
+  const panes={menu,help:tips,palette:colors,shapes:shapesPanel,connectors:connectorsPanel,brushes:brushPop}
   let open='',current=null,paletteAnchor=null
-  function positionColors() {
-    if(colors.hidden)return
-    const rootRect=root.getBoundingClientRect?.()
-    if(!rootRect||!rootRect.width||!rootRect.height)return
-    const anchor=(paletteAnchor&&!paletteAnchor.closest?.('[hidden]')?paletteAnchor:null)||refs.get('palette')
-    const anchorRect=anchor?.getBoundingClientRect?.()
-    if(!anchorRect||(!anchorRect.width&&!anchorRect.height))return
-    const panelW=colors.offsetWidth||252
-    const panelH=colors.offsetHeight||360
-    const pad=12, gap=10
-    const centerX=anchorRect.left-rootRect.left+anchorRect.width/2
-    const left=Math.max(pad,Math.min(rootRect.width-panelW-pad,Math.round(centerX-panelW/2)))
-    const spaceAbove=anchorRect.top-rootRect.top-gap-pad
-    const above = spaceAbove>=Math.min(panelH,220)||anchor===refs.get('palette')
-    colors.classList.toggle('rc-colors-above', above)
-    colors.classList.toggle('rc-colors-below', !above)
-    colors.style.left=left+'px'
-    if(above){
-      colors.style.removeProperty?.('top')
-      colors.style.bottom=Math.max(pad,Math.round(rootRect.bottom-anchorRect.top+gap))+'px'
-      colors.style.maxHeight=Math.max(160,Math.round(spaceAbove))+'px'
-    }else{
-      const top=Math.max(pad,Math.min(rootRect.height-panelH-pad,Math.round(anchorRect.bottom-rootRect.top+gap)))
-      colors.style.removeProperty?.('bottom')
-      colors.style.top=top+'px'
-      colors.style.maxHeight=Math.max(160,Math.round(rootRect.height-top-pad))+'px'
+  let lastShape='rectangle', lastConnector='arrow', lastBrush='pen', currentTool='select'
+
+  function swapButtonGlyph(btn, glyphName) {
+    if (!btn || !glyphs[glyphName]) return
+    const firstSvg = btn.childNodes?.find?.(n => String(n.nodeName || n.tagName || '').toLowerCase() === 'svg')
+    const nextSvg = icon(doc, glyphName)
+    if (firstSvg && btn.insertBefore) {
+      btn.insertBefore(nextSvg, firstSvg)
+      firstSvg.remove()
+    } else if (!firstSvg) {
+      btn.append(nextSvg)
     }
   }
+
+  function positionFlyout(pane, anchorEl, fallbackWidth = 252, fallbackHeight = 240, allowBelow = false) {
+    if (!pane || pane.hidden) return
+    const rootRect = root.getBoundingClientRect?.()
+    if (!rootRect || !rootRect.width || !rootRect.height) return
+    const anchorRect = anchorEl?.getBoundingClientRect?.()
+    if (!anchorRect || (!anchorRect.width && !anchorRect.height)) return
+    const panelW = pane.offsetWidth || fallbackWidth
+    const panelH = pane.offsetHeight || fallbackHeight
+    const pad = 12, gap = 10
+    const centerX = anchorRect.left - rootRect.left + anchorRect.width / 2
+    const left = Math.max(pad, Math.min(rootRect.width - panelW - pad, Math.round(centerX - panelW / 2)))
+    const spaceAbove = anchorRect.top - rootRect.top - gap - pad
+    const above = !allowBelow || spaceAbove >= Math.min(panelH, 220) || anchorEl === refs.get('palette')
+    if (pane === colors) {
+      pane.classList.toggle('rc-colors-above', above)
+      pane.classList.toggle('rc-colors-below', !above)
+    }
+    pane.style.left = left + 'px'
+    if (above) {
+      pane.style.removeProperty?.('top')
+      pane.style.bottom = Math.max(pad, Math.round(rootRect.bottom - anchorRect.top + gap)) + 'px'
+      pane.style.maxHeight = Math.max(140, Math.round(spaceAbove)) + 'px'
+    } else {
+      const top = Math.max(pad, Math.min(rootRect.height - panelH - pad, Math.round(anchorRect.bottom - rootRect.top + gap)))
+      pane.style.removeProperty?.('bottom')
+      pane.style.top = top + 'px'
+      pane.style.maxHeight = Math.max(140, Math.round(rootRect.height - top - pad)) + 'px'
+    }
+  }
+
+  function positionOpenFlyout() {
+    if (open === 'palette') {
+      const anchor = (paletteAnchor && !paletteAnchor.closest?.('[hidden]') ? paletteAnchor : null) || refs.get('palette')
+      positionFlyout(colors, anchor, 252, 360, true)
+    } else if (open === 'shapes') {
+      positionFlyout(shapesPanel, refs.get('shape-tool'), 332, 240, false)
+    } else if (open === 'connectors') {
+      positionFlyout(connectorsPanel, refs.get('connector-tool'), 332, 160, false)
+    } else if (open === 'brushes') {
+      positionFlyout(brushPop, refs.get('pen'), 196, 76, false)
+    }
+  }
+
   function closeArrange(focus=false) {
     if(open!=='arrange')return
     toggle('')
@@ -376,8 +509,8 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     if(name==='history'&&!historyUi)return
     open = name === open ? '' : name
     for(const [key,p] of Object.entries(panes)) { p.hidden = key !== open; pressed(key, key === open) }
-    if(open==='palette') positionColors()
-    else paletteAnchor=null
+    if (open) positionOpenFlyout()
+    else paletteAnchor = null
     const expanded=open==='arrange'
     const settingsOpen=open==='settings'
     const historyOpen=open==='history'
@@ -402,12 +535,42 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       arrangement.reset()
     }
   }
+
+  // 右键点击带气泡的 Dock 按钮可直接展开选择菜单
+  for (const [btnKey, paneName] of [['shape-tool','shapes'], ['connector-tool','connectors'], ['pen','brushes']]) {
+    const el = refs.get(btnKey)
+    if (el) {
+      el.oncontextmenu = ev => {
+        ev.preventDefault()
+        ev.stopPropagation()
+        toggle(paneName)
+      }
+    }
+  }
+
   for(const [key,b] of refs) {
     b.onclick=()=>{
-      if (key==='arrange'||key==='settings'||key==='history'||key==='shapes')toggle(key)
-      else if (key==='shapes-close'||key==='close'||key==='tips-close') toggle('')
+      if (key==='arrange'||key==='settings'||key==='history') toggle(key)
+      else if (key==='shapes-close'||key==='conn-close'||key==='close'||key==='tips-close') toggle('')
+      else if (key==='mode-canvas') dispatch('mindmap-toggle', false)
+      else if (key==='mode-mindmap') dispatch('mindmap-toggle', true)
+      else if (key==='shape-tool') {
+        if (shapeTools.includes(currentTool)) toggle('shapes')
+        else { toggle(''); dispatch(lastShape) }
+      } else if (key==='connector-tool') {
+        if (connectorTools.includes(currentTool)) toggle('connectors')
+        else { toggle(''); dispatch(lastConnector) }
+      } else if (key==='pen') {
+        if (drawBrushTools.includes(currentTool)) toggle('brushes')
+        else { toggle(''); dispatch(lastBrush) }
+      }
+      else if (key.startsWith('mm-dir-')) dispatch('mindmap-direction', key.slice(7))
       else if (key.startsWith('shape-pick-')) { toggle(''); dispatch(key.slice(11)) }
-      else if (key.startsWith('color-')) dispatch('color',key==='color-reset'?null:key.slice(6))
+      else if (key.startsWith('draw-pick-')) { toggle(''); dispatch(key.slice(10)) }
+      else if (key.startsWith('color-')) {
+        if (key === 'color-brush') dispatch('color-brush')
+        else dispatch('color',key==='color-reset'?null:key.slice(6))
+      }
       else if(key==='choice-color'){ paletteAnchor=b; dispatch('palette') }
       else if(key==='palette'){ paletteAnchor=b; dispatch('palette') }
       else if(key.startsWith('menu-'))dispatch(key.slice(5))
@@ -415,6 +578,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       else dispatch(key)
     }
   }
+
   return {
     toggle,
     closeArrange,
@@ -423,11 +587,24 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     place(s,view){
       current=s
       arrangement.track(s)
-      if(open==='palette') positionColors()
+      positionOpenFlyout()
       placement.place(s,view)
     },
     get opened(){return open},
     update(s) {
+      currentTool = s.tool || 'select'
+      if (shapeTools.includes(currentTool) && currentTool !== lastShape) {
+        lastShape = currentTool
+        swapButtonGlyph(refs.get('shape-tool'), lastShape)
+      }
+      if (connectorTools.includes(currentTool) && currentTool !== lastConnector) {
+        lastConnector = currentTool
+        swapButtonGlyph(refs.get('connector-tool'), lastConnector)
+      }
+      if (drawBrushTools.includes(currentTool) && currentTool !== lastBrush) {
+        lastBrush = currentTool
+        swapButtonGlyph(refs.get('pen'), lastBrush)
+      }
       if(s.preferences)quick.update(s.preferences)
       title.textContent = s.title.replace(/\.(canvas|excalidraw(?:\.md)?)$/i,'')
       title.title = title.textContent+'.'+s.format
@@ -442,11 +619,32 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       refs.get('save').disabled=s.saving
       pressed('pin',s.pinned)
       pressed('record',s.recording)
-      for(const key of toolKeys) if(!['|','help','palette','shapes'].includes(key))
-        pressed(key,key===s.tool || key==='pen' && ['pencil','highlighter'].includes(s.tool))
-      pressed('shapes', open==='shapes' || extraShapeTools.includes(s.tool))
-      for(const key of [...extraShapeTools,'line','arrow']) pressed('shape-pick-'+key, key===s.tool)
-      for(const key of ['pen','pencil','eraser','highlighter']) pressed('brush-'+key,key===s.tool)
+      pressed('select', currentTool === 'select')
+      pressed('hand', currentTool === 'hand')
+      pressed('shape-tool', shapeTools.includes(currentTool) || open === 'shapes')
+      pressed('connector-tool', connectorTools.includes(currentTool) || open === 'connectors')
+      pressed('pen', drawBrushTools.includes(currentTool) || open === 'brushes')
+      pressed('eraser', currentTool === 'eraser')
+      pressed('palette', open === 'palette')
+      pressed('search', Boolean(s.searchOpen))
+      pressed('color-brush', Boolean(s.colorBrush))
+
+      const mmOn = Boolean(s.mindmap?.enabled)
+      pressed('mode-canvas', !mmOn)
+      pressed('mode-mindmap', mmOn)
+      modeCanvasBtn.setAttribute('aria-selected', String(!mmOn))
+      modeMindmapBtn.setAttribute('aria-selected', String(mmOn))
+      mmBar.hidden = !mmOn
+      root.classList.toggle('rc-mindmap-mode', mmOn)
+      root.classList.toggle('rc-color-brush-mode', Boolean(s.colorBrush))
+      if (mmOn) {
+        const dir = s.mindmap?.direction || 'LR'
+        for (const [k, btn] of mmDirBtns) btn.setAttribute('aria-pressed', String(k === dir))
+      }
+
+      for(const key of [...shapeTools,...connectorTools]) pressed('shape-pick-'+key, key===currentTool)
+      for(const key of drawBrushTools) pressed('draw-pick-'+key, key===currentTool)
+      for(const key of ['pen','pencil','eraser','highlighter']) pressed('brush-'+key,key===currentTool)
       const showShapeStyle = Boolean(s.shapeStyleTarget || s.isShapeTool)
       shapeStyleBox.hidden = !showShapeStyle
       if (showShapeStyle) {
@@ -478,6 +676,9 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       arrangement.update(s)
       placement.invalidate()
       refs.get('group-selection').hidden=s.selectedNodes<2
+      const foldableTarget = s.selectedNodes > 0 && !s.edge && !s.selectedInk && s.canFoldCard
+      refs.get('card-fold').hidden = !foldableTarget
+      refs.get('fit-content').hidden = !foldableTarget
       for(const key of ['front','back','duplicate']) refs.get(key).hidden=Boolean(s.edge)
       const attachment=s.target?.runeEmbed || /\.pdf(?:[#?]|$)/i.test(s.target?.file||'')
       refs.get('edit').hidden=!(s.canEdit || s.selection===1 && attachment)

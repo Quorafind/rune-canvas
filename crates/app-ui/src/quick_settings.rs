@@ -175,6 +175,7 @@ fn reset(s: &mut State) {
     s.zoom_to_pointer = true;
     s.auto_save = false;
     s.auto_save_delay = 5;
+    s.mindmap = Default::default();
     s.cancel_auto_save();
     s.scene.snap = scene::SnapSettings::default();
 }
@@ -235,9 +236,9 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
     };
     let room = h - top - ui.margin - ui.height() - 8.;
     let (pad, gap, line, heading) = if room < 460. {
-        (9., 2., 22., 24.)
+        (8., 2., 20., 22.)
     } else {
-        (12., 4., 29., 28.)
+        (12., 4., 28., 28.)
     };
     let snap = &s.scene.snap;
     col()
@@ -272,6 +273,15 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
             s.zoom_to_pointer,
             line,
             |s| s.zoom_to_pointer = !s.zoom_to_pointer,
+        ))
+        .child(toggle(
+            "settings-mindmap-mode",
+            "脑图模式",
+            "显示脑图方向控制栏与紧凑卡片尺寸（Alt+M；脑图快捷键始终直通）",
+            &icons::MINDMAP,
+            s.mindmap_config().enabled,
+            line,
+            |s| s.mindmap_toggle_mode(),
         ))
         .child(section("对齐与吸附"))
         .child(toggle(

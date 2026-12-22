@@ -120,21 +120,51 @@ pub(crate) fn curve(
 fn edges(s: &State) -> El {
     let mut wires = Shape::new();
     let mut tags = Vec::new();
+    let sel_ids: Vec<String> = if s.highlight_connected && s.scene.selected_edge().is_none() {
+        s.scene
+            .selected_indices()
+            .map(|i| s.scene.canvas.nodes()[i].id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let conn = if sel_ids.is_empty() {
+        canvas_kit::links::ConnectedSubgraph::default()
+    } else {
+        canvas_kit::links::connected_subgraph(&s.scene.canvas, &sel_ids)
+    };
+    let has_focus = !conn.outgoing_edges.is_empty() || !conn.incoming_edges.is_empty();
+    let search_edge_id = s
+        .search_hits
+        .get(s.search_index)
+        .filter(|h| s.search_open && h.kind == "edge")
+        .map(|h| h.id.as_str());
     for (i, edge) in s.scene.canvas.edges().iter().enumerate() {
         let Some(b) = s.scene.edge(i) else { continue };
         let selected = s.scene.selected_edge() == Some(i);
-        let color = if selected {
+        let focused = search_edge_id == Some(edge.id.as_str())
+            || (has_focus
+                && (conn.outgoing_edges.iter().any(|id| id == &edge.id)
+                    || conn.incoming_edges.iter().any(|id| id == &edge.id)));
+        let dimmed = has_focus && !selected && !focused;
+        let base_color = if selected || focused {
             accent()
         } else {
             tint(edge.color.as_ref(), Color::srgb(0x899d99))
         };
-        if selected {
+        let color = if dimmed {
+            base_color.alpha(0.22)
+        } else {
+            base_color
+        };
+        if selected || focused {
             let q = |pt| xy(s.camera.world_to_screen(pt));
+            let glow = if selected { 10. } else { 6. };
             if let Some(route) = s.scene.native_route(edge, b) {
                 wires = wires.stroke(
                     route.into_iter().map(q).collect::<Vec<_>>(),
-                    10.,
-                    accent().alpha(0.16),
+                    glow,
+                    accent().alpha(if selected { 0.16 } else { 0.11 }),
                 );
             } else {
                 let path = Path::new().move_to(q(b.start)).cubic_to(
@@ -142,7 +172,12 @@ fn edges(s: &State) -> El {
                     q(b.control2),
                     q(b.end),
                 );
-                wires = wires.stroke_path(&path, 10., LineCap::Round, accent().alpha(0.16));
+                wires = wires.stroke_path(
+                    &path,
+                    glow,
+                    LineCap::Round,
+                    accent().alpha(if selected { 0.16 } else { 0.11 }),
+                );
             }
         }
         let (next, pt) = crate::shapes::edge(s, wires, b, edge, color);
@@ -226,9 +261,32 @@ fn node(s: &State, i: usize) -> El {
             Color::WHITE
         });
     // 不透明的 PDF 页面和媒体可能覆盖底层描边。最后独立合成四边，不缩放或裁掉内容。
+    let search_current = s.search_open
+        && s.search_hits
+            .get(s.search_index)
+            .is_some_and(|h| h.kind == "node" && h.id == n.id);
+    let search_hit = s.search_open
+        && s.search_hits
+            .iter()
+            .any(|h| h.kind == "node" && h.id == n.id);
+    let border_color = if search_current || s.scene.mindmap_collapsed(i) {
+        accent()
+    } else if search_hit {
+        Color::srgb(0xbf713d)
+    } else {
+        normal.mix(accent(), (active + hover * 0.34).min(1.))
+    };
     let border = el().absolute(0., 0.).size(w, h).radius(radius).border(
-        1. + active + edit * 0.5,
-        normal.mix(accent(), (active + hover * 0.34).min(1.)),
+        1. + active
+            + edit * 0.5
+            + if search_current {
+                1.6
+            } else if search_hit || s.scene.mindmap_collapsed(i) {
+                0.8
+            } else {
+                0.
+            },
+        border_color,
     );
     if !group {
         frame = frame.shadow(
@@ -238,6 +296,28 @@ fn node(s: &State, i: usize) -> El {
         );
     }
     let inset = |content: El| el().size(w, h).clip_rounded(radius).child(content);
+    if !group && canvas_kit::fold::is_card_folded(n) {
+        let title = canvas_kit::fold::card_title(n);
+        let glyph = match &n.kind {
+            NodeKind::Link { .. } => &icons::LINK,
+            NodeKind::File { .. } => &icons::FILE,
+            _ => &icons::TYPE,
+        };
+        let bar = row()
+            .size(w, h)
+            .px(12. * z)
+            .gap(7. * z)
+            .items_center()
+            .child(icon(glyph, 15. * z).color(accent()))
+            .child(
+                text(title)
+                    .max_w((w - 34. * z).max(20.))
+                    .truncate()
+                    .font(TextStyle::new(13.5 * z, 580.))
+                    .color(ink()),
+            );
+        return frame.child(inset(bar)).child(border);
+    }
     if crate::embeds::special(n) {
         let frame = frame
             .child(inset(crate::embeds::view(s, i, w, h, z)))
@@ -548,9 +628,156 @@ pub fn viewport(s: &State, active: bool) -> El {
             stage = stage.child(shape.absolute(p.x as f32, p.y as f32).opacity(0.8));
         }
     }
-    let stage = stage.child(crate::drawing::layer(s)).child(overlay(s));
+    let mut stage = stage
+        .child(crate::drawing::layer(s))
+        .child(overlay(s))
+        .child(mindmap_toggles(s));
+    if let Some(ghost) = extract_ghost(s) {
+        stage = stage.child(ghost);
+    }
     if !active {
         return stage.inert();
     }
     s.nesting.composite(input::bind(stage, s), s.viewport)
+}
+
+fn extract_ghost(s: &State) -> Option<El> {
+    let drag = s.extracting.as_ref()?;
+    let z = s.camera.zoom();
+    let gw = (drag.box_rect.width * z).max(48.) as f32;
+    let gh = (drag.box_rect.height * z).max(36.) as f32;
+    let center = s.camera.world_to_screen(drag.cursor_world);
+    let gx = center.x as f32 - gw * 0.5;
+    let gy = center.y as f32 - gh * 0.5;
+    let color = if drag.outside {
+        accent()
+    } else {
+        Color::srgb(0xbf713d)
+    };
+    let count = drag.nodes.len();
+    let badge_text = if !drag.outside {
+        "拖出子画布边界以释放".into()
+    } else if drag.copy {
+        format!("复制到当前画布（{count} 项）")
+    } else {
+        format!("移出到当前画布（{count} 项）")
+    };
+    Some(
+        el().key("extract-ghost")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .inert()
+            .child(
+                el().absolute(gx, gy)
+                    .size(gw, gh)
+                    .radius(14.)
+                    .fill(if drag.outside {
+                        Color::WHITE.alpha(0.86)
+                    } else {
+                        paper().alpha(0.66)
+                    })
+                    .border(2., color)
+                    .padding(12.)
+                    .child(
+                        text(drag.title.clone())
+                            .font(TextStyle::new(13.5, 600.))
+                            .color(ink())
+                            .truncate(),
+                    ),
+            )
+            .child(
+                el().absolute((center.x as f32 - 96.).max(8.), (gy - 30.).max(8.))
+                    .h(24.)
+                    .px(10.)
+                    .radius(8.)
+                    .center()
+                    .fill(color)
+                    .child(
+                        text(badge_text)
+                            .font(TextStyle::new(12., 600.))
+                            .color(Color::WHITE),
+                    ),
+            ),
+    )
+}
+
+fn mindmap_toggles(s: &State) -> El {
+    let mut layer = el()
+        .key("mindmap-toggles")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full();
+    let mm_on = s.mindmap_config().enabled;
+    for (i, node) in s.scene.canvas.nodes().iter().enumerate() {
+        if !s.visible(i) || s.editing.index == Some(i) {
+            continue;
+        }
+        let sides = s.scene.mindmap_parent_sides(i);
+        if sides.is_empty() {
+            continue;
+        }
+        let collapsed = s.scene.mindmap_collapsed(i);
+        let hovered_or_selected =
+            mm_on || collapsed || s.scene.selected(i) || s.input.hovered == Some(i);
+        if !hovered_or_selected {
+            continue;
+        }
+        let rect = s.screen_rect(i);
+        let count = s.scene.mindmap_hidden_count(i);
+        let label = if collapsed {
+            if count > 0 {
+                format!("+{count}")
+            } else {
+                "+".into()
+            }
+        } else {
+            "−".into()
+        };
+        let pill_w = if label.len() > 2 { 28. } else { 20. };
+        let pill_h = 20.;
+        for &side in sides {
+            let (bx, by) = match side {
+                canvas_schema::Side::Right => (
+                    rect.x as f32 + rect.width as f32 + 2.,
+                    rect.y as f32 + rect.height as f32 * 0.5 - pill_h * 0.5,
+                ),
+                canvas_schema::Side::Left => (
+                    rect.x as f32 - pill_w - 2.,
+                    rect.y as f32 + rect.height as f32 * 0.5 - pill_h * 0.5,
+                ),
+                canvas_schema::Side::Bottom => (
+                    rect.x as f32 + rect.width as f32 * 0.5 - pill_w * 0.5,
+                    rect.y as f32 + rect.height as f32 + 2.,
+                ),
+                canvas_schema::Side::Top => (
+                    rect.x as f32 + rect.width as f32 * 0.5 - pill_w * 0.5,
+                    rect.y as f32 - pill_h - 2.,
+                ),
+            };
+            layer = layer.child(
+                el().key(format!("mm-toggle-{}-{:?}", node.id, side))
+                    .role("button")
+                    .label(if collapsed {
+                        "展开子树  Ctrl+/"
+                    } else {
+                        "折叠子树  Ctrl+/"
+                    })
+                    .absolute(bx, by)
+                    .size(pill_w, pill_h)
+                    .radius(10.)
+                    .center()
+                    .cursor(rune::Cursor::Pointer)
+                    .fill(if collapsed { accent() } else { Color::WHITE })
+                    .border(1.4, accent())
+                    .on_press(move |s: &mut State| s.mindmap_toggle_collapse_at(i))
+                    .child(
+                        text(label.clone())
+                            .font(TextStyle::new(11., 700.))
+                            .color(if collapsed { Color::WHITE } else { accent() }),
+                    ),
+            );
+        }
+    }
+    layer
 }

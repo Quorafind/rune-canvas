@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod drawings;
+mod kit;
 mod markdown;
 mod strokes;
 
@@ -13,6 +14,10 @@ use wasm_bindgen::prelude::*;
 pub use drawings::{
     embedded_images, excalidraw_md_json, excalidraw_md_references, from_excalidraw,
     from_excalidraw_md, is_excalidraw_md, strip_embedded_images, to_excalidraw, to_excalidraw_md,
+};
+pub use kit::{
+    KitSession, kit_auto_link, kit_connected, kit_fit_nodes, kit_fold_cards, kit_link_pair,
+    kit_mindmap_op, kit_mindmap_state, kit_resize_node, kit_search,
 };
 pub use markdown::{parse_markdown, toggle_task};
 pub use strokes::{bounds, erase, hit, make_svg, outline, remove_svg_proxy};

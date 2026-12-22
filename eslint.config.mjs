@@ -15,6 +15,7 @@ export default defineConfig([
     "examples/**",
     "obsidian/manifest.json",
     "obsidian/smoke.mjs",
+    "morz/manifest.json",
     "versions.json",
     "main.js",
     "styles.css",

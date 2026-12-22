@@ -1,5 +1,6 @@
 import {anchor,bounds,clamp,dist,contains,gridTarget,guideIndex,objectGuide,ports,rect,sides,uid,visualBounds} from './geometry.js'
 import {transform} from '../ink.js'
+import {delayCall,stopDelay} from '../timers.js'
 
 export const brushes = ['pen','pencil','highlighter','eraser']
 export const linearPrimitives = ['line','arrow','elbow-arrow','curve-arrow','polygon']
@@ -12,6 +13,17 @@ export function installGestures(s, view, api, signal) {
   const external = new Map()
   const tapLimit=420
   let blankTap=null,guard=null,rightRelease=null
+  let longPressTimer=null, menuPressTimer=null
+  let multiTap=null, pinchCarry=null, activePenId=null, lastPenTime=-1e9
+  const doc=stage.ownerDocument
+  function clearPressTimers(){
+    stopDelay(doc,longPressTimer); longPressTimer=null
+    stopDelay(doc,menuPressTimer); menuPressTimer=null
+    api.touchFeedback?.(null,'clear')
+  }
+  function triggerHaptic(){
+    try{doc?.defaultView?.navigator?.vibrate?.(12)}catch{ /* 忽略不支持震动的宿主 */ }
+  }
   function release(pointerId){
     external.get(pointerId)?.abort()
     external.delete(pointerId)
@@ -36,6 +48,7 @@ export function installGestures(s, view, api, signal) {
     }
   }
   signal.addEventListener('abort',()=>{
+    clearPressTimers()
     for(const id of external.keys())release(id)
   },{once:true})
   const screen=e=>{
@@ -46,9 +59,9 @@ export function installGestures(s, view, api, signal) {
     (e.button??0)===0&&!e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey
   const atRest=()=>!cam.vx&&!cam.vy&&!cam.speed&&(!cam.anchor||cam.target===cam.z)
   const interactive=el=>el?.isContentEditable||el?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"]),[data-interactive]')
-  const control=el=>interactive(el)||el?.closest?.('[data-fold],[data-port],[data-resize],[data-ink-resize],[data-vertex-index],[data-midpoint-index]')
+  const control=el=>interactive(el)||el?.closest?.('[data-fold],[data-card-fold],[data-mm-collapse],[data-port],[data-resize],[data-ink-resize],[data-vertex-index],[data-midpoint-index]')
   const nearby=(tap,here,time)=>tap&&time>=tap.time&&time-tap.time<=tapLimit&&
-    dist(tap.here,here)<=(tap.type==='touch'?10:6)
+    dist(tap.here,here)<=(tap.type==='touch'?18:6)
   function releaseBlank(g,e,here) {
     const prior=blankTap
     blankTap=null
@@ -237,10 +250,13 @@ export function installGestures(s, view, api, signal) {
     return true
   }
   function cancel(keepTouches=false){
+    clearPressTimers()
     blankTap=null
     guard=null
+    pinchCarry=null
     if(!keepTouches){
       touches.clear()
+      multiTap=null
       for(const id of external.keys())release(id)
     }
     const g=s.gesture
@@ -253,7 +269,40 @@ export function installGestures(s, view, api, signal) {
   }
   on('pointerdown',e=>{
     guard=null
-    if(interactive(e.target)||s.locked||s.gesture&&e.pointerType!=='touch'){
+    const pType=e.pointerType||'mouse'
+    if(pType==='pen'){
+      activePenId=e.pointerId
+      lastPenTime=e.timeStamp
+    }else if(pType==='touch'){
+      // 手写笔书写期间及落笔后 450ms 内屏蔽手掌触控防误触。
+      if(activePenId!=null||e.timeStamp-lastPenTime<450)return
+    }
+    const nextTouchMode=pType==='touch'
+    if(Boolean(s.touchMode)!==nextTouchMode){
+      s.touchMode=nextTouchMode
+      api.repaint(false)
+    }
+    const mmBtn=e.target?.closest?.('[data-mm-collapse]')
+    if(mmBtn&&e.button===0&&!s.locked){
+      e.preventDefault();e.stopPropagation?.()
+      blankTap=null
+      stage.focus({preventScroll:true})
+      view.blur()
+      api.hideMenu()
+      api.toggleMindmapCollapse?.(mmBtn.dataset.mmCollapse)
+      return
+    }
+    const cardFoldBtn=e.target?.closest?.('[data-card-fold]')
+    if(cardFoldBtn&&e.button===0&&!s.locked){
+      e.preventDefault();e.stopPropagation?.()
+      blankTap=null
+      stage.focus({preventScroll:true})
+      view.blur()
+      api.hideMenu()
+      api.toggleCardFold?.(cardFoldBtn.dataset.cardFold)
+      return
+    }
+    if(interactive(e.target)||s.locked||s.gesture&&pType!=='touch'){
       blankTap=null
       if(s.gesture)s.gesture.blank=false
       return
@@ -266,11 +315,18 @@ export function installGestures(s, view, api, signal) {
     api.hideMenu()
     cam.stop()
     capture(e)
-    if(e.pointerType==='touch'){
-      touches.set(e.pointerId,here)
+    if(pType==='touch'){
+      touches.set(e.pointerId,{x:here.x,y:here.y,startX:here.x,startY:here.y,startTime:e.timeStamp})
+      if(touches.size===1){
+        multiTap={peak:1,startTime:e.timeStamp,moved:false,canceled:false}
+      }else if(multiTap){
+        multiTap.peak=Math.max(multiTap.peak,touches.size)
+        if(e.timeStamp-multiTap.startTime>260)multiTap.canceled=true
+      }
       if(touches.size>=2) {
         cancel(true)
-        s.gesture={kind:'pinch',...pinch()}
+        const p=pinch()
+        s.gesture={kind:'pinch',...p,time:e.timeStamp,vx:0,vy:0,moved:false}
         return
       }
     }
@@ -308,14 +364,16 @@ export function installGestures(s, view, api, signal) {
         return
       }
     }
-    const g={id:e.pointerId,origin:here,start:at,to:at,previous:here,time:e.timeStamp,before:s.board}
+    const isTouch=pType==='touch'
+    const g={id:e.pointerId,origin:here,start:at,to:at,previous:here,time:e.timeStamp,before:s.board,pointerType:pType,clientX:e.clientX,clientY:e.clientY}
     s.gesture=g
     if(s.space||s.tool==='hand'||e.button===1||e.button===2) {
       g.kind='pan'
+      if(s.space)s.spacePanned=true
       if(e.button===2)g.right=e
     } else if(s.tool==='eraser'||e.button===5) {
       g.kind='erase';api.clear()
-      const next=ink.erase(s.strokes,at,Math.max(s.width/2,4/cam.z),e.shiftKey)
+      const next=ink.erase(s.strokes,at,Math.max(s.width/2,(isTouch?10:4)/cam.z),e.shiftKey)
       if(next!==s.strokes)s.board={...s.board,runeInk:next}
     } else if(brushes.includes(s.tool)){
       g.kind='draw';api.clear()
@@ -348,15 +406,74 @@ export function installGestures(s, view, api, signal) {
     } else if(e.target.dataset.inkResize!=null) {
       g.kind='ink-size'
     } else if(e.target.closest('[data-edge]')) {
-      api.clear();s.edge=e.target.closest('[data-edge]').dataset.edge
-      g.kind='edge'
+      const edgeId=e.target.closest('[data-edge]').dataset.edge
+      if(s.colorBrush&&s.tool==='select'&&e.button===0){
+        api.brushTarget?.(null,edgeId)
+        g.kind='noop'
+      }else{
+        api.clear();s.edge=edgeId
+        g.kind='edge'
+        if(isTouch){
+          longPressTimer=delayCall(doc,()=>{
+            if(s.gesture!==g||g.moved||touches.size>1)return
+            triggerHaptic()
+            clearPressTimers()
+            s.gesture=null
+            api.context?.({clientX:g.clientX,clientY:g.clientY,target:e.target},g.start)
+          },460)
+        }
+      }
     } else {
-      const st=ink.hit(s.strokes,at,5/cam.z)
+      const st=ink.hit(s.strokes,at,(isTouch?12:5)/cam.z)
       const node=st==null?view.hit(at):null
       const id=st??node?.id, selection=st==null?s.selected:s.selectedInk
       s.edge=null
       if(e.target.closest('[data-fold]')){
         g.kind='fold';api.fold(e.target.closest('[data-fold]').dataset.fold)
+      } else if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.button===0&&s.tool==='select'&&!s.space&&st==null&&node){
+        const extracted=api.probeNestedCard?.(node.id,e.clientX,e.clientY)
+        if(extracted){
+          Object.assign(g,{
+            kind:'extract',
+            sourceCanvasId:node.id,
+            sourceRect:s.display(node),
+            payload:extracted,
+            copy:Boolean(e.shiftKey),
+            outside:false,
+          })
+        }else{
+          if(!e.shiftKey&&!selection.has(id))api.clear()
+          selection.add(id)
+          g.kind='move'
+          g.members=api.members()
+          g.dragInk=new Set(s.selectedInk)
+        }
+      } else if(id!=null&&st==null&&node&&s.colorBrush&&s.tool==='select'&&e.button===0){
+        api.brushTarget?.(node,null)
+        g.kind='noop'
+      } else if(id!=null&&isTouch&&!selection.has(id)){
+        // 移动端防误拖策略：未选中卡片快速划过=平移画布；短按=选中；长按 260ms 武装后可拖动（子画布内卡牌支持直接拖出）；持续长按 540ms 出上下文菜单。
+        Object.assign(g,{kind:'touch-node',targetId:id,targetNode:node,targetStroke:st,armed:false,extracted:null,targetEl:e.target})
+        longPressTimer=delayCall(doc,()=>{
+          if(s.gesture!==g||g.moved||touches.size>1)return
+          g.armed=true
+          triggerHaptic()
+          api.touchFeedback?.(g.origin,'armed')
+          const extracted=st==null&&node?api.probeNestedCard?.(node.id,g.clientX,g.clientY):null
+          if(extracted){
+            g.extracted=extracted
+          }else{
+            api.clear()
+            selection.add(id)
+            api.repaint()
+          }
+          menuPressTimer=delayCall(doc,()=>{
+            if(s.gesture!==g||g.moved||touches.size>1)return
+            clearPressTimers()
+            s.gesture=null
+            api.context?.({clientX:g.clientX,clientY:g.clientY,target:g.targetEl},g.start)
+          },280)
+        },260)
       } else if(id!=null){
         if(!e.shiftKey&&!selection.has(id))api.clear()
         if(e.shiftKey&&selection.has(id)) { selection.delete(id);g.kind='toggle' }
@@ -369,7 +486,43 @@ export function installGestures(s, view, api, signal) {
           if(groups.length)for(const stroke of s.strokes){
             if(groups.some(n=>contains(n,ink.bounds(stroke))))g.dragInk.add(stroke.id)
           }
+          if(isTouch){
+            const extracted=st==null&&node?api.probeNestedCard?.(node.id,g.clientX,g.clientY):null
+            longPressTimer=delayCall(doc,()=>{
+              if(s.gesture!==g||g.moved||touches.size>1)return
+              triggerHaptic()
+              if(extracted){
+                api.touchFeedback?.(g.origin,'armed')
+                g.pendingExtract=extracted
+                menuPressTimer=delayCall(doc,()=>{
+                  if(s.gesture!==g||g.moved||touches.size>1)return
+                  clearPressTimers()
+                  s.gesture=null
+                  api.context?.({clientX:g.clientX,clientY:g.clientY,target:e.target},g.start)
+                },280)
+              }else{
+                clearPressTimers()
+                s.gesture=null
+                api.context?.({clientX:g.clientX,clientY:g.clientY,target:e.target},g.start)
+              }
+            },extracted?300:460)
+          }
         }
+      } else if(isTouch){
+        // 移动端空白处：单指直接划过=惯性平移画布；长按 320ms 武装后拖动=框选；继续按住 240ms=弹出空白上下文菜单。
+        Object.assign(g,{kind:'touch-blank',blank:mayTap&&!control(e.target)&&!e.target.closest('.rc-node'),armed:false,old:new Set(s.selected),oldInk:new Set(s.selectedInk),targetEl:e.target})
+        longPressTimer=delayCall(doc,()=>{
+          if(s.gesture!==g||g.moved||touches.size>1)return
+          g.armed=true
+          triggerHaptic()
+          api.touchFeedback?.(g.origin,'armed')
+          menuPressTimer=delayCall(doc,()=>{
+            if(s.gesture!==g||g.moved||touches.size>1)return
+            clearPressTimers()
+            s.gesture=null
+            api.context?.({clientX:g.clientX,clientY:g.clientY,target:g.targetEl},g.start)
+          },240)
+        },320)
       } else {
         g.kind='marquee'
         g.blank=mayTap&&!control(e.target)&&!e.target.closest('.rc-node')
@@ -492,22 +645,97 @@ export function installGestures(s, view, api, signal) {
     if(updated)g.guides=e.altKey||s.preferences?.smartGuides===false?null:{box:updated}
   }
   function move(e,releasing=false) {
+    if(e.pointerType==='pen')lastPenTime=e.timeStamp
+    const here=screen(e), p=cam.world(here)
+    if(!s.gesture&&pinchCarry&&e.pointerType==='touch'&&pinchCarry.id===e.pointerId&&!releasing){
+      const origin=pinchCarry.pos
+      if(dist(origin,here)>3){
+        pinchCarry=null
+        s.gesture={id:e.pointerId,kind:'pan',origin,previous:origin,start:cam.world(origin),to:p,time:e.timeStamp,moved:true,pointerType:'touch',fromPinch:true}
+      }
+    }
     const g=s.gesture
     if(!g)return
-    const here=screen(e), p=cam.world(here)
-    if(e.pointerType==='touch'&&touches.has(e.pointerId))touches.set(e.pointerId,here)
+    if(e.pointerType==='touch'&&touches.has(e.pointerId)){
+      const entry=touches.get(e.pointerId)
+      entry.x=here.x; entry.y=here.y
+      if(multiTap&&Math.hypot(here.x-entry.startX,here.y-entry.startY)>16)multiTap.moved=true
+    }
     if(g.kind==='pinch'){
       if(touches.size<2)return
       const a=pinch()
+      const dt=clamp((e.timeStamp-g.time)/1000,.003,.15)
+      const dx=a.center.x-g.center.x, dy=a.center.y-g.center.y
+      if(Math.hypot(dx,dy)>3||Math.abs(a.span-g.span)>4)g.moved=true
       if(s.preferences?.zoomToPointer!==false){
-        cam.x+=a.center.x-g.center.x;cam.y+=a.center.y-g.center.y
+        cam.x+=dx;cam.y+=dy
       }
+      const alpha=1-Math.exp(-dt/.035)
+      g.vx=(g.vx||0)*(1-alpha)+alpha*clamp(dx/dt,-3600,3600)
+      g.vy=(g.vy||0)*(1-alpha)+alpha*clamp(dy/dt,-3600,3600)
       cam.zoom(zoomAnchor(a.center),a.span/g.span,true)
-      Object.assign(g,a);api.repaint(false)
+      Object.assign(g,a,{time:e.timeStamp})
+      api.repaint(false)
       return
     }
     if(g.id!==e.pointerId)return
-    g.moved ||= dist(g.origin,here)>2.5
+    const slop=g.pointerType==='touch'?6:2.5
+    const newlyMoved=!g.moved&&dist(g.origin,here)>slop
+    g.moved ||= newlyMoved
+    if(newlyMoved){
+      clearPressTimers()
+      if(g.kind==='move'&&g.pendingExtract){
+        const node=s.nodes.find(n=>n.id===g.targetId)||view.hit(g.start)
+        if(node){
+          Object.assign(g,{
+            kind:'extract',
+            sourceCanvasId:node.id,
+            sourceRect:s.display(node),
+            payload:g.pendingExtract,
+            copy:Boolean(e.shiftKey),
+            outside:false,
+          })
+          delete g.pendingExtract
+        }
+      }else if(g.kind==='touch-node'){
+        if(g.armed){
+          if(g.extracted){
+            Object.assign(g,{
+              kind:'extract',
+              sourceCanvasId:g.targetNode.id,
+              sourceRect:s.display(g.targetNode),
+              payload:g.extracted,
+              copy:Boolean(e.shiftKey),
+              outside:false,
+            })
+          }else{
+            g.kind='move'
+            g.members=api.members()
+            g.dragInk=new Set(s.selectedInk)
+            const groups=s.nodes.filter(n=>n.type==='group'&&s.selected.has(n.id))
+            if(groups.length)for(const stroke of s.strokes){
+              if(groups.some(n=>contains(n,ink.bounds(stroke))))g.dragInk.add(stroke.id)
+            }
+          }
+        }else{
+          // 未武装快速划过卡片 → 防误拖直接切换为丝滑画布平移。
+          g.kind='pan'
+          g.previous=g.origin
+          g.time=e.timeStamp
+        }
+      }else if(g.kind==='touch-blank'){
+        if(g.armed){
+          api.clear()
+          g.kind='marquee'
+          g.old=new Set()
+          g.oldInk=new Set()
+        }else{
+          g.kind='pan'
+          g.previous=g.origin
+          g.time=e.timeStamp
+        }
+      }
+    }
     if(g.kind==='pan'){
       if(g.right&&!g.moved)return
       const dt=clamp((e.timeStamp-g.time)/1000,.003,.15)
@@ -522,9 +750,13 @@ export function installGestures(s, view, api, signal) {
       for(const event of samples?.length?samples:[e])ink.push(sample(event))
       return
     } else if(g.kind==='erase') {
-      const next=ink.erase(s.strokes,p,Math.max(s.width/2,4/cam.z),e.shiftKey,g.to)
+      const next=ink.erase(s.strokes,p,Math.max(s.width/2,(g.pointerType==='touch'?10:4)/cam.z),e.shiftKey,g.to)
       if(next!==s.strokes)s.board={...s.board,runeInk:next}
     } else if(g.kind==='wire')updateWire(g,p,e,releasing)
+    else if(g.kind==='extract') {
+      g.copy=Boolean(e.shiftKey)
+      g.outside=Boolean(g.moved&&!contains(g.sourceRect,p))
+    }
     else if(g.moved) {
       if(g.kind==='marquee'){
         g.marquee=rect(g.start,p)
@@ -536,7 +768,7 @@ export function installGestures(s, view, api, signal) {
       else if(['move','resize','ink-size'].includes(g.kind)) sizeOrMove(g,p,e)
     }
     g.to=p
-    api.repaint(g.kind!=='pan'&&g.kind!=='wire')
+    api.repaint(g.kind!=='pan'&&g.kind!=='wire'&&g.kind!=='extract'&&g.kind!=='touch-node'&&g.kind!=='touch-blank')
   }
   on('pointermove',e=>{
     if(blankTap&&!s.gesture&&!nearby(blankTap,screen(e),e.timeStamp))blankTap=null
@@ -551,23 +783,60 @@ export function installGestures(s, view, api, signal) {
   })
   on('pointerleave',()=>ink.cursor(null))
   function up(e){
+    clearPressTimers()
+    if(e.pointerType==='pen'){
+      if(activePenId===e.pointerId)activePenId=null
+      lastPenTime=e.timeStamp
+    }
     release(e.pointerId)
     const wasTouch=touches.delete(e.pointerId)
     const g=s.gesture
+    if(wasTouch&&touches.size===0){
+      pinchCarry=null
+      const tap=multiTap
+      multiTap=null
+      if(tap&&tap.peak>=2&&!tap.moved&&!tap.canceled&&e.timeStamp-tap.startTime<=320){
+        s.gesture=null
+        guard={here:screen(e),time:e.timeStamp,type:e.pointerType}
+        if(tap.peak===2)api.touchUndo?.()
+        else api.touchRedo?.()
+        api.repaint()
+        return
+      }
+    }
     if(wasTouch&&(!g||g.kind==='pinch'))guard={here:screen(e),time:e.timeStamp,type:e.pointerType}
     if(!g)return
     const here=screen(e)
     if(g.kind==='pinch'){
-      // 捏合直接修改相机，无惯性帧时也须通知媒体层提交停稳后的清晰图像。
-      if(touches.size<2){s.gesture=null;api.repaint(false)}
+      if(touches.size===1&&g.moved){
+        // 先立即结束捏合并通知媒体层补齐最终清晰度；若剩余单指随后继续拖动再无缝衔接为平移。
+        const [[remainId, remain]]=[...touches.entries()]
+        pinchCarry={id:remainId,pos:{x:remain.x,y:remain.y}}
+        s.gesture=null
+        api.repaint(false)
+        return
+      }
+      if(touches.size<2){
+        pinchCarry=null
+        if(g.moved&&e.timeStamp-g.time<90){cam.vx=g.vx||0;cam.vy=g.vy||0}
+        s.gesture=null
+        api.repaint(false)
+      }
       return
     }
     if(g.id!==e.pointerId)return
     if(g.kind!=='pan' || dist(here,g.previous)>0)move(e,true)
-    const create=g.kind==='marquee'&&releaseBlank(g,e,here)
+    const create=(g.kind==='marquee'||g.kind==='touch-blank')&&releaseBlank(g,e,here)
+    if(g.kind==='touch-blank'&&!g.moved){
+      api.clear()
+    }else if(g.kind==='touch-node'&&!g.moved){
+      api.clear()
+      if(g.targetStroke!=null)s.selectedInk.add(g.targetStroke)
+      else if(g.targetId!=null)s.selected.add(g.targetId)
+    }
     // Electron 可能不派发 dblclick，也可能在新卡片已获焦后才派发。
     // 仅普通节点和连线的点击继续交给原生双击编辑。
-    if(g.moved||!plain(e)||g.kind!=='move'&&g.kind!=='edge'){
+    if(g.moved||!plain(e)||!['move','edge','touch-node'].includes(g.kind)){
       guard={here,time:e.timeStamp,type:e.pointerType}
     }
     if(g.kind==='pan'){
@@ -601,6 +870,12 @@ export function installGestures(s, view, api, signal) {
         void api.edit?.(created)
         return
       }
+    }else if(g.kind==='extract'){
+      const finished=g.outside?{...g}:null
+      s.gesture=null
+      if(finished)void api.completeExtract?.(finished)
+      api.repaint()
+      return
     }else if(g.kind==='wire'&&g.moved&&g.magnet&&g.magnet.id!==g.fixed) {
       const edge=g.edge?{...g.edge}:{id:uid(),fromNode:g.fixed,fromSide:g.side}
       edge[g.end+'Node']=g.magnet.id;edge[g.end+'Side']=g.magnet.side
@@ -615,8 +890,12 @@ export function installGestures(s, view, api, signal) {
     api.repaint()
   }
   function abort(e) {
+    clearPressTimers()
+    if(e.pointerType==='pen'&&activePenId===e.pointerId)activePenId=null
     release(e.pointerId)
     touches.delete(e.pointerId)
+    if(pinchCarry?.id===e.pointerId||touches.size===0)pinchCarry=null
+    if(touches.size===0)multiTap=null
     if(s.gesture?.id===e.pointerId || s.gesture?.kind==='pinch' && touches.size<2)cancel()
   }
   on('pointerup',up)

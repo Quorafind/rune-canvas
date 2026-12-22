@@ -1,5 +1,5 @@
 // 三端采用相同的交互语义。浏览器和 Obsidian 各自绘制菜单（均支持子菜单）。
-export function canvasMenuItems({edge,target,count,groups,canPaste,canEdit,vault,canReveal},invoke) {
+export function canvasMenuItems({edge,target,count,groups,canPaste,canEdit,vault,canReveal,mindmap},invoke) {
   const item=(title,icon,key,flags={})=>({title,icon,run:()=>invoke(key,flags.value),...flags})
   const group=(title,icon,submenu)=>({title,icon,submenu})
   const remove=item('删除所选','trash-2','delete',{danger:true})
@@ -24,6 +24,19 @@ export function canvasMenuItems({edge,target,count,groups,canPaste,canEdit,vault
       item('PDF 页面','file-text','pdf'),
     ]),
     null,
+    group('脑图模式','git-fork',[
+      item(mindmap?.enabled?'关闭脑图模式':'开启脑图模式','git-fork','mindmap-toggle'),
+      item('一键整理脑图布局','workflow','mindmap-layout'),
+      item('导出脑图为 Markdown 大纲','file-text','mindmap-export-md'),
+    ]),
+    group('画布工具','layers',[
+      item('画布内搜索 (Ctrl+F)','scan','search'),
+      item('按双链自动连线','link','auto-link'),
+      null,
+      item('折叠全部卡片','list-checks','card-fold-all'),
+      item('展开全部卡片','list-checks','card-expand-all'),
+    ]),
+    null,
     item('粘贴','clipboard-paste','paste',{disabled:!canPaste}),
     item('全部选择','scan','select-all'),
     item('适合窗口','maximize','fit'),
@@ -34,6 +47,33 @@ export function canvasMenuItems({edge,target,count,groups,canPaste,canEdit,vault
     vault&&/\.base$/i.test(target?.file)?'打开 Bases 数据库':'编辑','pencil','edit'))
   if((canReveal||vault)&&count===1&&target?.type==='file'&&target.file){
     menu.push(item('在文件列表中显示','folder-search','reveal-file',{value:target.file}))
+  }
+  if(count===1&&target&&target.type!=='group'){
+    const mmOps=[
+      item('创建子节点 (Tab)','git-fork','mindmap-child'),
+      ...(mindmap?.hasParent?[item('创建兄弟节点 (Enter)','plus','mindmap-sibling')]:[]),
+      ...(mindmap?.hasChildren?[
+        item(mindmap.collapsed?'展开子树 (Ctrl+/)':'折叠子树 (Ctrl+/)','list-checks','mindmap-collapse'),
+        item('选中整棵子树','scan','mindmap-select-subtree'),
+      ]:[]),
+      null,
+      item('重新整理脑图布局','layout-grid','mindmap-layout'),
+      ...(mindmap?.canSplitHeadings?[item('按 Markdown 标题拆分为脑图','workflow','mindmap-split-headings')]:[]),
+      item('导出子树为 Markdown 大纲','file-text','mindmap-export-md',{value:'subtree'}),
+    ]
+    menu.push(group('脑图操作','git-fork',mmOps))
+    menu.push(group('卡片增强','layers',[
+      item(target.runeFolded?'展开此卡片':'折叠此卡片','list-checks','card-fold'),
+      item('贴合内容尺寸','maximize','fit-content'),
+      item('连接到画布节点… (Ctrl+Shift+K)','link','quick-link'),
+      item('按双链自动连线','link','auto-link'),
+    ]))
+  } else if(count>1&&!groups) {
+    menu.push(group('批量卡片增强','layers',[
+      item('折叠 / 展开所选卡片','list-checks','card-fold'),
+      item('贴合内容尺寸','maximize','fit-content'),
+      item('按双链自动连线','link','auto-link'),
+    ]))
   }
   if(count===1&&target?.excalidraw&&['line','arrow'].includes(target.excalidraw.type)){
     const raw=target.excalidraw

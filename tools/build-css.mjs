@@ -9,6 +9,7 @@ const CSS_MODULES = [
   'embedded-editor',
   'embedded',
   'arrange',
+  'mindmap',
   'quick-settings',
   'history',
   'nested',

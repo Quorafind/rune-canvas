@@ -158,6 +158,8 @@ impl Change {
                 if let Some(marks) = groups {
                     let next = mem::replace(marks.as_mut(), scene.marks(Some));
                     scene.install_marks(next);
+                } else {
+                    scene.update_owners();
                 }
             }
             Self::ReplaceCanvas { canvas, marks } => {
@@ -183,6 +185,7 @@ impl Change {
             }
             Self::Edges { edit, selected } => {
                 edit.flip(&mut scene.canvas.edges);
+                scene.update_owners();
                 mem::swap(selected, &mut scene.selected_edge);
                 if let Some(i) = scene.selected_edge.take() {
                     scene.select_edge(i);
@@ -267,12 +270,28 @@ impl Scene {
 
     /// 用历史快照整体替换画布，整次替换作为一个可撤销步骤。
     pub fn replace_canvas(&mut self, canvas: Canvas) -> bool {
+        self.replace_canvas_with_selection(canvas, &[])
+    }
+
+    /// 整体替换画布并选中指定节点 ID 集合，供脑图原子编辑与历史回档共用。
+    pub fn replace_canvas_with_selection(
+        &mut self,
+        canvas: Canvas,
+        selected_ids: &[String],
+    ) -> bool {
         if self.dragging() || self.canvas == canvas || canvas.validate().is_err() {
             return false;
         }
+        let selected: Selection = selected_ids
+            .iter()
+            .filter_map(|id| canvas.nodes().iter().position(|n| n.id == *id))
+            .collect();
         self.commit(Change::ReplaceCanvas {
             canvas: Box::new(canvas),
-            marks: Box::new(Marks::default()),
+            marks: Box::new(Marks {
+                selected,
+                ..Marks::default()
+            }),
         })
     }
 
