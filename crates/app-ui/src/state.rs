@@ -85,10 +85,23 @@ enum AutoSaveMark {
     Since(f64),
 }
 
+#[derive(Clone)]
+pub struct PendingWire {
+    pub from_id: String,
+    pub from_side: canvas_schema::Side,
+    pub to_side: canvas_schema::Side,
+    pub world: Point,
+}
+
 pub struct State {
     pub title: String,
     pub nesting: crate::nested::Nesting,
     pub extracting: Option<crate::nested::ExtractDrag>,
+    pub inject_target: Option<crate::nested::InjectTarget>,
+    pub alt_hover: Option<crate::nested::AltHover>,
+    pub alt_down: bool,
+    pub shift_down: bool,
+    pub pending_wire: Option<PendingWire>,
     pub embed_editor: Option<crate::embed_editor::Editor>,
     pub diagrams: crate::diagrams::Diagrams,
     pub pages: crate::pages::Pages,
@@ -227,6 +240,11 @@ impl State {
             title,
             nesting: Default::default(),
             extracting: None,
+            inject_target: None,
+            alt_hover: None,
+            alt_down: false,
+            shift_down: false,
+            pending_wire: None,
             embed_editor: None,
             diagrams: Default::default(),
             pages: Default::default(),
@@ -396,6 +414,9 @@ impl State {
         self.nesting.finish_animation();
         self.nesting.clear_previews();
         self.extracting = None;
+        self.inject_target = None;
+        self.alt_hover = None;
+        self.pending_wire = None;
         self.context_menu = None;
         self.pages.update(Vec::new());
         self.diagrams.update(Vec::new());
@@ -754,6 +775,52 @@ impl State {
         self.context_menu.map(|p| self.camera.screen_to_world(p))
     }
 
+    pub(crate) fn add_node_maybe_wired(&mut self, mut node: Node, behind: bool) -> usize {
+        if let Some(pw) = self.pending_wire.take()
+            && self.scene.index_of(&pw.from_id).is_some()
+        {
+            let w = node.width as f64;
+            let h = node.height as f64;
+            let (cx, cy) = match pw.to_side {
+                canvas_schema::Side::Left => (pw.world.x + w * 0.5, pw.world.y),
+                canvas_schema::Side::Right => (pw.world.x - w * 0.5, pw.world.y),
+                canvas_schema::Side::Top => (pw.world.x, pw.world.y + h * 0.5),
+                canvas_schema::Side::Bottom => (pw.world.x, pw.world.y - h * 0.5),
+            };
+            node.x = (cx - w * 0.5).round() as i64;
+            node.y = (cy - h * 0.5).round() as i64;
+            let new_id = node.id.clone();
+            let mut next = self.scene.canvas.clone();
+            if behind {
+                next.nodes_mut().insert(0, node);
+            } else {
+                next.nodes_mut().push(node);
+            }
+            let mut eseq = next.edges().len() + 1;
+            let edge_id = loop {
+                let candidate = format!("edge-{eseq}");
+                eseq += 1;
+                if !next.edges().iter().any(|e| e.id == candidate) {
+                    break candidate;
+                }
+            };
+            let mut edge = canvas_schema::Edge::new(edge_id, pw.from_id, new_id.clone());
+            edge.from_side = Some(pw.from_side);
+            edge.to_side = Some(pw.to_side);
+            next.edges_mut().push(edge);
+            self.scene
+                .replace_canvas_with_selection(next, std::slice::from_ref(&new_id));
+            return self.scene.index_of(&new_id).unwrap_or(0);
+        }
+        if behind {
+            self.input = Input::default();
+            self.editing.emphasis.clear();
+            self.scene.add_group(node)
+        } else {
+            self.scene.add(node)
+        }
+    }
+
     pub(crate) fn add_at(&mut self, group: bool, at: Point, tx: &mut Tx) {
         if !self.ready || self.scene.dragging() {
             return;
@@ -789,13 +856,7 @@ impl State {
             height,
             kind,
         );
-        let index = if group {
-            self.input = Input::default();
-            self.editing.emphasis.clear();
-            self.scene.add_group(node)
-        } else {
-            self.scene.add(node)
-        };
+        let index = self.add_node_maybe_wired(node, group);
         self.commit(true, false);
         if !group {
             self.begin_edit(index, 0, tx);

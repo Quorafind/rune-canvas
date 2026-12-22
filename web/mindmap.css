@@ -10,21 +10,21 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: calc(20 * var(--rc-unit, 1px));
-  height: calc(20 * var(--rc-unit, 1px));
-  padding: 0 calc(5 * var(--rc-unit, 1px));
+  min-width: min(30px, calc(20 * var(--rc-unit, 1px)));
+  height: min(30px, calc(20 * var(--rc-unit, 1px)));
+  padding: 0 min(8px, calc(5 * var(--rc-unit, 1px)));
   border-radius: 999px;
-  border: calc(1.4 * var(--rc-unit, 1px)) solid var(--rc-accent);
+  border: min(2.2px, calc(1.4 * var(--rc-unit, 1px))) solid var(--rc-accent);
   background: var(--rc-card, #ffffff);
   color: var(--rc-accent);
-  font-size: calc(11 * var(--rc-unit, 1px));
+  font-size: min(16px, calc(11 * var(--rc-unit, 1px)));
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   z-index: 4;
   pointer-events: auto;
-  box-shadow: 0 calc(2 * var(--rc-unit, 1px)) calc(6 * var(--rc-unit, 1px)) rgba(0, 0, 0, .14);
+  box-shadow: 0 min(3px, calc(2 * var(--rc-unit, 1px))) min(9px, calc(6 * var(--rc-unit, 1px))) rgba(0, 0, 0, .14);
   opacity: 0;
   transition: opacity .14s ease, transform .14s ease, background .14s ease, color .14s ease;
 }

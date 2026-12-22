@@ -128,6 +128,13 @@ impl Ink {
         self.gesture.is_some()
     }
 
+    pub fn moving_strokes(&self) -> bool {
+        matches!(
+            self.gesture,
+            Some((Operation::Transform { resize: false, .. }, _))
+        )
+    }
+
     pub fn begin(
         &mut self,
         brush: Brush,
@@ -378,6 +385,58 @@ impl Ink {
             keep
         });
         self.clear_selection();
+        self.commit(before)
+    }
+
+    /// 按索引批量移除笔迹并清空选区，作为一个可撤销步骤。
+    pub fn remove_indices(&mut self, indices: &[usize]) -> bool {
+        if self.dragging() || indices.is_empty() {
+            return false;
+        }
+        let remove: BTreeSet<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| i < self.current.strokes.len())
+            .collect();
+        if remove.is_empty() {
+            return false;
+        }
+        let before = self.current.clone();
+        let mut i = 0;
+        self.current.strokes.retain(|_| {
+            let keep = !remove.contains(&i);
+            i += 1;
+            keep
+        });
+        self.clear_selection();
+        self.commit(before)
+    }
+
+    /// 追加外部笔迹并设为当前选区（如跨子画布移出），作为一个可撤销步骤。
+    pub fn append_strokes_selected(&mut self, strokes: Vec<Stroke>) -> bool {
+        if self.dragging() || strokes.is_empty() {
+            return false;
+        }
+        let before = self.current.clone();
+        let mut existing: std::collections::HashSet<String> = self
+            .current
+            .strokes
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        self.clear_selection();
+        for mut stroke in strokes {
+            if stroke.id.is_empty() || existing.contains(&stroke.id) {
+                let mut id = next_id(&mut self.sequence);
+                while existing.contains(&id) {
+                    id = next_id(&mut self.sequence);
+                }
+                Arc::make_mut(&mut stroke.data).id = id;
+            }
+            existing.insert(stroke.id.clone());
+            self.current.selected.insert(self.current.strokes.len());
+            self.current.strokes.push(stroke);
+        }
         self.commit(before)
     }
 

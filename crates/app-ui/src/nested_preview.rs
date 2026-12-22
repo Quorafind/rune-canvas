@@ -42,15 +42,54 @@ impl Projection {
     }
 }
 
-/// 将预览容器内局部坐标反算到子画布世界坐标并命中可见卡片。
-pub fn hit_preview(board: &Board, w: f32, h: f32, local: Point) -> Option<usize> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewHit {
+    Node(usize),
+    Stroke(usize),
+}
+
+/// 命中子画布预览内笔迹或卡片，同时返回其在预览容器内的局部投影矩形与预览缩放比。
+pub fn hit_preview_with_rect(
+    board: &Board,
+    w: f32,
+    h: f32,
+    local: Point,
+) -> Option<(PreviewHit, Rect, f64)> {
     let scale = board.scale(w, h);
     if !(scale > 0. && scale.is_finite() && w > 0. && h > 0.) {
         return None;
     }
     let proj = Projection::new(board.bounds, w, h, scale);
     let world = proj.world(local);
-    board.scene.hit_at(world, scale)
+    let (hit, r) = if let Some(si) = board.document.ink.hit(world, 8. / scale) {
+        (PreviewHit::Stroke(si), board.document.ink.strokes()[si].bounds())
+    } else {
+        let idx = board.scene.hit_at(world, scale)?;
+        (PreviewHit::Node(idx), board.scene.rect(idx))
+    };
+    let tl = proj.screen(Point::new(r.x, r.y));
+    let br = proj.screen(Point::new(r.x + r.width, r.y + r.height));
+    let local_rect = Rect::new(
+        tl.x,
+        tl.y,
+        (br.x - tl.x).max(4.),
+        (br.y - tl.y).max(4.),
+    );
+    Some((hit, local_rect, scale))
+}
+
+/// 将预览容器内局部坐标转换为子画布世界坐标，并返回当前预览缩放比。
+pub fn screen_to_child_world(board: &Board, w: f32, h: f32, local: Point) -> Option<(Point, f64)> {
+    let scale = board.scale(w, h);
+    if !(scale > 0. && scale.is_finite() && w > 0. && h > 0.) {
+        return None;
+    }
+    let proj = Projection::new(board.bounds, w, h, scale);
+    let clamped = Point::new(
+        local.x.clamp(0., f64::from(w)),
+        local.y.clamp(0., f64::from(h)),
+    );
+    Some((proj.world(clamped), scale))
 }
 
 fn xy(p: Point) -> [f32; 2] {

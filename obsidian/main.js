@@ -687,7 +687,7 @@ class CanvasView extends ItemView {
       openBase: node=>openBase(this,node),
       mountBase: (parent,node)=>mountBase(this,parent,node),
       mountNote: (parent,node,initial,hooks)=>mountNativeNote(this,parent,node,initial,hooks),
-      contextMenu:(event,items)=>showCanvasMenu(this.app,event,items),
+      contextMenu:(event,items,onClose)=>showCanvasMenu(this.app,event,items,onClose),
       preferences: this.plugin.preferences,
       openSettings: () => this.plugin.openSettings(),
       onManualSave: () => {

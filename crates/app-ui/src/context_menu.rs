@@ -128,6 +128,17 @@ impl Item {
 
 fn items(s: &State) -> Vec<Item> {
     use Action::*;
+    if s.pending_wire.is_some() {
+        return vec![
+            item("context-note", "新建文本卡片", &icons::TYPE, "T", Note),
+            item("context-group", "新建分组", &icons::GROUP, "G", Group),
+            item("context-link", "添加网页链接…", &icons::LINK, "Ctrl+K", Link),
+            item("context-import", "引入文件或媒体…", &icons::IMPORT, "Ctrl+I", Import).separated(),
+            item("context-formula", "插入公式…", &icons::TYPE, "LaTeX", Formula).separated(),
+            item("context-mermaid", "插入 Mermaid 图表…", &icons::FLOW_RIGHT, "", Mermaid),
+            item("context-pdf", "插入 PDF 页面…", &icons::FILE, "", Pdf),
+        ];
+    }
     let mut nodes = s.scene.selected_indices();
     let first = nodes.next();
     let multi = nodes.next().is_some();
@@ -493,7 +504,10 @@ pub fn view(s: &State, w: f32, h: f32) -> Option<El> {
         .border(1., outline())
         .fill(Color::WHITE)
         .shadow(7., 24., ink().alpha(0.17))
-        .modal(true, |s: &mut State| s.context_menu = None)
+        .modal(true, |s: &mut State| {
+            s.context_menu = None;
+            s.pending_wire = None;
+        })
         .modal_wheel_outside(true)
         .modal_secondary_repost(true);
     for entry in &entries {
@@ -510,6 +524,7 @@ pub fn view(s: &State, w: f32, h: f32) -> Option<El> {
         let next = match event.key {
             Key::Escape => {
                 s.context_menu = None;
+                s.pending_wire = None;
                 return true;
             }
             Key::Up => current.map_or(len - 1, |i| (i + len - 1) % len),
@@ -676,5 +691,42 @@ mod tests {
         Command::Action(Action::Copy).run(&mut s, &mut Tx::default());
         s.ink.clear_selection();
         assert!(has(&s, "context-paste"));
+    }
+
+    #[test]
+    fn wire_drop_menu_creates_connected_node_with_single_undo() {
+        let mut s = state();
+        s.camera = Camera::new(Point::ZERO, 1.);
+        s.scene.add(Node::new(
+            "src",
+            40,
+            100,
+            200,
+            120,
+            NodeKind::Text {
+                text: "起点".into(),
+            },
+        ));
+        s.pending_wire = Some(crate::state::PendingWire {
+            from_id: "src".into(),
+            from_side: canvas_schema::Side::Right,
+            to_side: canvas_schema::Side::Left,
+            world: Point::new(420., 160.),
+        });
+        s.context_menu = Some(Point::new(420., 160.));
+        assert!(has(&s, "context-note") && has(&s, "context-import") && !has(&s, "context-fit"));
+
+        Command::Action(Action::Note).run(&mut s, &mut Tx::default());
+        assert!(s.pending_wire.is_none());
+        assert_eq!(s.scene.canvas.nodes().len(), 2);
+        assert_eq!(s.scene.canvas.edges().len(), 1);
+        let edge = &s.scene.canvas.edges()[0];
+        assert_eq!(edge.from_node, "src");
+        assert_eq!(edge.from_side, Some(canvas_schema::Side::Right));
+        assert_eq!(edge.to_side, Some(canvas_schema::Side::Left));
+
+        s.act(Action::Undo, &mut Tx::default());
+        assert_eq!(s.scene.canvas.nodes().len(), 1);
+        assert!(s.scene.canvas.edges().is_empty());
     }
 }

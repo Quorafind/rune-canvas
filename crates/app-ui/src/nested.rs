@@ -279,13 +279,55 @@ impl Nesting {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct AltHover {
+    pub screen_rect: Rect,
+    pub title: String,
+    pub copy: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NestedMoveDir {
+    Out,
+    In,
+}
+
+#[derive(Clone)]
+pub struct NestedMove {
+    pub direction: NestedMoveDir,
+    pub source_path: PathBuf,
+    pub source_ids: Vec<String>,
+    pub source_stroke_ids: Vec<String>,
+    pub nodes: Vec<canvas_schema::Node>,
+    pub edges: Vec<canvas_schema::Edge>,
+    pub strokes: Vec<ink::Stroke>,
+}
+
+#[derive(Clone, Debug)]
+pub struct InjectTarget {
+    pub target_idx: usize,
+    pub target_path: PathBuf,
+    pub target_rect: Rect,
+    pub title: String,
+    pub child_world: Point,
+    pub inv_scale: f64,
+    pub copy: bool,
+    pub member_indices: Vec<usize>,
+    pub stroke_indices: Vec<usize>,
+}
+
 pub struct ExtractDrag {
     pub source_path: PathBuf,
     pub source_rect: Rect,
     pub nodes: Vec<canvas_schema::Node>,
     pub edges: Vec<canvas_schema::Edge>,
+    pub incident_edges: Vec<canvas_schema::Edge>,
+    pub strokes: Vec<ink::Stroke>,
     pub source_ids: Vec<String>,
+    pub source_stroke_ids: Vec<String>,
     pub box_rect: Rect,
+    pub scale: f64,
+    pub scaled_box: Rect,
     pub title: String,
     pub cursor_world: Point,
     pub outside: bool,
@@ -301,6 +343,12 @@ impl Nesting {
         self.demands.clear();
         self.pages.update(Vec::new());
         self.diagrams.update(Vec::new());
+    }
+
+    pub(crate) fn refresh_card(&mut self, path: &Path) {
+        if let Some(slot) = self.cards.get_mut(path) {
+            slot.refresh();
+        }
     }
 
     pub fn reset(&mut self) {
@@ -327,11 +375,10 @@ impl State {
             .collect()
     }
 
-    fn navigating_busy(&self) -> bool {
+    fn editing_busy(&self) -> bool {
         self.saving
             || self.storage.busy()
             || self.audio.active()
-            || self.dragging()
             || self.opening.is_some()
             || !self.imports.is_empty()
             || self.landing.is_some()
@@ -340,6 +387,10 @@ impl State {
             || self.embed_editor.is_some()
             || self.confirm_close
             || self.arranging.is_some()
+    }
+
+    fn navigating_busy(&self) -> bool {
+        self.editing_busy() || self.dragging()
     }
 
     pub fn enter_nested(&mut self, i: usize) {
@@ -565,9 +616,106 @@ impl State {
         self.zoom(at, factor);
     }
 
-    /// 按住 Alt 从子画布预览区直接拖出内部卡牌到当前画布（Alt 移出并保存子画布，Alt+Shift 复制）。
+    /// 按住 Alt 悬停子画布卡片或笔迹时更新高亮投影矩形与状态，拖动中修饰键变更也同步更新移入预览。
+    pub fn update_alt_hover(&mut self, screen: Option<Point>, alt: bool, shift: bool) {
+        self.alt_down = alt;
+        self.shift_down = shift;
+        if let Some(drag) = self.extracting.as_mut() {
+            drag.copy = shift;
+        } else if let Some(pt) = screen {
+            if self.ink.moving_strokes() {
+                self.inject_target = if alt {
+                    let world = self.camera.screen_to_world(pt);
+                    let stroke_indices: Vec<usize> = self.ink.selected_indices().collect();
+                    self.probe_nested_inject(pt, world, shift, Vec::new(), stroke_indices)
+                } else {
+                    None
+                };
+            } else if let Some(member_indices) = self.scene.moving_node_indices() {
+                self.inject_target = if alt {
+                    let world = self.camera.screen_to_world(pt);
+                    let strokes = crate::drawing::carried_indices(self);
+                    self.probe_nested_inject(pt, world, shift, member_indices, strokes)
+                } else {
+                    None
+                };
+            }
+        }
+        let next = if !alt
+            || !self.ready
+            || self.navigating_busy()
+            || self.dragging()
+            || self.editing.index.is_some()
+            || self.input.tool != crate::state::Tool::Select
+            || self.input.space
+        {
+            None
+        } else if let Some(pt) = screen {
+            let world = self.camera.screen_to_world(pt);
+            let zoom = self.camera.zoom();
+            if self.ink.hit(world, 4. / zoom).is_some() {
+                None
+            } else {
+                self.scene.hit_at(world, zoom).and_then(|host_idx| {
+                    let file = self.nested_file(host_idx)?;
+                    let source_path = self.links.get(file)?;
+                    let rect = self.screen_rect(host_idx);
+                    let z = zoom as f32;
+                    let (title_h, pw, ph) = content(rect.width as f32, rect.height as f32, z);
+                    if pw <= 0. || ph <= 0. {
+                        return None;
+                    }
+                    let body_x = rect.x + f64::from(rect.width as f32 - pw) * 0.5;
+                    let body_y = rect.y
+                        + f64::from(title_h)
+                        + f64::from(rect.height as f32 - title_h - ph) * 0.5;
+                    let local = Point::new(pt.x - body_x, pt.y - body_y);
+                    if local.x < 0.
+                        || local.y < 0.
+                        || local.x > f64::from(pw)
+                        || local.y > f64::from(ph)
+                    {
+                        return None;
+                    }
+                    let snapshot = self
+                        .nesting
+                        .cards
+                        .get(source_path)
+                        .and_then(|slot| slot.visible.as_ref())?;
+                    let (hit, local_rect, _) =
+                        nested_preview::hit_preview_with_rect(&snapshot.board, pw, ph, local)?;
+                    let title = match hit {
+                        nested_preview::PreviewHit::Node(hit_i) => {
+                            let hit_node = snapshot.board.scene.canvas.nodes().get(hit_i)?;
+                            canvas_kit::fold::card_title(hit_node)
+                        }
+                        nested_preview::PreviewHit::Stroke(_) => "手绘笔迹".into(),
+                    };
+                    Some(AltHover {
+                        screen_rect: Rect::new(
+                            body_x + local_rect.x,
+                            body_y + local_rect.y,
+                            local_rect.width,
+                            local_rect.height,
+                        ),
+                        title,
+                        copy: shift,
+                    })
+                })
+            }
+        } else {
+            None
+        };
+        self.alt_hover = next;
+    }
+
+    /// 按住 Alt 从子画布预览区直接拖出内部卡牌或笔迹到当前画布（Alt 移出并保存子画布，Alt+Shift 复制）。
     pub fn begin_nested_extract(&mut self, screen: Point, world: Point, copy: bool) -> bool {
         if !self.ready || self.navigating_busy() || self.editing.index.is_some() {
+            return false;
+        }
+        // 主画布上的笔迹优先响应自身拖动（可拖入子画布），不误触发子画布拖出。
+        if self.ink.hit(world, 4. / self.camera.zoom()).is_some() {
             return false;
         }
         let Some(host_idx) = self.scene.hit_at(world, self.camera.zoom()) else {
@@ -600,70 +748,108 @@ impl State {
             return false;
         };
         let board = &snapshot.board;
-        let Some(hit_i) = nested_preview::hit_preview(board, pw, ph, local) else {
+        let Some((hit, _, preview_scale)) =
+            nested_preview::hit_preview_with_rect(board, pw, ph, local)
+        else {
             return false;
         };
-        let child_nodes = board.scene.canvas.nodes();
-        let hit_node = &child_nodes[hit_i];
-        let mut picked_indices = vec![hit_i];
-        if matches!(hit_node.kind, NodeKind::Group { .. }) {
-            let g_rect = board.scene.rect(hit_i);
-            for (idx, item) in child_nodes.iter().enumerate() {
-                if idx == hit_i || board.scene.hidden(idx) {
-                    continue;
-                }
-                let r = board.scene.rect(idx);
-                if r.x >= g_rect.x
-                    && r.y >= g_rect.y
-                    && r.x + r.width <= g_rect.x + g_rect.width
-                    && r.y + r.height <= g_rect.y + g_rect.height
-                {
-                    let _ = item;
-                    picked_indices.push(idx);
-                }
-            }
-        }
-        picked_indices.sort_unstable();
-        picked_indices.dedup();
-        let source_ids: Vec<String> = picked_indices
-            .iter()
-            .map(|&idx| child_nodes[idx].id.clone())
-            .collect();
-        let id_set: std::collections::HashSet<&str> = source_ids.iter().map(String::as_str).collect();
-        let nodes: Vec<canvas_schema::Node> = picked_indices
-            .iter()
-            .map(|&idx| child_nodes[idx].clone())
-            .collect();
-        let edges: Vec<canvas_schema::Edge> = board
-            .scene
-            .canvas
-            .edges()
-            .iter()
-            .filter(|e| {
-                e.from_node != e.to_node
-                    && id_set.contains(e.from_node.as_str())
-                    && id_set.contains(e.to_node.as_str())
-            })
-            .cloned()
-            .collect();
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        let mut incident_edges = Vec::new();
+        let mut strokes = Vec::new();
+        let mut source_ids = Vec::new();
+        let mut source_stroke_ids = Vec::new();
         let mut attachments = HashMap::new();
         let mut markdown = HashMap::new();
-        for n in &nodes {
-            let file_ref = match &n.kind {
-                NodeKind::File { file, .. }
-                | NodeKind::Group {
-                    background: Some(file),
-                    ..
-                } => Some(file.as_str()),
-                _ => None,
-            };
-            if let Some(f) = file_ref
-                && let Some(resolved) = board.document.attachments.get(f)
-            {
-                attachments.insert(f.to_owned(), resolved.clone());
-                if let Some(md) = board.document.markdown.get(resolved) {
-                    markdown.insert(resolved.clone(), md.clone());
+        let title: String;
+        match hit {
+            nested_preview::PreviewHit::Stroke(si) => {
+                let Some(st) = board.document.ink.strokes().get(si) else {
+                    return false;
+                };
+                source_stroke_ids.push(st.id.clone());
+                strokes.push(st.clone());
+                title = "手绘笔迹".into();
+            }
+            nested_preview::PreviewHit::Node(hit_i) => {
+                let child_nodes = board.scene.canvas.nodes();
+                let hit_node = &child_nodes[hit_i];
+                let mut picked_indices = vec![hit_i];
+                if matches!(hit_node.kind, NodeKind::Group { .. }) {
+                    let g_rect = board.scene.rect(hit_i);
+                    for (idx, _item) in child_nodes.iter().enumerate() {
+                        if idx == hit_i || board.scene.hidden(idx) {
+                            continue;
+                        }
+                        let r = board.scene.rect(idx);
+                        if r.x >= g_rect.x
+                            && r.y >= g_rect.y
+                            && r.x + r.width <= g_rect.x + g_rect.width
+                            && r.y + r.height <= g_rect.y + g_rect.height
+                        {
+                            picked_indices.push(idx);
+                        }
+                    }
+                    for st in board.document.ink.strokes() {
+                        if g_rect.contains_rect(st.bounds()) {
+                            source_stroke_ids.push(st.id.clone());
+                            strokes.push(st.clone());
+                        }
+                    }
                 }
+                picked_indices.sort_unstable();
+                picked_indices.dedup();
+                source_ids = picked_indices
+                    .iter()
+                    .map(|&idx| child_nodes[idx].id.clone())
+                    .collect();
+                let id_set: std::collections::HashSet<&str> =
+                    source_ids.iter().map(String::as_str).collect();
+                nodes = picked_indices
+                    .iter()
+                    .map(|&idx| child_nodes[idx].clone())
+                    .collect();
+                edges = board
+                    .scene
+                    .canvas
+                    .edges()
+                    .iter()
+                    .filter(|e| {
+                        e.from_node != e.to_node
+                            && id_set.contains(e.from_node.as_str())
+                            && id_set.contains(e.to_node.as_str())
+                    })
+                    .cloned()
+                    .collect();
+                incident_edges = board
+                    .scene
+                    .canvas
+                    .edges()
+                    .iter()
+                    .filter(|e| {
+                        id_set.contains(e.from_node.as_str()) || id_set.contains(e.to_node.as_str())
+                    })
+                    .cloned()
+                    .collect();
+                for n in &nodes {
+                    let file_ref = match &n.kind {
+                        NodeKind::File { file, .. }
+                        | NodeKind::Group {
+                            background: Some(file),
+                            ..
+                        } => Some(file.as_str()),
+                        _ => None,
+                    };
+                    if let Some(f) = file_ref
+                        && let Some(resolved) = board.document.attachments.get(f)
+                    {
+                        attachments.insert(f.to_owned(), resolved.clone());
+                        if let Some(md) = board.document.markdown.get(resolved) {
+                            markdown.insert(resolved.clone(), md.clone());
+                        }
+                    }
+                }
+                title = canvas_kit::fold::card_title(hit_node);
             }
         }
         let mut low = Point::new(f64::INFINITY, f64::INFINITY);
@@ -674,16 +860,51 @@ impl State {
             high.x = high.x.max((n.x + n.width) as f64);
             high.y = high.y.max((n.y + n.height) as f64);
         }
-        let box_rect = Rect::new(low.x, low.y, (high.x - low.x).max(40.), (high.y - low.y).max(32.));
-        let title = canvas_kit::fold::card_title(hit_node);
+        for st in &strokes {
+            let b = st.bounds();
+            low.x = low.x.min(b.x);
+            low.y = low.y.min(b.y);
+            high.x = high.x.max(b.x + b.width);
+            high.y = high.y.max(b.y + b.height);
+        }
+        if !low.is_finite() {
+            return false;
+        }
+        let box_rect = Rect::new(
+            low.x,
+            low.y,
+            if nodes.is_empty() {
+                (high.x - low.x).max(1.)
+            } else {
+                (high.x - low.x).max(40.)
+            },
+            if nodes.is_empty() {
+                (high.y - low.y).max(1.)
+            } else {
+                (high.y - low.y).max(32.)
+            },
+        );
+        let extract_scale = (preview_scale / self.camera.zoom().max(1e-6)).clamp(0.08, 4.0);
+        let scaled_box = Rect::new(
+            0.,
+            0.,
+            (box_rect.width * extract_scale).round().max(40.),
+            (box_rect.height * extract_scale).round().max(28.),
+        );
         let source_rect = self.scene.rect(host_idx);
+        self.alt_hover = None;
         self.extracting = Some(ExtractDrag {
             source_path,
             source_rect,
             nodes,
             edges,
+            incident_edges,
+            strokes,
             source_ids,
+            source_stroke_ids,
             box_rect,
+            scale: extract_scale,
+            scaled_box,
             title,
             cursor_world: world,
             outside: false,
@@ -706,7 +927,7 @@ impl State {
         let Some(drag) = self.extracting.take() else {
             return;
         };
-        if !commit || !drag.outside || drag.nodes.is_empty() {
+        if !commit || !drag.outside || (drag.nodes.is_empty() && drag.strokes.is_empty()) {
             return;
         }
         if let Some(self_path) = self.path.as_ref()
@@ -718,82 +939,574 @@ impl State {
             self.message = Some("不能将当前画布自身作为嵌套卡片拖出".into());
             return;
         }
-        let dx = (drag.cursor_world.x - (drag.box_rect.x + drag.box_rect.width * 0.5)).round() as i64;
-        let dy = (drag.cursor_world.y - (drag.box_rect.y + drag.box_rect.height * 0.5)).round() as i64;
-        let mut next = self.scene.canvas.clone();
-        let mut id_map = HashMap::new();
-        let mut inserted_ids = Vec::with_capacity(drag.nodes.len());
-        let mut seq = next.nodes().len() + 1;
-        let mut alloc_node_id = |canvas: &canvas_schema::Canvas| {
-            loop {
-                let candidate = format!("rune-{seq}");
-                seq += 1;
-                if !canvas.nodes().iter().any(|n| n.id == candidate) {
-                    return candidate;
+        let original_nodes = drag.nodes.clone();
+        let original_edges = drag.incident_edges.clone();
+        let original_strokes = drag.strokes.clone();
+        let scale = drag.scale;
+        let has_nodes = !drag.nodes.is_empty();
+        let target_w = if has_nodes {
+            drag.scaled_box.width
+        } else {
+            drag.box_rect.width * scale
+        };
+        let target_h = if has_nodes {
+            drag.scaled_box.height
+        } else {
+            drag.box_rect.height * scale
+        };
+        let origin = Point::new(
+            drag.cursor_world.x - target_w * 0.5,
+            drag.cursor_world.y - target_h * 0.5,
+        );
+        let box_low = Point::new(drag.box_rect.x, drag.box_rect.y);
+        let mut nodes_changed = false;
+        let mut inserted_node_count = 0usize;
+        if has_nodes {
+            let mut next = self.scene.canvas.clone();
+            let mut id_map = HashMap::new();
+            let mut inserted_ids = Vec::with_capacity(drag.nodes.len());
+            let mut seq = next.nodes().len() + 1;
+            let mut alloc_node_id = |canvas: &canvas_schema::Canvas| {
+                loop {
+                    let candidate = format!("rune-{seq}");
+                    seq += 1;
+                    if !canvas.nodes().iter().any(|n| n.id == candidate) {
+                        return candidate;
+                    }
+                }
+            };
+            for mut n in drag.nodes {
+                let new_id = alloc_node_id(&next);
+                id_map.insert(n.id.clone(), new_id.clone());
+                let rel_x = (n.x as f64 - box_low.x) * scale;
+                let rel_y = (n.y as f64 - box_low.y) * scale;
+                let nw = ((n.width as f64) * scale).round().max(40.) as i64;
+                let nh = ((n.height as f64) * scale).round().max(28.) as i64;
+                n.id = new_id.clone();
+                n.x = (origin.x + rel_x).round() as i64;
+                n.y = (origin.y + rel_y).round() as i64;
+                n.width = nw;
+                n.height = nh;
+                inserted_ids.push(new_id);
+                next.nodes_mut().push(n);
+            }
+            let mut eseq = next.edges().len() + 1;
+            for mut e in drag.edges {
+                if let (Some(from), Some(to)) = (id_map.get(&e.from_node), id_map.get(&e.to_node)) {
+                    let edge_id = loop {
+                        let candidate = format!("edge-{eseq}");
+                        eseq += 1;
+                        if !next.edges().iter().any(|ex| ex.id == candidate) {
+                            break candidate;
+                        }
+                    };
+                    e.id = edge_id;
+                    e.from_node = from.clone();
+                    e.to_node = to.clone();
+                    next.edges_mut().push(e);
                 }
             }
-        };
-        for mut n in drag.nodes {
-            let new_id = alloc_node_id(&next);
-            id_map.insert(n.id.clone(), new_id.clone());
-            n.id = new_id.clone();
-            n.x += dx;
-            n.y += dy;
-            inserted_ids.push(new_id);
-            next.nodes_mut().push(n);
-        }
-        let mut eseq = next.edges().len() + 1;
-        for mut e in drag.edges {
-            if let (Some(from), Some(to)) = (id_map.get(&e.from_node), id_map.get(&e.to_node)) {
-                let edge_id = loop {
-                    let candidate = format!("edge-{eseq}");
-                    eseq += 1;
-                    if !next.edges().iter().any(|ex| ex.id == candidate) {
-                        break candidate;
-                    }
-                };
-                e.id = edge_id;
-                e.from_node = from.clone();
-                e.to_node = to.clone();
-                next.edges_mut().push(e);
+            for (k, v) in drag.attachments {
+                self.links.entry(k).or_insert(v);
             }
+            for (k, v) in drag.markdown {
+                self.markdown.entry(k).or_insert(v);
+            }
+            inserted_node_count = inserted_ids.len();
+            nodes_changed = self.scene.replace_canvas_with_selection(next, &inserted_ids);
+        } else {
+            self.scene.clear_selection();
         }
-        for (k, v) in drag.attachments {
-            self.links.entry(k).or_insert(v);
-        }
-        for (k, v) in drag.markdown {
-            self.markdown.entry(k).or_insert(v);
-        }
-        let count = inserted_ids.len();
-        if !self.apply_mindmap_canvas(next, &inserted_ids) {
+        let scaled_strokes: Vec<ink::Stroke> = drag
+            .strokes
+            .iter()
+            .map(|st| scale_stroke(st, box_low, scale, origin))
+            .collect();
+        let inserted_stroke_count = scaled_strokes.len();
+        let ink_changed = if scaled_strokes.is_empty() {
+            self.ink.clear_selection();
+            false
+        } else {
+            self.ink.append_strokes_selected(scaled_strokes)
+        };
+        if !(nodes_changed || ink_changed) {
             return;
         }
+        if nodes_changed {
+            self.reset_indices();
+        }
+        self.commit(nodes_changed, ink_changed);
+        let count = inserted_node_count + inserted_stroke_count;
         if drag.copy {
-            self.message = Some(format!("已从子画布复制 {count} 张卡片到当前画布"));
+            self.message = Some(format!("已从子画布复制 {count} 项内容到当前画布"));
             return;
         }
-        match remove_nodes_from_canvas_file(&drag.source_path, &drag.source_ids) {
+        match remove_from_canvas_file(&drag.source_path, &drag.source_ids, &drag.source_stroke_ids) {
             Ok(()) => {
                 if let Some(slot) = self.nesting.cards.get_mut(&drag.source_path) {
                     slot.refresh();
                 }
-                self.message = Some(format!("已从子画布移出 {count} 张卡片到当前画布（已保存子画布）"));
+                self.attach_last_nested_move(NestedMove {
+                    direction: NestedMoveDir::Out,
+                    source_path: drag.source_path,
+                    source_ids: drag.source_ids,
+                    source_stroke_ids: drag.source_stroke_ids,
+                    nodes: original_nodes,
+                    edges: original_edges,
+                    strokes: original_strokes,
+                });
+                self.message = Some(format!(
+                    "已从子画布移出 {count} 项内容到当前画布（已保存子画布，支持 Ctrl+Z 撤销恢复）"
+                ));
             }
             Err(err) => {
-                self.message = Some(format!("已将卡片放入当前画布，但更新子画布失败：{err}"));
+                self.message = Some(format!("已将内容放入当前画布，但更新子画布失败：{err}"));
             }
+        }
+    }
+
+    /// 拖动节点或笔迹按住 Alt 悬停到某张子画布卡片上方时，解析落点在子画布内的世界坐标与反向缩放比。
+    pub fn probe_nested_inject(
+        &self,
+        screen: Point,
+        world: Point,
+        copy: bool,
+        member_indices: Vec<usize>,
+        stroke_indices: Vec<usize>,
+    ) -> Option<InjectTarget> {
+        if !self.ready
+            || self.editing_busy()
+            || (member_indices.is_empty() && stroke_indices.is_empty())
+        {
+            return None;
+        }
+        let moving_set: std::collections::HashSet<usize> = member_indices.iter().copied().collect();
+        let nodes = self.scene.canvas.nodes();
+        for idx in (0..nodes.len()).rev() {
+            if moving_set.contains(&idx) || self.scene.hidden(idx) {
+                continue;
+            }
+            let Some(file) = self.nested_file(idx) else {
+                continue;
+            };
+            let target_rect = self.scene.rect(idx);
+            if !target_rect.contains(world) {
+                continue;
+            }
+            let target_path = self.links.get(file)?.clone();
+            // 禁止把同一子画布嵌套到自身形成循环引用
+            if member_indices.iter().any(|&mi| {
+                self.nested_file(mi)
+                    .and_then(|f| self.links.get(f))
+                    .is_some_and(|p| same_path(p, &target_path))
+            }) {
+                return None;
+            }
+            let srect = self.screen_rect(idx);
+            let z = self.camera.zoom() as f32;
+            let (title_h, pw, ph) = content(srect.width as f32, srect.height as f32, z);
+            if pw <= 0. || ph <= 0. {
+                return None;
+            }
+            let body_x = srect.x + f64::from(srect.width as f32 - pw) * 0.5;
+            let body_y = srect.y
+                + f64::from(title_h)
+                + f64::from(srect.height as f32 - title_h - ph) * 0.5;
+            let local = Point::new(screen.x - body_x, screen.y - body_y);
+            let (child_world, inv_scale) = if let Some(snapshot) = self
+                .nesting
+                .cards
+                .get(&target_path)
+                .and_then(|slot| slot.visible.as_ref())
+                && let Some((cw, preview_scale)) =
+                    nested_preview::screen_to_child_world(&snapshot.board, pw, ph, local)
+            {
+                let inv = (self.camera.zoom() / preview_scale.max(1e-6)).clamp(0.25, 12.0);
+                (cw, inv)
+            } else {
+                (Point::ZERO, 1.0)
+            };
+            return Some(InjectTarget {
+                target_idx: idx,
+                target_path,
+                target_rect,
+                title: storage::display_title(Path::new(file)),
+                child_world,
+                inv_scale,
+                copy,
+                member_indices,
+                stroke_indices,
+            });
+        }
+        None
+    }
+
+    /// 松手将当前拖动的节点与笔迹移入（Alt）或复制（Alt+Shift）到目标子画布，并挂入双向撤销栈。
+    pub fn finish_nested_inject(&mut self, target: InjectTarget) {
+        self.scene.cancel();
+        crate::drawing::finish_nodes(self, false);
+        self.ink.cancel();
+        let nodes = self.scene.canvas.nodes();
+        let source_nodes: Vec<canvas_schema::Node> = target
+            .member_indices
+            .iter()
+            .filter_map(|&i| nodes.get(i).cloned())
+            .collect();
+        let all_strokes = self.ink.strokes();
+        let source_strokes: Vec<ink::Stroke> = target
+            .stroke_indices
+            .iter()
+            .filter_map(|&i| all_strokes.get(i).cloned())
+            .collect();
+        if source_nodes.is_empty() && source_strokes.is_empty() {
+            return;
+        }
+        let id_set: std::collections::HashSet<&str> =
+            source_nodes.iter().map(|n| n.id.as_str()).collect();
+        let mut low = Point::new(f64::INFINITY, f64::INFINITY);
+        let mut high = -low;
+        for n in &source_nodes {
+            low.x = low.x.min(n.x as f64);
+            low.y = low.y.min(n.y as f64);
+            high.x = high.x.max((n.x + n.width) as f64);
+            high.y = high.y.max((n.y + n.height) as f64);
+        }
+        for st in &source_strokes {
+            let b = st.bounds();
+            low.x = low.x.min(b.x);
+            low.y = low.y.min(b.y);
+            high.x = high.x.max(b.x + b.width);
+            high.y = high.y.max(b.y + b.height);
+        }
+        if !low.is_finite() {
+            return;
+        }
+        let scale = target.inv_scale;
+        let has_nodes = !source_nodes.is_empty();
+        let box_w = if has_nodes {
+            (high.x - low.x).max(40.)
+        } else {
+            (high.x - low.x).max(1.)
+        };
+        let box_h = if has_nodes {
+            (high.y - low.y).max(28.)
+        } else {
+            (high.y - low.y).max(1.)
+        };
+        let scaled_w = if has_nodes {
+            (box_w * scale).round().max(40.)
+        } else {
+            box_w * scale
+        };
+        let scaled_h = if has_nodes {
+            (box_h * scale).round().max(28.)
+        } else {
+            box_h * scale
+        };
+        let origin = Point::new(
+            target.child_world.x - scaled_w * 0.5,
+            target.child_world.y - scaled_h * 0.5,
+        );
+        let scaled_nodes: Vec<canvas_schema::Node> = source_nodes
+            .iter()
+            .map(|n| {
+                let mut item = n.clone();
+                let rel_x = (n.x as f64 - low.x) * scale;
+                let rel_y = (n.y as f64 - low.y) * scale;
+                item.x = (origin.x + rel_x).round() as i64;
+                item.y = (origin.y + rel_y).round() as i64;
+                item.width = ((n.width as f64) * scale).round().max(40.) as i64;
+                item.height = ((n.height as f64) * scale).round().max(28.) as i64;
+                item
+            })
+            .collect();
+        let scaled_strokes: Vec<ink::Stroke> = source_strokes
+            .iter()
+            .map(|st| scale_stroke(st, low, scale, origin))
+            .collect();
+        let internal_edges: Vec<canvas_schema::Edge> = self
+            .scene
+            .canvas
+            .edges()
+            .iter()
+            .filter(|e| {
+                e.from_node != e.to_node
+                    && id_set.contains(e.from_node.as_str())
+                    && id_set.contains(e.to_node.as_str())
+            })
+            .cloned()
+            .collect();
+        let count = scaled_nodes.len() + scaled_strokes.len();
+        let (inserted_ids, inserted_nodes, inserted_edges, inserted_stroke_ids, inserted_strokes) =
+            match append_to_canvas_file(
+                &target.target_path,
+                &scaled_nodes,
+                &internal_edges,
+                &scaled_strokes,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    self.message = Some(format!("写入子画布失败：{err}"));
+                    return;
+                }
+            };
+        self.nesting.refresh_card(&target.target_path);
+        let nested_move = NestedMove {
+            direction: NestedMoveDir::In,
+            source_path: target.target_path,
+            source_ids: inserted_ids,
+            source_stroke_ids: inserted_stroke_ids,
+            nodes: inserted_nodes,
+            edges: inserted_edges,
+            strokes: inserted_strokes,
+        };
+        if target.copy {
+            self.record_nested_only(nested_move);
+            self.message = Some(format!(
+                "已复制 {count} 项内容到子画布（已保存子画布，支持 Ctrl+Z 撤销）"
+            ));
+        } else {
+            let mut nodes_changed = false;
+            if !source_nodes.is_empty() {
+                let mut next = self.scene.canvas.clone();
+                next.nodes_mut().retain(|n| !id_set.contains(n.id.as_str()));
+                next.edges_mut().retain(|e| {
+                    !id_set.contains(e.from_node.as_str()) && !id_set.contains(e.to_node.as_str())
+                });
+                let target_id = self
+                    .scene
+                    .canvas
+                    .nodes()
+                    .get(target.target_idx)
+                    .map(|n| vec![n.id.clone()])
+                    .unwrap_or_default();
+                nodes_changed = self.scene.replace_canvas_with_selection(next, &target_id);
+            } else {
+                self.scene.clear_selection();
+                if target.target_idx < self.scene.canvas.nodes().len() {
+                    self.scene.select(target.target_idx);
+                }
+            }
+            let ink_changed = if !target.stroke_indices.is_empty() {
+                self.ink.remove_indices(&target.stroke_indices)
+            } else {
+                false
+            };
+            if nodes_changed || ink_changed {
+                if nodes_changed {
+                    self.reset_indices();
+                }
+                self.commit(nodes_changed, ink_changed);
+                self.attach_last_nested_move(nested_move);
+            } else {
+                self.record_nested_only(nested_move);
+            }
+            self.message = Some(format!(
+                "已移入 {count} 项内容到子画布（已保存子画布，支持 Ctrl+Z 撤销恢复）"
+            ));
         }
     }
 }
 
-fn remove_nodes_from_canvas_file(path: &Path, ids: &[String]) -> Result<(), String> {
+fn scale_stroke(stroke: &ink::Stroke, box_low: Point, scale: f64, origin: Point) -> ink::Stroke {
+    let samples = stroke
+        .samples
+        .iter()
+        .map(|sp| {
+            let x = origin.x + (sp.x - box_low.x) * scale;
+            let y = origin.y + (sp.y - box_low.y) * scale;
+            ink::Sample::new(Point::new(x, y), sp.pressure, sp.time)
+        })
+        .collect();
+    ink::Stroke::new(
+        stroke.id.clone(),
+        stroke.brush,
+        stroke.color.clone(),
+        (stroke.width * scale).clamp(0.01, 1e6),
+        stroke.opacity,
+        samples,
+    )
+}
+
+#[allow(clippy::type_complexity)]
+fn append_to_canvas_file(
+    path: &Path,
+    nodes: &[canvas_schema::Node],
+    edges: &[canvas_schema::Edge],
+    strokes: &[ink::Stroke],
+) -> Result<
+    (
+        Vec<String>,
+        Vec<canvas_schema::Node>,
+        Vec<canvas_schema::Edge>,
+        Vec<String>,
+        Vec<ink::Stroke>,
+    ),
+    String,
+> {
     let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut canvas = canvas_schema::Canvas::from_json(&raw).map_err(|e| e.to_string())?;
-    let remove: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
-    canvas.nodes_mut().retain(|n| !remove.contains(n.id.as_str()));
-    canvas
-        .edges_mut()
-        .retain(|e| !remove.contains(e.from_node.as_str()) && !remove.contains(e.to_node.as_str()));
+    let mut existing_ids: std::collections::HashSet<String> =
+        canvas.nodes().iter().map(|n| n.id.clone()).collect();
+    let mut seq = existing_ids.len() + 1;
+    let mut id_map = HashMap::new();
+    let mut inserted_ids = Vec::with_capacity(nodes.len());
+    let mut inserted_nodes = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        let new_id = if !existing_ids.contains(&n.id) {
+            n.id.clone()
+        } else {
+            loop {
+                let cand = format!("rune-{seq}");
+                seq += 1;
+                if !existing_ids.contains(&cand) {
+                    break cand;
+                }
+            }
+        };
+        existing_ids.insert(new_id.clone());
+        id_map.insert(n.id.clone(), new_id.clone());
+        let mut item = n.clone();
+        item.id = new_id.clone();
+        inserted_ids.push(new_id);
+        inserted_nodes.push(item.clone());
+        canvas.nodes_mut().push(item);
+    }
+    let mut existing_edges: std::collections::HashSet<String> =
+        canvas.edges().iter().map(|e| e.id.clone()).collect();
+    let mut eseq = existing_edges.len() + 1;
+    let mut inserted_edges = Vec::new();
+    for e in edges {
+        if let (Some(from), Some(to)) = (id_map.get(&e.from_node), id_map.get(&e.to_node)) {
+            let new_eid = if !existing_edges.contains(&e.id) {
+                e.id.clone()
+            } else {
+                loop {
+                    let cand = format!("edge-{eseq}");
+                    eseq += 1;
+                    if !existing_edges.contains(&cand) {
+                        break cand;
+                    }
+                }
+            };
+            existing_edges.insert(new_eid.clone());
+            let mut edge = e.clone();
+            edge.id = new_eid;
+            edge.from_node = from.clone();
+            edge.to_node = to.clone();
+            inserted_edges.push(edge.clone());
+            canvas.edges_mut().push(edge);
+        }
+    }
+    let mut inserted_stroke_ids = Vec::with_capacity(strokes.len());
+    let mut inserted_strokes = Vec::with_capacity(strokes.len());
+    if !strokes.is_empty() {
+        let mut existing_strokes = ink::read(&canvas).map_err(|e| e.to_string())?;
+        let mut used_ids: std::collections::HashSet<String> =
+            existing_strokes.iter().map(|s| s.id.clone()).collect();
+        let mut sseq = used_ids.len() + 1;
+        for st in strokes {
+            let new_sid = if !st.id.is_empty() && !used_ids.contains(&st.id) {
+                st.id.clone()
+            } else {
+                loop {
+                    let cand = format!("rune-ink-{sseq}");
+                    sseq += 1;
+                    if !used_ids.contains(&cand) {
+                        break cand;
+                    }
+                }
+            };
+            used_ids.insert(new_sid.clone());
+            let item = ink::Stroke::new(
+                new_sid.clone(),
+                st.brush,
+                st.color.clone(),
+                st.width,
+                st.opacity,
+                st.samples.clone(),
+            );
+            inserted_stroke_ids.push(new_sid);
+            inserted_strokes.push(item.clone());
+            existing_strokes.push(item);
+        }
+        ink::write(&mut canvas, &existing_strokes).map_err(|e| e.to_string())?;
+    }
+    write_canvas_atomic(path, &canvas)?;
+    Ok((
+        inserted_ids,
+        inserted_nodes,
+        inserted_edges,
+        inserted_stroke_ids,
+        inserted_strokes,
+    ))
+}
+
+pub(crate) fn remove_from_canvas_file(
+    path: &Path,
+    ids: &[String],
+    stroke_ids: &[String],
+) -> Result<(), String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut canvas = canvas_schema::Canvas::from_json(&raw).map_err(|e| e.to_string())?;
+    if !ids.is_empty() {
+        let remove: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        canvas.nodes_mut().retain(|n| !remove.contains(n.id.as_str()));
+        canvas
+            .edges_mut()
+            .retain(|e| !remove.contains(e.from_node.as_str()) && !remove.contains(e.to_node.as_str()));
+    }
+    if !stroke_ids.is_empty() {
+        let remove_s: std::collections::HashSet<&str> =
+            stroke_ids.iter().map(String::as_str).collect();
+        let mut existing = ink::read(&canvas).map_err(|e| e.to_string())?;
+        existing.retain(|st| !remove_s.contains(st.id.as_str()));
+        ink::write(&mut canvas, &existing).map_err(|e| e.to_string())?;
+    }
+    write_canvas_atomic(path, &canvas)
+}
+
+pub(crate) fn restore_to_canvas_file(
+    path: &Path,
+    nodes: &[canvas_schema::Node],
+    edges: &[canvas_schema::Edge],
+    strokes: &[ink::Stroke],
+) -> Result<(), String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut canvas = canvas_schema::Canvas::from_json(&raw).map_err(|e| e.to_string())?;
+    if !nodes.is_empty() {
+        let existing_nodes: std::collections::HashSet<String> =
+            canvas.nodes().iter().map(|n| n.id.clone()).collect();
+        for n in nodes {
+            if !existing_nodes.contains(&n.id) {
+                canvas.nodes_mut().push(n.clone());
+            }
+        }
+    }
+    if !edges.is_empty() {
+        let existing_edges: std::collections::HashSet<String> =
+            canvas.edges().iter().map(|e| e.id.clone()).collect();
+        for e in edges {
+            if !existing_edges.contains(&e.id) {
+                canvas.edges_mut().push(e.clone());
+            }
+        }
+    }
+    if !strokes.is_empty() {
+        let mut existing_strokes = ink::read(&canvas).map_err(|e| e.to_string())?;
+        let existing_sids: std::collections::HashSet<String> =
+            existing_strokes.iter().map(|st| st.id.clone()).collect();
+        for st in strokes {
+            if !existing_sids.contains(&st.id) {
+                existing_strokes.push(st.clone());
+            }
+        }
+        ink::write(&mut canvas, &existing_strokes).map_err(|e| e.to_string())?;
+    }
+    write_canvas_atomic(path, &canvas)
+}
+
+fn write_canvas_atomic(path: &Path, canvas: &canvas_schema::Canvas) -> Result<(), String> {
     let json = canvas.to_json().map_err(|e| e.to_string())?;
     let parent = path.parent().ok_or_else(|| "子画布缺少父目录".to_string())?;
     let tmp = parent.join(format!(
@@ -1374,12 +2087,25 @@ mod extract_tests {
 
         // 命中子画布中偏左的 c1 卡片区域
         let hit_pt = Point::new(240., 295.);
-        // 1) Alt+Shift 复制拖出：父画布新增，子画布文件不变
+        // 0) Alt 悬停探测：高亮投影矩形与 copy 状态同步，松开 Alt 清除
+        s.update_alt_hover(Some(hit_pt), true, false);
+        assert!(s.alt_hover.is_some());
+        assert!(!s.alt_hover.as_ref().unwrap().copy);
+        s.update_alt_hover(Some(hit_pt), true, true);
+        assert!(s.alt_hover.as_ref().unwrap().copy);
+        s.update_alt_hover(Some(hit_pt), false, false);
+        assert!(s.alt_hover.is_none());
+
+        // 1) Alt+Shift 复制拖出：父画布新增且按子画布呈现缩放比缩放，子画布文件不变
         assert!(s.begin_nested_extract(hit_pt, hit_pt, true));
+        let expected_scale = s.extracting.as_ref().unwrap().scale;
+        assert!(expected_scale < 0.99 && expected_scale > 0.1, "缩放比应反映子画布实际预览大小: {expected_scale}");
         s.update_nested_extract(Point::new(820., 300.), true);
         assert!(s.extracting.as_ref().unwrap().outside);
         s.finish_nested_extract(true);
         assert_eq!(s.scene.canvas.nodes().len(), 2);
+        let copied_node = &s.scene.canvas.nodes()[1];
+        assert!(copied_node.width < 240, "拖出卡片宽度应按呈现比例缩放，实际为 {}", copied_node.width);
         let disk_after_copy =
             Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
         assert_eq!(disk_after_copy.nodes().len(), 2);
@@ -1394,5 +2120,209 @@ mod extract_tests {
         assert_eq!(disk_after_move.nodes().len(), 1);
         assert_eq!(disk_after_move.nodes()[0].id, "c2");
         assert!(disk_after_move.edges().is_empty());
+
+        // 3) Ctrl+Z 撤销移出：父画布移除刚拖出卡片，子画布自动恢复原始 c1（含原始宽高 240x140）与边 ce1
+        s.act(crate::state::Action::Undo, &mut Tx::default());
+        assert_eq!(s.scene.canvas.nodes().len(), 2);
+        let disk_after_undo =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(disk_after_undo.nodes().len(), 2);
+        let restored_c1 = disk_after_undo.nodes().iter().find(|n| n.id == "c1").unwrap();
+        assert_eq!((restored_c1.width, restored_c1.height), (240, 140));
+        assert_eq!(disk_after_undo.edges().len(), 1);
+
+        // 4) Ctrl+Shift+Z 重做移出：父画布恢复卡片，子画布再次移除 c1
+        s.act(crate::state::Action::Redo, &mut Tx::default());
+        assert_eq!(s.scene.canvas.nodes().len(), 3);
+        let disk_after_redo =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(disk_after_redo.nodes().len(), 1);
+
+        // 5) Alt 反向拖入子画布：将父画布第 2 号卡片移回子画布，尺寸按反向缩放比放大还原
+        let moving_w = s.scene.canvas.nodes()[2].width;
+        let drop_pt = Point::new(380., 280.);
+        let target = s
+            .probe_nested_inject(drop_pt, drop_pt, false, vec![2], Vec::new())
+            .expect("拖到子画布上方应命中移入目标");
+        assert!(target.inv_scale > 1.0, "反向缩放应大于 1 以还原尺度");
+        s.finish_nested_inject(target);
+        assert_eq!(s.scene.canvas.nodes().len(), 2);
+        let disk_after_inject =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(disk_after_inject.nodes().len(), 2);
+        let injected = disk_after_inject
+            .nodes()
+            .iter()
+            .find(|n| matches!(&n.kind, NodeKind::Text { text } if text == "子画布卡片一"))
+            .unwrap();
+        assert!(injected.width > moving_w, "移回子画布的卡片宽度应按反向缩放比放大还原");
+
+        // 6) Ctrl+Z 撤销移入 & Ctrl+Shift+Z 重做移入：主画布与子画布双向一致
+        s.act(crate::state::Action::Undo, &mut Tx::default());
+        assert_eq!(s.scene.canvas.nodes().len(), 3);
+        let disk_after_inject_undo =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(disk_after_inject_undo.nodes().len(), 1);
+
+        s.act(crate::state::Action::Redo, &mut Tx::default());
+        assert_eq!(s.scene.canvas.nodes().len(), 2);
+        let disk_after_inject_redo =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(disk_after_inject_redo.nodes().len(), 2);
+    }
+
+    #[test]
+    fn alt_drag_injects_and_extracts_ink_strokes_with_undo_redo() {
+        let dir = tempfile::tempdir().unwrap();
+        let child_path = dir.path().join("child.canvas");
+        let child_canvas = Canvas {
+            nodes: Some(vec![
+                Node::new(
+                    "c1",
+                    0,
+                    0,
+                    320,
+                    200,
+                    NodeKind::Text {
+                        text: "底卡 A".into(),
+                    },
+                ),
+                Node::new(
+                    "c2",
+                    480,
+                    0,
+                    320,
+                    200,
+                    NodeKind::Text {
+                        text: "底卡 B".into(),
+                    },
+                ),
+            ]),
+            edges: Some(vec![]),
+            extra: Default::default(),
+        };
+        std::fs::write(&child_path, child_canvas.to_json().unwrap()).unwrap();
+        let child_path = std::fs::canonicalize(&child_path).unwrap();
+
+        let parent_path = dir.path().join("parent.canvas");
+        let parent_canvas = Canvas {
+            nodes: Some(vec![Node::new(
+                "sub",
+                100,
+                100,
+                560,
+                360,
+                NodeKind::File {
+                    file: "child.canvas".into(),
+                    subpath: None,
+                },
+            )]),
+            edges: Some(vec![]),
+            extra: Default::default(),
+        };
+        std::fs::write(&parent_path, parent_canvas.to_json().unwrap()).unwrap();
+        let parent_path = std::fs::canonicalize(&parent_path).unwrap();
+
+        let mut s = State::open(parent_path.clone());
+        while s.storage.busy() {
+            let _ = s.storage.try_recv();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.ready = true;
+        s.path = Some(parent_path);
+        s.dir = dir.path().to_path_buf();
+        s.scene = Scene::new(parent_canvas);
+        s.links.insert("child.canvas".into(), child_path.clone());
+        s.camera = Camera::new(Point::ZERO, 1.);
+        s.ink = ink::Ink::new(vec![ink::Stroke::new(
+            "ink-parent-1",
+            ink::Brush::Pen,
+            "#22675e",
+            6.0,
+            1.0,
+            vec![
+                ink::Sample::new(Point::new(720., 220.), None, 0.1),
+                ink::Sample::new(Point::new(820., 280.), None, 0.2),
+            ],
+        )]);
+
+        let load_child_snapshot = |path: &Path| {
+            let mut loader = Loader {
+                trail: vec![],
+                asset_root: None,
+                watch: Vec::new(),
+                remaining: MAX_PREVIEWS,
+            };
+            let board = loader.load(path, 1).unwrap();
+            let mut slot = Slot::new(None);
+            slot.visible = Some(Snapshot {
+                board,
+                watch: Arc::new(loader.watch),
+            });
+            slot
+        };
+        s.nesting
+            .cards
+            .insert(child_path.clone(), load_child_snapshot(&child_path));
+
+        // 1) 在真实笔迹平移拖拽中（self.ink.dragging() == true）探测并移入子画布
+        s.ink.select(0, false);
+        s.ink.begin_transform(Point::new(770., 250.), false);
+        assert!(s.ink.dragging() && s.ink.moving_strokes());
+        let drop_pt = Point::new(380., 295.);
+        let target = s
+            .probe_nested_inject(drop_pt, drop_pt, false, Vec::new(), vec![0])
+            .expect("拖拽笔迹悬停在子画布上方时应命中移入目标");
+        assert!(target.inv_scale > 1.0);
+        s.finish_nested_inject(target);
+        assert_eq!(s.ink.strokes().len(), 0, "移入后主画布应移除该笔迹");
+        let disk_after_in =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        let child_strokes = ink::read(&disk_after_in).unwrap();
+        assert_eq!(child_strokes.len(), 1, "子画布应落盘移入的手绘笔迹");
+        assert!(
+            child_strokes[0].width > 6.0,
+            "子画布中的笔宽应按反向比例放大，实际为 {}",
+            child_strokes[0].width
+        );
+
+        // 2) Ctrl+Z 撤销移入 & Ctrl+Shift+Z 重做移入
+        s.act(crate::state::Action::Undo, &mut Tx::default());
+        assert_eq!(s.ink.strokes().len(), 1, "Ctrl+Z 应恢复主画布笔迹");
+        assert_eq!(s.ink.strokes()[0].width, 6.0);
+        let disk_after_undo =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(ink::read(&disk_after_undo).unwrap().len(), 0);
+
+        s.act(crate::state::Action::Redo, &mut Tx::default());
+        assert_eq!(s.ink.strokes().len(), 0);
+        let disk_after_redo =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(ink::read(&disk_after_redo).unwrap().len(), 1);
+
+        // 3) 刷新预览后按住 Alt 从子画布拖出该笔迹回主画布，再 Ctrl+Z 撤销
+        s.nesting
+            .cards
+            .insert(child_path.clone(), load_child_snapshot(&child_path));
+        let hit_pt = Point::new(380., 295.);
+        s.update_alt_hover(Some(hit_pt), true, false);
+        assert_eq!(
+            s.alt_hover.as_ref().map(|h| h.title.as_str()),
+            Some("手绘笔迹")
+        );
+        assert!(s.begin_nested_extract(hit_pt, hit_pt, false));
+        s.update_nested_extract(Point::new(820., 300.), false);
+        assert!(s.extracting.as_ref().unwrap().outside);
+        s.finish_nested_extract(true);
+        assert_eq!(s.ink.strokes().len(), 1, "从子画布拖出笔迹应落位主画布");
+        let disk_after_out =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(ink::read(&disk_after_out).unwrap().len(), 0);
+
+        s.act(crate::state::Action::Undo, &mut Tx::default());
+        assert_eq!(s.ink.strokes().len(), 0);
+        let disk_after_out_undo =
+            Canvas::from_json(&std::fs::read_to_string(&child_path).unwrap()).unwrap();
+        assert_eq!(ink::read(&disk_after_out_undo).unwrap().len(), 1);
     }
 }

@@ -106,3 +106,24 @@ export function canvasMenuItems({edge,target,count,groups,canPaste,canEdit,vault
     null,remove,
   ]
 }
+
+// 从节点端口拉线松手在空白处时弹出的创建/引入节点菜单。
+export function wireDropMenuItems({ vault = false, hasExisting = false }, invoke) {
+  const item = (title, icon, key) => ({ title, icon, run: () => invoke(key) })
+  return [
+    item('新建文本卡片', 'file-plus-2', 'note'),
+    item('新建分组', 'square-dashed', 'group'),
+    item('添加链接', 'link', 'link'),
+    null,
+    ...(vault ? [
+      item('引入库内文件…', 'file-text', 'vault-file'),
+      item('引入 Bases 数据库…', 'database', 'base'),
+    ] : []),
+    item('导入外部附件…', 'image', 'import'),
+    ...(hasExisting ? [item('连接到画布已有卡片…', 'git-fork', 'existing')] : []),
+    null,
+    item('插入 LaTeX 公式', 'sigma', 'formula'),
+    item('插入 Mermaid 图表', 'workflow', 'mermaid'),
+    item('插入 PDF 页面', 'file-text', 'pdf'),
+  ]
+}

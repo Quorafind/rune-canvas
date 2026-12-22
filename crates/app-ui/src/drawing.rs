@@ -90,6 +90,13 @@ pub fn finish_nodes(s: &mut State, committed: bool) -> bool {
             .translate_indices(&group.indices, group.delta(&s.scene))
 }
 
+pub fn carried_indices(s: &State) -> Vec<usize> {
+    s.ink_cache
+        .carried
+        .as_ref()
+        .map_or_else(Vec::new, |c| c.indices.clone())
+}
+
 struct Mesh {
     local: Area,
     matrix: [f32; 6],
@@ -298,10 +305,10 @@ pub fn layer(s: &State) -> El {
     }
 }
 
-fn select(s: &mut State, at: Point, shift: bool) -> bool {
+fn select(s: &mut State, at: Point, shift: bool, alt: bool) -> bool {
     let p = s.camera.world_to_screen(at);
     let z = s.camera.zoom();
-    if !shift && let Some(bounds) = s.ink.selection_bounds() {
+    if !shift && !alt && let Some(bounds) = s.ink.selection_bounds() {
         let r = selection_frame(&s.camera, bounds);
         if p.distance(Point::new(r.x + r.width, r.y + r.height)) <= 9. {
             s.scene.clear_selection();
@@ -312,7 +319,7 @@ fn select(s: &mut State, at: Point, shift: bool) -> bool {
     if !s.scene.control_at(at, z)
         && let Some(i) = s.ink.hit(at, 4. / z)
     {
-        if shift {
+        if shift && !alt {
             s.ink.select(i, true);
         } else {
             s.scene.clear_selection();
@@ -329,6 +336,7 @@ fn select(s: &mut State, at: Point, shift: bool) -> bool {
 /// 返回本次按下是否由笔迹层处理。未命中留给节点、连线和框选手势。
 pub fn down(s: &mut State, world: Point, d: &Drag, _tx: &Tx) -> bool {
     let shift = d.press_mods().shift;
+    let alt = d.press_mods().alt;
     let tool = s.input.tool;
     if tool == Tool::Eraser || d.metrics().is_some_and(|m| m.eraser) {
         s.scene.clear_selection();
@@ -347,7 +355,7 @@ pub fn down(s: &mut State, world: Point, d: &Drag, _tx: &Tx) -> bool {
             s.stroke_opacity,
             sample(world, d),
         );
-    } else if tool != Tool::Select || !select(s, world, shift) {
+    } else if tool != Tool::Select || !select(s, world, shift, alt) {
         return false;
     }
     s.input.last_click = None;

@@ -83,11 +83,20 @@ export function populateMenu(menu, items, section = null) {
 }
 
 // 只为 Rune 自己的画布创建新菜单。宿主已有的菜单走 installCanvasMenus 追加入口。
-export function showCanvasMenu(app, event, items) {
+export function showCanvasMenu(app, event, items, onClose) {
   const menu = new Menu();
   if (populateMenu(menu, items)) {
-    event.preventDefault();
-    menu.showAtMouseEvent(event);
+    event?.preventDefault?.();
+    if (typeof onClose === "function") menu.onHide?.(onClose);
+    if (event?.type === "contextmenu" || typeof menu.showAtPosition !== "function") {
+      menu.showAtMouseEvent(event);
+    } else if (Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY)) {
+      menu.showAtPosition({ x: event.clientX, y: event.clientY });
+    } else {
+      menu.showAtMouseEvent(event);
+    }
+  } else {
+    onClose?.();
   }
   return menu;
 }

@@ -554,6 +554,26 @@ fn overlay(s: &State) -> El {
     let draft = s.scene.preview();
     if let Some(b) = draft {
         layer = curve(s, layer, b, false, true, active);
+    } else if let Some(pw) = s.pending_wire.as_ref()
+        && let Some(idx) = s.scene.index_of(&pw.from_id)
+    {
+        let to_side = |side: canvas_schema::Side| match side {
+            canvas_schema::Side::Left => Side::Left,
+            canvas_schema::Side::Right => Side::Right,
+            canvas_schema::Side::Top => Side::Top,
+            canvas_schema::Side::Bottom => Side::Bottom,
+        };
+        let b = Bezier::between(
+            s.scene.rect(idx),
+            Some(to_side(pw.from_side)),
+            animation::Rect::new(pw.world.x, pw.world.y, 0., 0.),
+            Some(to_side(pw.to_side)),
+        );
+        layer = curve(s, layer, b, false, true, active);
+        let tip = xy(s.camera.world_to_screen(pw.world));
+        layer = layer
+            .line(tip, tip, 11., LineCap::Round, active)
+            .line(tip, tip, 6.5, LineCap::Round, Color::WHITE);
     }
     for i in 0..s.scene.canvas.nodes().len() {
         if !s.visible(i) || s.editing.index == Some(i) {
@@ -632,6 +652,12 @@ pub fn viewport(s: &State, active: bool) -> El {
         .child(crate::drawing::layer(s))
         .child(overlay(s))
         .child(mindmap_toggles(s));
+    if let Some(hl) = alt_hover_overlay(s) {
+        stage = stage.child(hl);
+    }
+    if let Some(target_hl) = inject_target_overlay(s) {
+        stage = stage.child(target_hl);
+    }
     if let Some(ghost) = extract_ghost(s) {
         stage = stage.child(ghost);
     }
@@ -641,11 +667,111 @@ pub fn viewport(s: &State, active: bool) -> El {
     s.nesting.composite(input::bind(stage, s), s.viewport)
 }
 
+fn alt_hover_overlay(s: &State) -> Option<El> {
+    let hl = s.alt_hover.as_ref()?;
+    if s.extracting.is_some() {
+        return None;
+    }
+    let color = if hl.copy {
+        Color::srgb(0xbf713d)
+    } else {
+        accent()
+    };
+    let rx = hl.screen_rect.x as f32;
+    let ry = hl.screen_rect.y as f32;
+    let rw = (hl.screen_rect.width as f32).max(12.);
+    let rh = (hl.screen_rect.height as f32).max(12.);
+    let label = if hl.copy {
+        format!("Alt+Shift 复制 · {}", hl.title)
+    } else {
+        format!("Alt 拖动移出 · {}", hl.title)
+    };
+    Some(
+        el().key("alt-hover-highlight")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .inert()
+            .child(
+                el().absolute(rx, ry)
+                    .size(rw, rh)
+                    .radius((rw.min(rh) * 0.18).min(12.))
+                    .fill(color.alpha(0.14))
+                    .border(2.2, color),
+            )
+            .child(
+                el().absolute((rx + rw * 0.5 - 88.).max(8.), (ry - 26.).max(8.))
+                    .h(22.)
+                    .px(9.)
+                    .radius(7.)
+                    .fill(color)
+                    .center()
+                    .child(
+                        text(label)
+                            .font(TextStyle::new(11.5, 600.))
+                            .color(Color::WHITE)
+                            .truncate(),
+                    ),
+            ),
+    )
+}
+
+fn inject_target_overlay(s: &State) -> Option<El> {
+    let target = s.inject_target.as_ref()?;
+    let tl = s
+        .camera
+        .world_to_screen(Point::new(target.target_rect.x, target.target_rect.y));
+    let z = s.camera.zoom();
+    let rw = (target.target_rect.width * z).max(40.) as f32;
+    let rh = (target.target_rect.height * z).max(32.) as f32;
+    let rx = tl.x as f32;
+    let ry = tl.y as f32;
+    let color = if target.copy {
+        Color::srgb(0xbf713d)
+    } else {
+        accent()
+    };
+    let count = target.member_indices.len() + target.stroke_indices.len();
+    let label = if target.copy {
+        format!("松手复制到子画布（{count} 项） · {}", target.title)
+    } else {
+        format!("松手移入子画布（{count} 项） · {}", target.title)
+    };
+    Some(
+        el().key("inject-target-highlight")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .inert()
+            .child(
+                el().absolute(rx, ry)
+                    .size(rw, rh)
+                    .radius(14.)
+                    .fill(color.alpha(0.14))
+                    .border(2.6, color),
+            )
+            .child(
+                el().absolute((rx + rw * 0.5 - 110.).max(8.), (ry - 30.).max(8.))
+                    .h(24.)
+                    .px(10.)
+                    .radius(8.)
+                    .fill(color)
+                    .center()
+                    .child(
+                        text(label)
+                            .font(TextStyle::new(12., 600.))
+                            .color(Color::WHITE)
+                            .truncate(),
+                    ),
+            ),
+    )
+}
+
 fn extract_ghost(s: &State) -> Option<El> {
     let drag = s.extracting.as_ref()?;
     let z = s.camera.zoom();
-    let gw = (drag.box_rect.width * z).max(48.) as f32;
-    let gh = (drag.box_rect.height * z).max(36.) as f32;
+    let gw = (drag.scaled_box.width * z).max(40.) as f32;
+    let gh = (drag.scaled_box.height * z).max(28.) as f32;
     let center = s.camera.world_to_screen(drag.cursor_world);
     let gx = center.x as f32 - gw * 0.5;
     let gy = center.y as f32 - gh * 0.5;
@@ -654,7 +780,7 @@ fn extract_ghost(s: &State) -> Option<El> {
     } else {
         Color::srgb(0xbf713d)
     };
-    let count = drag.nodes.len();
+    let count = drag.nodes.len() + drag.strokes.len();
     let badge_text = if !drag.outside {
         "拖出子画布边界以释放".into()
     } else if drag.copy {

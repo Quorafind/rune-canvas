@@ -79,11 +79,18 @@ impl Tool {
     }
 }
 
-// 协调笔迹和节点两个独立的可逆编辑栈，一次混合选区操作只消耗一次撤销。
+#[derive(Clone)]
+struct TimelineStep {
+    nodes: bool,
+    ink: bool,
+    nested: Option<crate::nested::NestedMove>,
+}
+
+// 协调笔迹、节点与跨子画布移出的可逆编辑栈，一次混合选区操作只消耗一次撤销。
 #[derive(Default)]
 pub struct Timeline {
-    undo: VecDeque<(bool, bool)>,
-    redo: Vec<(bool, bool)>,
+    undo: VecDeque<TimelineStep>,
+    redo: Vec<TimelineStep>,
 }
 
 #[derive(Clone, Copy)]
@@ -120,8 +127,31 @@ impl State {
         if self.timeline.undo.len() >= 64 {
             self.timeline.undo.pop_front();
         }
-        self.timeline.undo.push_back((scene, ink));
+        self.timeline.undo.push_back(TimelineStep {
+            nodes: scene,
+            ink,
+            nested: None,
+        });
         self.timeline.redo.clear();
+    }
+
+    pub(crate) fn attach_last_nested_move(&mut self, moved: crate::nested::NestedMove) {
+        if let Some(last) = self.timeline.undo.back_mut() {
+            last.nested = Some(moved);
+        }
+    }
+
+    pub(crate) fn record_nested_only(&mut self, moved: crate::nested::NestedMove) {
+        if self.timeline.undo.len() >= 64 {
+            self.timeline.undo.pop_front();
+        }
+        self.timeline.undo.push_back(TimelineStep {
+            nodes: false,
+            ink: false,
+            nested: Some(moved),
+        });
+        self.timeline.redo.clear();
+        self.changed();
     }
 
     fn history(&mut self, redo: bool) {
@@ -130,30 +160,69 @@ impl State {
             self.cancel_drag();
             return;
         }
-        let Some((nodes, strokes)) = (if redo {
+        let Some(step) = (if redo {
             self.timeline.redo.pop()
         } else {
             self.timeline.undo.pop_back()
         }) else {
             return;
         };
-        let moved_nodes = nodes
+        let moved_nodes = step.nodes
             && if redo {
                 self.scene.redo()
             } else {
                 self.scene.undo()
             };
-        let moved_ink = strokes
+        let moved_ink = step.ink
             && if redo {
                 self.ink.redo()
             } else {
                 self.ink.undo()
             };
-        if moved_ink || moved_nodes {
+        if moved_ink || moved_nodes || step.nested.is_some() {
+            let nested = step.nested;
+            if let Some(m) = nested.as_ref() {
+                let is_in = m.direction == crate::nested::NestedMoveDir::In;
+                let remove_from_child = if is_in { !redo } else { redo };
+                let res = if remove_from_child {
+                    crate::nested::remove_from_canvas_file(
+                        &m.source_path,
+                        &m.source_ids,
+                        &m.source_stroke_ids,
+                    )
+                } else {
+                    crate::nested::restore_to_canvas_file(
+                        &m.source_path,
+                        &m.nodes,
+                        &m.edges,
+                        &m.strokes,
+                    )
+                };
+                match res {
+                    Ok(()) => {
+                        self.nesting.refresh_card(&m.source_path);
+                        let count = m.nodes.len() + m.strokes.len();
+                        self.message = Some(match (is_in, redo) {
+                            (true, false) => format!("已撤销移入并从子画布移除 {count} 项内容"),
+                            (true, true) => format!("已重做移入 {count} 项内容到子画布"),
+                            (false, false) => format!("已撤销移出并恢复 {count} 项内容到子画布"),
+                            (false, true) => format!("已重做移出 {count} 项内容到当前画布"),
+                        });
+                    }
+                    Err(err) => {
+                        self.message = Some(format!("同步子画布撤销状态失败：{err}"));
+                    }
+                }
+            }
+            let next_step = TimelineStep {
+                nodes: moved_nodes,
+                ink: moved_ink,
+                nested,
+            };
             if redo {
-                self.timeline.undo.push_back((moved_nodes, moved_ink));
+                self.timeline.undo.push_back(next_step);
             } else {
-                self.timeline.redo.push((moved_nodes, moved_ink));
+                self.timeline.redo.push(next_step);
             }
             if moved_nodes {
                 self.reset_indices();
@@ -232,6 +301,7 @@ impl State {
         self.input.sketch = None;
         self.input.pan = None;
         self.extracting = None;
+        self.inject_target = None;
         self.camera.stop();
     }
 
@@ -336,14 +406,17 @@ impl State {
                 .set_edge_label((!value.is_empty()).then_some(value)),
             Field::Title(i) => self.scene.set_title(i, value),
             Field::Link(at) if !value.is_empty() => {
-                self.scene.add(Node::new(
-                    self.next_id(),
-                    (at.x - 145.) as i64,
-                    (at.y - 50.) as i64,
-                    290,
-                    100,
-                    NodeKind::Link { url: value },
-                ));
+                self.add_node_maybe_wired(
+                    Node::new(
+                        self.next_id(),
+                        (at.x - 145.) as i64,
+                        (at.y - 50.) as i64,
+                        290,
+                        100,
+                        NodeKind::Link { url: value },
+                    ),
+                    false,
+                );
                 true
             }
             _ => false,
@@ -355,6 +428,9 @@ impl State {
         use Action::*;
         let at = self.menu_world();
         self.context_menu = None;
+        if !matches!(action, Note | Group | Link | Import | Formula | Mermaid | Pdf) {
+            self.pending_wire = None;
+        }
         self.menu_open = false;
         self.arrange_open = false;
         self.settings_open = false;
@@ -639,7 +715,10 @@ pub fn prompt_view(s: &State, w: f32, h: f32) -> Option<El> {
             .gap(14.)
             .w(404.)
             .key("property-modal")
-            .modal(true, |s: &mut State| s.prompt = None)
+            .modal(true, |s: &mut State| {
+                s.prompt = None;
+                s.pending_wire = None;
+            })
             .fill(rune::Color::WHITE)
             .border(1., outline())
             .shadow(10., 32., ink().alpha(0.18))
@@ -658,7 +737,10 @@ pub fn prompt_view(s: &State, w: f32, h: f32) -> Option<El> {
                             .radius(8.)
                             .center()
                             .cursor(Cursor::Pointer)
-                            .on_press(|s: &mut State| s.prompt = None)
+                            .on_press(|s: &mut State| {
+                                s.prompt = None;
+                                s.pending_wire = None;
+                            })
                             .child(text("取消").color(ink())),
                     )
                     .child(

@@ -30,8 +30,8 @@
 .rc-studio .rc-node.rc-search-current::after {border-color:var(--rc-accent);border-width:calc(2.4 * var(--rc-unit,1px))}
 .rc-studio .rc-node.rc-editing {box-shadow:0 5px 21px color-mix(in srgb,var(--rc-accent) 20%,transparent)}
 .rc-studio .rc-card-fold {
-  position:absolute;top:7px;right:7px;width:calc(22 * var(--rc-unit,1px));height:calc(22 * var(--rc-unit,1px));
-  border:0;border-radius:calc(7 * var(--rc-unit,1px));padding:0;margin:0;min-height:0;box-shadow:none;
+  position:absolute;top:7px;right:7px;width:24px;height:24px;
+  border:0;border-radius:7px;padding:0;margin:0;min-height:0;box-shadow:none;
   background:color-mix(in srgb,var(--rc-card,white) 86%,transparent);color:var(--rc-dim);
   display:grid;place-items:center;cursor:pointer;z-index:4;opacity:0;pointer-events:auto;
   transition:opacity .14s ease,background .14s ease,color .14s ease;
@@ -41,7 +41,13 @@
 .rc-studio .rc-node.rc-card-folded .rc-card-fold,
 .rc-studio .rc-card-fold:focus-visible {opacity:1}
 .rc-studio .rc-card-fold:hover {background:var(--rc-hover);color:var(--rc-accent)}
-.rc-studio .rc-card-fold svg {width:calc(14 * var(--rc-unit,1px));height:calc(14 * var(--rc-unit,1px));display:block}
+.rc-studio .rc-card-fold svg {width:14px;height:14px;display:block}
+.rc-studio .rc-stage.rc-alt-extract,
+.rc-studio .rc-stage.rc-alt-extract .rc-node {cursor:pointer}
+.rc-studio .rc-stage.rc-alt-copy,
+.rc-studio .rc-stage.rc-alt-copy .rc-node {cursor:copy}
+.rc-studio .rc-stage.rc-extracting,
+.rc-studio .rc-stage.rc-extracting .rc-node {cursor:grabbing}
 .rc-studio .rc-card-fold-bar {
   display:none;position:absolute;inset:0;align-items:center;gap:8px;padding:0 34px 0 14px;
   font-size:13.5px;font-weight:580;color:var(--rc-ink);overflow:hidden;
@@ -50,6 +56,8 @@
 .rc-studio .rc-card-fold-bar span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .rc-studio .rc-node.rc-card-folded .rc-node-body > *:not(.rc-card-fold-bar):not(.rc-text-accent) {display:none}
 .rc-studio .rc-node.rc-card-folded .rc-card-fold-bar {display:flex}
+.rc-studio .rc-node.rc-card-fold-compact .rc-card-fold-bar {padding:0 10px 0 10px}
+.rc-studio .rc-stage.rc-zoom-far .rc-node:not(.rc-card-folded) .rc-card-fold {display:none}
 .rc-studio .rc-node.rc-card-folded .rc-text-accent {top:10px;height:24px}
 .rc-studio .rc-node.rc-card-folded .rc-card-fold {top:50%;transform:translateY(-50%)}
 .rc-studio .rc-wires .rc-wire-dim {opacity:.22;transition:opacity .16s ease}
@@ -324,7 +332,7 @@
   .rc-studio .rc-history-island .rc-btn,
   .rc-studio .rc-zoom .rc-btn {min-width:38px;height:38px}
   .rc-studio .rc-choice .rc-btn {width:36px;height:36px}
-  .rc-studio .rc-card-fold {width:calc(28 * var(--rc-unit,1px));height:calc(28 * var(--rc-unit,1px))}
+  .rc-studio .rc-card-fold {width:28px;height:28px}
 }
 @container (max-width:340px) {
   .rc-studio .rc-menu-item kbd {display:none}

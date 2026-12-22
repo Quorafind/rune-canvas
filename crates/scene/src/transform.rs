@@ -67,6 +67,17 @@ pub(super) struct Transform {
 }
 
 impl Scene {
+    /// 当前是否处于节点平移手势，若是则返回所有参与平移的节点索引（含组内成员）。
+    pub fn moving_node_indices(&self) -> Option<Vec<usize>> {
+        let drag = self.gesture.as_ref()?;
+        match &drag.action {
+            crate::Action::Transform(t) if !t.resize => {
+                Some(t.initial.iter().map(|p| p.index).collect())
+            }
+            _ => None,
+        }
+    }
+
     /// 一次提交排列引擎给出的绝对位置和尺寸。调用方已计算组内成员的位移，
     /// 这里只交换指定的几何字段，不重复平移后代，也不重新推断折叠归属。
     pub fn apply_geometry(&mut self, changes: &[(usize, [i64; 4])]) -> bool {

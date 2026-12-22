@@ -1,10 +1,10 @@
 import { append, ask, chrome, icon } from './ui/chrome.js'
 import { createSearchPanel, openQuickLinkPicker } from './ui/search-panel.js'
 import { delayCall, stopDelay } from './timers.js'
-import { Camera, bounds, colorOf, contains, uid } from './ui/geometry.js'
+import { Camera, anchor, bounds, clamp, colorOf, contains, uid } from './ui/geometry.js'
 import { createView, markdown, isBase } from './ui/view.js'
 import { showContextMenu } from './ui/context-menu.js'
-import { canvasMenuItems } from './ui/menu-items.js'
+import { canvasMenuItems, wireDropMenuItems } from './ui/menu-items.js'
 import { installTooltips } from './ui/tooltips.js'
 import {isCanvas,nestedCard} from './nested.js'
 import {isDrawing} from './ui/drawing-file.js'
@@ -53,7 +53,7 @@ export function mount(root,host,core,navigation={}) {
     board:{},title:host.title||'未命名',format:host.format||'canvas',camera:new Camera(),
     w:root.clientWidth,h:root.clientHeight, tool:'select',color:'#22675e',width:4,opacity:1,
     shapeStyle:{backgroundColor:'transparent',fillStyle:'solid',strokeStyle:'solid',roughness:1,roundness:null},
-    polyline:null,
+    polyline:null,pendingWire:null,altHover:null,
     selected:new Set(),selectedInk:new Set(),edge:null,active:null,hidden:new Map(),collapsed:new Map(),
     mmCounts:new Map(),mmParents:new Map(),spacePanned:false,touchMode:false,
     searchHits:new Set(),searchCurrent:null,colorBrush:false,connected:null,
@@ -70,7 +70,7 @@ export function mount(root,host,core,navigation={}) {
   let layoutRequest=0,historyRequest=0,defaults=normalizePreferences(host.preferences),overrides={}
   let restored=false,composing=false
   let saveError=null,activeSavePromise=null,assetVersion=0
-  let closeQuickLink=null,autoResizeTimer=null,connKey=''
+  let closeQuickLink=null,autoResizeTimer=null,connKey='',pendingLink=null,importWire=null
   const {depth=0,ancestors=[],leave,inline=false}=navigation
   let expanded=null,returnScale=0,enteredAt=0,assetDirty=false
   if(inline)root.classList.add('rc-inline-view')
@@ -273,7 +273,7 @@ export function mount(root,host,core,navigation={}) {
     }catch(e){error(e)}
     finally{if(!signal.aborted)ui.history.setBusy(false)}
   }
-  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,toggleMindmapCollapse,probeNestedCard,completeExtract,touchFeedback,touchUndo,touchRedo,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
+  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,toggleMindmapCollapse,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,touchFeedback,touchUndo,touchRedo,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
   if(leave&&!inline){
     const back=append(root,'rc-sub-back','← 返回上一级  ·  第 '+depth+' 层','button')
     back.dataset.interactive=''
@@ -282,8 +282,87 @@ export function mount(root,host,core,navigation={}) {
   }
   installTooltips(root,signal)
   let contextMenu=null, importAt
+  function clearPendingWire() {
+    pendingLink = null
+    importWire = null
+    if (s.pendingWire) {
+      s.pendingWire = null
+      repaint(false)
+    }
+  }
+  function oppositeSide(fromSide, srcRect, toWorld) {
+    const start = anchor(srcRect, fromSide)
+    const dx = toWorld.x - start.x
+    const dy = toWorld.y - start.y
+    if (Math.hypot(dx, dy) < 12) {
+      return ({ left: 'right', right: 'left', top: 'bottom', bottom: 'top' })[fromSide] || 'left'
+    }
+    return Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'left' : 'right') : (dy >= 0 ? 'top' : 'bottom')
+  }
+  function anchoredCenter(world, width, height, toSide) {
+    if (toSide === 'left') return { x: Math.round(world.x + width / 2), y: Math.round(world.y) }
+    if (toSide === 'right') return { x: Math.round(world.x - width / 2), y: Math.round(world.y) }
+    if (toSide === 'top') return { x: Math.round(world.x), y: Math.round(world.y + height / 2) }
+    if (toSide === 'bottom') return { x: Math.round(world.x), y: Math.round(world.y - height / 2) }
+    return world
+  }
+  function dropWire({ fromNode, fromSide, world, clientX, clientY, event }) {
+    if (s.locked || signal.aborted || loading) return
+    const src = s.nodes.find(n => n.id === fromNode)
+    if (!src) return
+    contextMenu?.hide?.()
+    ui.toggle('')
+    const toSide = oppositeSide(fromSide, s.display(src), world)
+    s.pendingWire = { fromNode, fromSide, to: world, toSide }
+    repaint(false)
+    const generation = docGeneration
+    const hasExisting = s.nodes.some(n =>
+      n.id !== fromNode && n.type !== 'group' && !isShape(n) && !s.hidden.has(n.id)
+    )
+    let picked = false
+    const menuEvent = {
+      type: 'pointerup',
+      button: 0,
+      clientX: Number.isFinite(clientX) ? clientX : event?.clientX ?? 0,
+      clientY: Number.isFinite(clientY) ? clientY : event?.clientY ?? 0,
+      timeStamp: event?.timeStamp ?? 0,
+      preventDefault() { event?.preventDefault?.() },
+    }
+    const items = wireDropMenuItems({ vault: Boolean(host.pickVaultFile), hasExisting }, key => {
+      picked = true
+      if (generation !== docGeneration || signal.aborted) {
+        clearPendingWire()
+        return
+      }
+      if (key === 'existing') {
+        s.pendingWire = null
+        pendingLink = null
+        repaint(false)
+        openQuickLink(src, fromSide)
+        return
+      }
+      const linkSpec = { fromNode, fromSide, toSide, world, generation }
+      if (key === 'import') {
+        importWire = linkSpec
+        importAt = world
+        fileInput.click()
+        return
+      }
+      pendingLink = linkSpec
+      void Promise.resolve(action(key, undefined, world)).finally(() => {
+        if (pendingLink === linkSpec) clearPendingWire()
+      })
+    })
+    const onClose = () => {
+      if (!picked) clearPendingWire()
+    }
+    contextMenu = host.contextMenu
+      ? host.contextMenu(menuEvent, items, onClose)
+      : showContextMenu(root, menuEvent, items, signal, onClose)
+  }
   function context(event,at){
     if(s.locked||s.gesture||signal.aborted||loading)return
+    clearPendingWire()
     contextMenu?.hide?.()
     ui.toggle('')
     const edge=s.edges.find(e=>e.id===event.target?.closest?.('[data-edge]')?.dataset.edge)
@@ -491,30 +570,226 @@ export function mount(root,host,core,navigation={}) {
     s.selected.add(node.id)
     change(patch)
   }
+  function probeNestedDrop(worldPt, clientX, clientY, memberIds, strokeIds, copy = false) {
+    const hasNodes = Boolean(memberIds?.size)
+    const hasStrokes = Boolean(strokeIds?.size)
+    if (inline || expanded || s.locked || loading || s.saving || (!hasNodes && !hasStrokes)) return null
+    for (let i = s.nodes.length - 1; i >= 0; i--) {
+      const target = s.nodes[i]
+      if (!target || s.hidden.has(target.id) || memberIds?.has(target.id)) continue
+      if (!isCanvas(target)) continue
+      const targetRect = s.display(target)
+      if (!contains(targetRect, worldPt)) continue
+      const proj = view.projectNestedDrop?.(target.id, clientX, clientY)
+      if (!proj?.world) continue
+      if (hasNodes) {
+        const movingNodes = s.nodes.filter(n => memberIds.has(n.id))
+        if (movingNodes.some(n => isCanvas(n) && (n.file === target.file || n.file === proj.childIdentity))) {
+          return null
+        }
+      }
+      const invScale = proj.pxPerWorld > 0 && Number.isFinite(proj.pxPerWorld)
+        ? clamp(s.camera.z / proj.pxPerWorld, 0.25, 12)
+        : 1
+      return {
+        targetCanvasId: target.id,
+        targetRect,
+        title: proj.title || target.file.split('/').pop(),
+        childWorld: proj.world,
+        invScale,
+        copy: Boolean(copy),
+      }
+    }
+    return null
+  }
+  function scaleStrokeToBox(stroke, box, scale, centerX, centerY, targetBox) {
+    return transform(clone(stroke), {
+      originX: box.x,
+      originY: box.y,
+      scaleX: scale,
+      scaleY: scale,
+      x: centerX - targetBox.width / 2 - box.x,
+      y: centerY - targetBox.height / 2 - box.y,
+    })
+  }
+  async function completeInject({ before, memberIds = [], strokeIds = [], dropTarget }) {
+    if (!before || (!memberIds.length && !strokeIds.length) || !dropTarget || signal.aborted) return
+    const idSet = new Set(memberIds)
+    const strokeSet = new Set(strokeIds)
+    const sourceNodes = (before.nodes || []).filter(n => idSet.has(n.id))
+    const sourceStrokes = (before.runeInk || []).filter(st => strokeSet.has(st.id))
+    if (!sourceNodes.length && !sourceStrokes.length) return
+    const box = bounds([...sourceNodes, ...sourceStrokes.map(view.ink.bounds)])
+    if (!box) return
+    const scale = Number.isFinite(dropTarget.invScale) && dropTarget.invScale > 0 ? dropTarget.invScale : 1
+    const targetBox = sourceNodes.length
+      ? {
+          width: Math.max(40, Math.round(box.width * scale)),
+          height: Math.max(28, Math.round(box.height * scale)),
+        }
+      : {
+          width: box.width * scale,
+          height: box.height * scale,
+        }
+    const scaledNodes = sourceNodes.map(n =>
+      scaleExtractedNode(n, box, scale, dropTarget.childWorld.x, dropTarget.childWorld.y, targetBox)
+    )
+    const scaledStrokes = sourceStrokes.map(st =>
+      scaleStrokeToBox(st, box, scale, dropTarget.childWorld.x, dropTarget.childWorld.y, targetBox)
+    )
+    const internalEdges = (before.edges || [])
+      .filter(e => e.fromNode !== e.toNode && idSet.has(e.fromNode) && idSet.has(e.toNode))
+      .map(clone)
+    const pickedDrafts = {}
+    for (const n of sourceNodes) {
+      if (markdown(n) && s.drafts.has(n.file)) pickedDrafts[n.file] = s.drafts.get(n.file)
+    }
+    let res
+    try {
+      res = await view.injectIntoNested?.(dropTarget.targetCanvasId, {
+        nodes: scaledNodes,
+        edges: internalEdges,
+        strokes: scaledStrokes,
+        drafts: pickedDrafts,
+      })
+    } catch (e) {
+      error(`写入子画布失败：${e?.message || e}`)
+      return
+    }
+    if (!res?.ok) {
+      error(`移入子画布失败：${res?.reason || '未知原因'}`)
+      return
+    }
+    const nestedMove = {
+      direction: 'in',
+      sourceCanvasId: dropTarget.targetCanvasId,
+      sourceIds: [...(res.insertedIds || [])],
+      sourceStrokeIds: [...(res.insertedStrokeIds || [])],
+      nodes: clone(res.nodes || []),
+      edges: clone(res.edges || []),
+      strokes: clone(res.strokes || []),
+      drafts: clone(pickedDrafts),
+    }
+    const prev = snapshot()
+    const count = sourceNodes.length + sourceStrokes.length
+    if (!dropTarget.copy) {
+      const nextBoard = { ...s.board }
+      if (sourceNodes.length) {
+        nextBoard.nodes = s.nodes.filter(n => !idSet.has(n.id))
+        nextBoard.edges = s.edges.filter(e => !idSet.has(e.fromNode) && !idSet.has(e.toNode))
+      }
+      if (sourceStrokes.length) {
+        nextBoard.runeInk = s.strokes.filter(st => !strokeSet.has(st.id))
+      }
+      s.board = nextBoard
+      clear()
+      s.selected.add(dropTarget.targetCanvasId)
+    }
+    commit(prev.board, prev.drafts, null, nestedMove)
+    view.stage.focus?.({ preventScroll: true })
+    if (dropTarget.copy) {
+      ui.notice(res.saved
+        ? `已复制 ${count} 项内容到子画布（已保存子画布，支持 Ctrl+Z 撤销）`
+        : `已复制 ${count} 项内容到子画布（支持 Ctrl+Z 撤销）`)
+    } else {
+      ui.notice(res.saved
+        ? `已移入 ${count} 项内容到子画布（已保存子画布，支持 Ctrl+Z 撤销恢复）`
+        : `已移入 ${count} 项内容到子画布（支持 Ctrl+Z 撤销恢复）`)
+    }
+  }
   function probeNestedCard(nodeId, clientX, clientY) {
     if (inline || expanded || s.locked || loading || s.saving) return null
     const hostNode = s.nodes.find(n => n.id === nodeId)
     if (!hostNode || !isCanvas(hostNode)) return null
-    return view.probeNested?.(nodeId, clientX, clientY) ?? null
+    const hit = view.probeNested?.(nodeId, clientX, clientY) ?? null
+    if (!hit) return null
+    let parentBox = null
+    let extractScale = 1
+    if (hit.clientBox && hit.box?.width > 0 && hit.box?.height > 0) {
+      const stageRect = view.stage.getBoundingClientRect?.()
+      if (stageRect && stageRect.width && stageRect.height) {
+        const tl = s.camera.world({ x: hit.clientBox.left - stageRect.left, y: hit.clientBox.top - stageRect.top })
+        const br = s.camera.world({
+          x: hit.clientBox.left + hit.clientBox.width - stageRect.left,
+          y: hit.clientBox.top + hit.clientBox.height - stageRect.top,
+        })
+        const pw = Math.max(1, br.x - tl.x)
+        const ph = Math.max(1, br.y - tl.y)
+        parentBox = { x: tl.x, y: tl.y, width: pw, height: ph }
+        const rawScale = pw / hit.box.width
+        if (Number.isFinite(rawScale) && rawScale > 0) {
+          extractScale = clamp(rawScale, 0.08, 4)
+        }
+      }
+    }
+    const scaledBox = hit.box
+      ? {
+          x: 0,
+          y: 0,
+          width: Math.max(40, Math.round(hit.box.width * extractScale)),
+          height: Math.max(28, Math.round(hit.box.height * extractScale)),
+        }
+      : null
+    return { ...hit, parentBox, extractScale, scaledBox }
+  }
+  function scaleExtractedNode(rawNode, box, scale, centerX, centerY, targetBox) {
+    const item = clone(rawNode)
+    const width = Math.max(40, Math.round((rawNode.width || 40) * scale))
+    const height = Math.max(28, Math.round((rawNode.height || 28) * scale))
+    const relX = (rawNode.x - box.x) * scale
+    const relY = (rawNode.y - box.y) * scale
+    item.x = Math.round(centerX - targetBox.width / 2 + relX)
+    item.y = Math.round(centerY - targetBox.height / 2 + relY)
+    item.width = width
+    item.height = height
+    if (item.runeFoldedHeight != null) {
+      item.runeFoldedHeight = Math.max(44, Math.round(item.runeFoldedHeight * scale))
+    }
+    if (item.excalidraw && typeof item.excalidraw === 'object') {
+      item.excalidraw.width = width
+      item.excalidraw.height = height
+      if (Array.isArray(item.excalidraw.points)) {
+        item.excalidraw.points = item.excalidraw.points.map(pt =>
+          Array.isArray(pt) ? [pt[0] * scale, pt[1] * scale] : pt
+        )
+      }
+    }
+    return item
   }
   async function completeExtract(g) {
-    if (!g?.payload?.nodes?.length || signal.aborted) return
+    const hasNodes = Boolean(g?.payload?.nodes?.length)
+    const hasStrokes = Boolean(g?.payload?.strokes?.length)
+    if ((!hasNodes && !hasStrokes) || signal.aborted) return
     const { sourceCanvasId, payload, to, copy } = g
     const selfPath = host.identity || null
-    if (selfPath && payload.nodes.some(n => isCanvas(n) && n.file === selfPath)) {
+    if (selfPath && (payload.nodes || []).some(n => isCanvas(n) && n.file === selfPath)) {
       error('不能将当前画布自身作为嵌套卡片拖出')
       return
     }
-    const box = payload.box || bounds(payload.nodes)
+    const box = payload.box || bounds([...(payload.nodes || []), ...(payload.strokes || []).map(view.ink.bounds)])
     if (!box) return
-    const dx = Math.round(to.x - (box.x + box.width / 2))
-    const dy = Math.round(to.y - (box.y + box.height / 2))
+    const scale = Number.isFinite(payload.extractScale) && payload.extractScale > 0 ? payload.extractScale : 1
+    const targetBox = hasNodes
+      ? (payload.scaledBox || {
+          width: Math.max(40, Math.round(box.width * scale)),
+          height: Math.max(28, Math.round(box.height * scale)),
+        })
+      : {
+          width: box.width * scale,
+          height: box.height * scale,
+        }
     const idMap = new Map()
-    const insertedNodes = payload.nodes.map(n => {
+    const insertedNodes = (payload.nodes || []).map(n => {
       const nextId = uid()
       idMap.set(n.id, nextId)
-      return { ...clone(n), id: nextId, x: Math.round(n.x + dx), y: Math.round(n.y + dy) }
+      const scaled = scaleExtractedNode(n, box, scale, to.x, to.y, targetBox)
+      scaled.id = nextId
+      return scaled
     })
+    const insertedStrokes = (payload.strokes || []).map(st => ({
+      ...scaleStrokeToBox(st, box, scale, to.x, to.y, targetBox),
+      id: uid(),
+    }))
     const insertedEdges = (payload.edges || [])
       .filter(e => idMap.has(e.fromNode) && idMap.has(e.toNode))
       .map(e => ({ ...clone(e), id: uid(), fromNode: idMap.get(e.fromNode), toNode: idMap.get(e.toNode) }))
@@ -528,29 +803,114 @@ export function mount(root,host,core,navigation={}) {
     }
     const nextBoard = {
       ...s.board,
-      nodes: [...s.nodes, ...insertedNodes],
+      ...(insertedNodes.length ? { nodes: [...s.nodes, ...insertedNodes] } : {}),
       ...(insertedEdges.length ? { edges: [...s.edges, ...insertedEdges] } : {}),
+      ...(insertedStrokes.length ? { runeInk: [...s.strokes, ...insertedStrokes] } : {}),
+    }
+    const nestedMove = copy ? null : {
+      direction: 'out',
+      sourceCanvasId,
+      sourceIds: [...(payload.sourceIds || [])],
+      sourceStrokeIds: [...(payload.sourceStrokeIds || [])],
+      nodes: clone(payload.nodes || []),
+      edges: clone(payload.incidentEdges || payload.edges || []),
+      strokes: clone(payload.strokes || []),
+      drafts: clone(payload.drafts || {}),
     }
     s.board = nextBoard
     clear()
     for (const n of insertedNodes) s.selected.add(n.id)
-    commit(prev.board, prev.drafts)
-    const count = insertedNodes.length
+    for (const st of insertedStrokes) s.selectedInk.add(st.id)
+    commit(prev.board, prev.drafts, null, nestedMove)
+    view.stage.focus?.({ preventScroll: true })
+    const count = insertedNodes.length + insertedStrokes.length
     if (copy) {
-      ui.notice(`已从子画布复制 ${count} 张卡片到当前画布`)
+      ui.notice(`已从子画布复制 ${count} 项内容到当前画布`)
       return
     }
     try {
-      const res = await view.removeFromNested?.(sourceCanvasId, payload.sourceIds)
+      const res = await view.removeFromNested?.(sourceCanvasId, payload.sourceIds, payload.sourceStrokeIds)
       if (res?.ok && res.saved) {
-        ui.notice(`已从子画布移出 ${count} 张卡片到当前画布（已保存子画布）`)
+        ui.notice(`已从子画布移出 ${count} 项内容到当前画布（已保存子画布，支持 Ctrl+Z 撤销恢复）`)
       } else if (res?.ok) {
-        ui.notice(`已从子画布移出 ${count} 张卡片（子画布尚未写入磁盘，请记得保存）`)
+        ui.notice(`已从子画布移出 ${count} 项内容（子画布尚未写入磁盘，支持 Ctrl+Z 撤销恢复）`)
       } else {
-        error(`已将卡片放入当前画布，但更新子画布失败：${res?.reason || '未知原因'}`)
+        if (past.length && past.at(-1).nestedMove === nestedMove) past.at(-1).nestedMove = null
+        error(`已将内容放入当前画布，但更新子画布失败：${res?.reason || '未知原因'}`)
       }
     } catch (e) {
-      error(`已将卡片放入当前画布，但保存子画布失败：${e?.message || e}`)
+      if (past.length && past.at(-1).nestedMove === nestedMove) past.at(-1).nestedMove = null
+      error(`已将内容放入当前画布，但保存子画布失败：${e?.message || e}`)
+    }
+  }
+  function projectClient(clientX, clientY) {
+    if (signal.aborted || loading || s.locked) return null
+    const rect = view.stage.getBoundingClientRect?.()
+    if (!rect || !rect.width || !rect.height) return null
+    const sw = s.w || rect.width
+    const sh = s.h || rect.height
+    const sx = (clientX - rect.left) * (sw / rect.width)
+    const sy = (clientY - rect.top) * (sh / rect.height)
+    const pxPerWorld = s.camera.z * (rect.width / sw)
+    return { world: s.camera.world({ x: sx, y: sy }), pxPerWorld }
+  }
+  async function acceptInjected(payload) {
+    if (signal.aborted || loading || s.locked || s.saving || recorder) {
+      return { ok: false, reason: '子画布当前正忙或正在保存' }
+    }
+    const incomingNodes = Array.isArray(payload?.nodes) ? payload.nodes : []
+    const incomingStrokes = Array.isArray(payload?.strokes) ? payload.strokes : []
+    if (!incomingNodes.length && !incomingStrokes.length) return { ok: false, reason: '没有可移入的内容' }
+    const existingIds = new Set(s.nodes.map(n => n.id))
+    const idMap = new Map()
+    const insertedNodes = incomingNodes.map(raw => {
+      let nextId = raw.id && !existingIds.has(raw.id) ? raw.id : uid()
+      while (existingIds.has(nextId)) nextId = uid()
+      existingIds.add(nextId)
+      idMap.set(raw.id, nextId)
+      return { ...clone(raw), id: nextId }
+    })
+    const existingEdgeIds = new Set(s.edges.map(e => e.id))
+    const insertedEdges = (payload.edges || [])
+      .filter(e => idMap.has(e.fromNode) && idMap.has(e.toNode))
+      .map(e => {
+        let eid = e.id && !existingEdgeIds.has(e.id) ? e.id : uid()
+        while (existingEdgeIds.has(eid)) eid = uid()
+        existingEdgeIds.add(eid)
+        return { ...clone(e), id: eid, fromNode: idMap.get(e.fromNode), toNode: idMap.get(e.toNode) }
+      })
+    const existingStrokeIds = new Set(s.strokes.map(st => st.id))
+    const insertedStrokes = incomingStrokes.map(raw => {
+      let sid = raw.id && !existingStrokeIds.has(raw.id) ? raw.id : uid()
+      while (existingStrokeIds.has(sid)) sid = uid()
+      existingStrokeIds.add(sid)
+      return { ...clone(raw), id: sid }
+    })
+    const prev = snapshot()
+    if (payload.drafts && Object.keys(payload.drafts).length) {
+      const nextDrafts = new Map(s.drafts)
+      for (const [file, text] of Object.entries(payload.drafts)) {
+        if (!nextDrafts.has(file)) nextDrafts.set(file, text)
+      }
+      s.drafts = nextDrafts
+    }
+    s.board = {
+      ...s.board,
+      ...(insertedNodes.length ? { nodes: [...s.nodes, ...insertedNodes] } : {}),
+      ...(insertedEdges.length ? { edges: [...s.edges, ...insertedEdges] } : {}),
+      ...(insertedStrokes.length ? { runeInk: [...s.strokes, ...insertedStrokes] } : {}),
+    }
+    clear()
+    commit(prev.board, prev.drafts)
+    const saved = await save(s.format, false, false)
+    return {
+      ok: true,
+      saved: Boolean(saved),
+      insertedIds: insertedNodes.map(n => n.id),
+      insertedStrokeIds: insertedStrokes.map(st => st.id),
+      nodes: clone(insertedNodes),
+      edges: clone(insertedEdges),
+      strokes: clone(insertedStrokes),
     }
   }
   function hitAtClient(clientX, clientY) {
@@ -561,13 +921,46 @@ export function mount(root,host,core,navigation={}) {
     const sx = (clientX - rect.left) * ((s.w || rect.width) / rect.width)
     const sy = (clientY - rect.top) * ((s.h || rect.height) / rect.height)
     const world = s.camera.world({ x: sx, y: sy })
+    const kx = rect.width / (s.w || rect.width)
+    const ky = rect.height / (s.h || rect.height)
+    const makeClientBox = box => box
+      ? {
+          left: rect.left + (box.x * s.camera.z + s.camera.x) * kx,
+          top: rect.top + (box.y * s.camera.z + s.camera.y) * ky,
+          width: Math.max(1, box.width * s.camera.z * kx),
+          height: Math.max(1, box.height * s.camera.z * ky),
+        }
+      : null
+    const hitStrokeId = view.ink.hit(s.strokes, world, 8 / s.camera.z)
+    if (hitStrokeId != null) {
+      const stroke = s.strokes.find(st => st.id === hitStrokeId)
+      if (stroke) {
+        const stBox = view.ink.bounds(stroke)
+        return {
+          nodes: [],
+          edges: [],
+          incidentEdges: [],
+          strokes: [clone(stroke)],
+          sourceIds: [],
+          sourceStrokeIds: [stroke.id],
+          drafts: {},
+          box: stBox,
+          clientBox: makeClientBox(stBox),
+          title: '手绘笔迹',
+        }
+      }
+    }
     const hitNode = view.hit(world)
     if (!hitNode) return null
     const pickedIds = new Set([hitNode.id])
+    const pickedStrokeIds = new Set()
     if (hitNode.type === 'group') {
       const collapsedSet = s.collapsed.get(hitNode.id)
       for (const item of s.nodes) {
         if (collapsedSet ? collapsedSet.has(item.id) : contains(hitNode, item)) pickedIds.add(item.id)
+      }
+      for (const st of s.strokes) {
+        if (contains(hitNode, view.ink.bounds(st))) pickedStrokeIds.add(st.id)
       }
     }
     const pickedNodes = s.nodes.filter(n => pickedIds.has(n.id)).map(n => {
@@ -577,8 +970,12 @@ export function mount(root,host,core,navigation={}) {
       }
       return item
     })
+    const pickedStrokes = s.strokes.filter(st => pickedStrokeIds.has(st.id)).map(clone)
     const pickedEdges = s.edges
       .filter(e => e.fromNode !== e.toNode && pickedIds.has(e.fromNode) && pickedIds.has(e.toNode))
+      .map(clone)
+    const incidentEdges = s.edges
+      .filter(e => pickedIds.has(e.fromNode) || pickedIds.has(e.toNode))
       .map(clone)
     const pickedDrafts = {}
     for (const n of pickedNodes) {
@@ -591,32 +988,80 @@ export function mount(root,host,core,navigation={}) {
         : hitNode.type === 'link'
           ? (hitNode.url || '网页链接')
           : (hitNode.label || '分组')
+    const pickedBox = bounds([...pickedNodes.map(n => n.id === hitNode.id ? s.display(hitNode) : n), ...pickedStrokes.map(view.ink.bounds)])
     return {
       nodes: pickedNodes,
       edges: pickedEdges,
+      incidentEdges,
+      strokes: pickedStrokes,
       sourceIds: [...pickedIds],
+      sourceStrokeIds: [...pickedStrokeIds],
       drafts: pickedDrafts,
-      box: bounds(pickedNodes),
+      box: bounds([...pickedNodes, ...pickedStrokes.map(view.ink.bounds)]),
+      clientBox: makeClientBox(pickedBox),
       title: rawTitle.replace(/^#+\s*/, '').trim() || '卡片',
     }
   }
-  async function removeExtracted(nodeIds) {
+  async function removeExtracted(nodeIds, strokeIds) {
     if (signal.aborted || loading || s.locked || s.saving || recorder) {
       return { ok: false, reason: '子画布当前正忙或正在保存' }
     }
     const removeSet = new Set(nodeIds || [])
-    if (!removeSet.size) return { ok: false, reason: '没有可移除的卡片' }
-    const nextNodes = s.nodes.filter(n => !removeSet.has(n.id))
-    if (nextNodes.length === s.nodes.length) return { ok: false, reason: '子画布中未找到对应卡片' }
-    const nextEdges = s.edges.filter(e => !removeSet.has(e.fromNode) && !removeSet.has(e.toNode))
+    const removeStrokeSet = new Set(strokeIds || [])
+    if (!removeSet.size && !removeStrokeSet.size) return { ok: false, reason: '没有可移除的内容' }
+    const nextNodes = removeSet.size ? s.nodes.filter(n => !removeSet.has(n.id)) : s.nodes
+    const nextStrokes = removeStrokeSet.size ? s.strokes.filter(st => !removeStrokeSet.has(st.id)) : s.strokes
+    if (nextNodes.length === s.nodes.length && nextStrokes.length === s.strokes.length) {
+      return { ok: false, reason: '子画布中未找到对应内容' }
+    }
+    const nextEdges = removeSet.size
+      ? s.edges.filter(e => !removeSet.has(e.fromNode) && !removeSet.has(e.toNode))
+      : s.edges
     const prev = s.board
-    s.board = { ...s.board, nodes: nextNodes, edges: nextEdges }
+    s.board = {
+      ...s.board,
+      ...(nextNodes !== s.nodes ? { nodes: nextNodes, edges: nextEdges } : {}),
+      ...(nextStrokes !== s.strokes ? { runeInk: nextStrokes } : {}),
+    }
     clear()
     commit(prev)
     const saved = await save(s.format, false, false)
     return { ok: true, saved: Boolean(saved) }
   }
-  function openQuickLink(source) {
+  async function restoreExtracted(payload) {
+    if (signal.aborted || loading || s.locked || s.saving || recorder) {
+      return { ok: false, reason: '子画布当前正忙或正在保存' }
+    }
+    const restoreNodes = Array.isArray(payload?.nodes) ? payload.nodes : []
+    const restoreStrokes = Array.isArray(payload?.strokes) ? payload.strokes : []
+    if (!restoreNodes.length && !restoreStrokes.length) return { ok: false, reason: '没有可恢复的内容' }
+    const existingIds = new Set(s.nodes.map(n => n.id))
+    const addingNodes = restoreNodes.filter(n => !existingIds.has(n.id)).map(clone)
+    const existingStrokeIds = new Set(s.strokes.map(st => st.id))
+    const addingStrokes = restoreStrokes.filter(st => !existingStrokeIds.has(st.id)).map(clone)
+    if (!addingNodes.length && !addingStrokes.length) return { ok: true, saved: true }
+    const existingEdges = new Set(s.edges.map(e => e.id))
+    const addingEdges = (payload.edges || []).filter(e => !existingEdges.has(e.id)).map(clone)
+    const prev = snapshot()
+    if (payload.drafts && Object.keys(payload.drafts).length) {
+      const nextDrafts = new Map(s.drafts)
+      for (const [file, text] of Object.entries(payload.drafts)) {
+        if (!nextDrafts.has(file)) nextDrafts.set(file, text)
+      }
+      s.drafts = nextDrafts
+    }
+    s.board = {
+      ...s.board,
+      ...(addingNodes.length ? { nodes: [...s.nodes, ...addingNodes] } : {}),
+      ...(addingEdges.length ? { edges: [...s.edges, ...addingEdges] } : {}),
+      ...(addingStrokes.length ? { runeInk: [...s.strokes, ...addingStrokes] } : {}),
+    }
+    clear()
+    commit(prev.board, prev.drafts)
+    const saved = await save(s.format, false, false)
+    return { ok: true, saved: Boolean(saved) }
+  }
+  function openQuickLink(source, fixedFromSide = null) {
     if (!source || source.type === 'group' || !core.linkPair) return
     closeQuickLink?.()
     const linked = new Set(s.edges.filter(e => e.fromNode === source.id).map(e => e.toNode))
@@ -646,7 +1091,14 @@ export function mount(root,host,core,navigation={}) {
         const res = core.linkPair(s.board, source.id, targetId)
         if (!res?.canvas) return
         const prev = s.board
-        s.board = res.canvas
+        let nextCanvas = res.canvas
+        if (fixedFromSide && res.edgeId && Array.isArray(nextCanvas.edges)) {
+          nextCanvas = {
+            ...nextCanvas,
+            edges: nextCanvas.edges.map(e => e.id === res.edgeId ? { ...e, fromSide: fixedFromSide } : e),
+          }
+        }
+        s.board = nextCanvas
         clear()
         if (res.edgeId) s.edge = res.edgeId
         commit(prev)
@@ -764,10 +1216,10 @@ export function mount(root,host,core,navigation={}) {
   }
   // 历史仅引用不可变版本，媒体数据和未修改的长笔画不随每次拖动重复复制。
   function snapshot(){return {board:s.board,drafts:s.drafts,revision}}
-  function commit(before,oldDrafts=s.drafts,group=null){
-    if(before===s.board && oldDrafts===s.drafts)return
+  function commit(before,oldDrafts=s.drafts,group=null,nestedMove=null){
+    if(before===s.board && oldDrafts===s.drafts && !nestedMove)return
     if(group==null||group!==editGroup) {
-      past.push({board:before,drafts:oldDrafts,revision})
+      past.push({board:before,drafts:oldDrafts,revision,nestedMove})
       if(past.length>100)past.shift()
     }
     editGroup=group
@@ -785,11 +1237,35 @@ export function mount(root,host,core,navigation={}) {
     const take=undo?past:future, put=undo?future:past
     if(!take.length)return
     const item=take.pop()
-    put.push(snapshot())
+    const nestedMove=item.nestedMove??null
+    put.push({...snapshot(),nestedMove})
     s.board=item.board
     s.drafts=item.drafts
     revision=item.revision
     clear();refreshFolds();notify()
+    if(nestedMove){
+      const token=docGeneration
+      const isInject=nestedMove.direction==='in'
+      const shouldRemoveFromChild=isInject ? undo : !undo
+      const op=shouldRemoveFromChild
+        ? view.removeFromNested?.(nestedMove.sourceCanvasId, nestedMove.sourceIds, nestedMove.sourceStrokeIds)
+        : view.restoreToNested?.(nestedMove.sourceCanvasId, nestedMove)
+      void Promise.resolve(op).then(res=>{
+        if(signal.aborted||token!==docGeneration)return
+        if(res?.ok){
+          const n=(nestedMove.nodes?.length||0)+(nestedMove.strokes?.length||0)
+          if(isInject){
+            ui.notice(undo?`已撤销移入并从子画布移除 ${n} 项内容`:`已重做移入 ${n} 项内容到子画布`)
+          }else{
+            ui.notice(undo?`已撤销移出并恢复 ${n} 项内容到子画布`:`已重做移出 ${n} 项内容到当前画布`)
+          }
+        }else{
+          error(`同步子画布状态失败：${res?.reason||'未知原因'}`)
+        }
+      }).catch(e=>{
+        if(!signal.aborted&&token===docGeneration)error(`同步子画布失败：${e?.message||e}`)
+      })
+    }
   }
   function leftEdit(){
     composing=false;editGroup=null
@@ -913,9 +1389,33 @@ export function mount(root,host,core,navigation={}) {
       repaint()
     }
   }
+  function consumePendingLink() {
+    const link = pendingLink
+    pendingLink = null
+    if (s.pendingWire) s.pendingWire = null
+    if (!link || link.generation !== docGeneration) return null
+    if (!s.nodes.some(n => n.id === link.fromNode)) return null
+    return link
+  }
   function add(node,behind=false){
-    clear();s.selected.add(node.id);s.tool='select'
-    change({nodes:behind?[node,...s.nodes]:[...s.nodes,node]})
+    const link = consumePendingLink()
+    let target = node
+    if (link) {
+      const center = anchoredCenter(link.world, target.width, target.height, link.toSide)
+      target = { ...target, x: Math.round(center.x - target.width / 2), y: Math.round(center.y - target.height / 2) }
+    }
+    clear();s.selected.add(target.id);s.tool='select'
+    const patch = { nodes: behind ? [target, ...s.nodes] : [...s.nodes, target] }
+    if (link) {
+      patch.edges = [...s.edges, {
+        id: uid(),
+        fromNode: link.fromNode,
+        fromSide: link.fromSide,
+        toNode: target.id,
+        toSide: link.toSide,
+      }]
+    }
+    change(patch)
   }
   function newItem(type,width,height,p=middle()){
     const n={type,id:uid(),x:Math.round(p.x-width/2),y:Math.round(p.y-height/2),width,height}
@@ -1115,9 +1615,27 @@ export function mount(root,host,core,navigation={}) {
       added.push(pdf?withSpec(n,{type:'pdf',file:item.file,page:item.page||1,rect:item.rect||null}):n)
     }
     if(!added.length)return
+    const link = consumePendingLink()
+    if (link) {
+      const first = added[0]
+      const center = anchoredCenter(link.world, first.width, first.height, link.toSide)
+      const dx = Math.round(center.x - first.width / 2) - first.x
+      const dy = Math.round(center.y - first.height / 2) - first.y
+      for (const n of added) { n.x += dx; n.y += dy }
+    }
     clear();s.tool='select'
     for(const n of added)s.selected.add(n.id)
-    change({nodes:[...s.nodes,...added]})
+    const patch = { nodes: [...s.nodes, ...added] }
+    if (link) {
+      patch.edges = [...s.edges, ...added.map(n => ({
+        id: uid(),
+        fromNode: link.fromNode,
+        fromSide: link.fromSide,
+        toNode: n.id,
+        toSide: link.toSide,
+      }))]
+    }
+    change(patch)
     if(added.length>1)fit()
   }
   function insertText(text,clientX,clientY,world){
@@ -1153,6 +1671,8 @@ export function mount(root,host,core,navigation={}) {
     repaint()
   }
   function load(board,title=host.title||'未命名',format='canvas',draft={},unsaved=false){
+    clearPendingWire()
+    s.altHover=null
     contextMenu?.hide?.()
     if(signal.aborted)return
     if(recorder)throw new Error('请先停止录音')
@@ -1292,6 +1812,8 @@ export function mount(root,host,core,navigation={}) {
     }
   }
   function switchTool(name) {
+    clearPendingWire()
+    if(s.altHover)s.altHover=null
     gestures.finishPolyline?.()
     gestures.cancel()
     view.ink.cursor(null)
@@ -1749,7 +2271,8 @@ export function mount(root,host,core,navigation={}) {
     }
     if(!mod && key==='escape') {
       e.preventDefault()
-      if(searchUi.isOpen){searchUi.close();chromeUpdate()}
+      if(s.pendingWire){clearPendingWire();contextMenu?.hide?.()}
+      else if(searchUi.isOpen){searchUi.close();chromeUpdate()}
       else if(s.colorBrush){s.colorBrush=false;ui.notice('已退出连续刷色模式');repaint()}
       else if(s.polyline){
         if(s.polyline.points.length>=2)gestures.finishPolyline?.()
@@ -1788,11 +2311,13 @@ export function mount(root,host,core,navigation={}) {
     }
   }
   listen(root,'keyup',e=>{if(e.key===' ')unspace(true)},{capture:true})
+  listen(win,'keydown',e=>{if(e.key==='Alt'||e.key==='Shift'||e.key==='Control'||e.key==='Meta')gestures.syncModifiers?.(e)},{capture:true})
+  listen(win,'keyup',e=>{if(e.key==='Alt'||e.key==='Shift'||e.key==='Control'||e.key==='Meta')gestures.syncModifiers?.(e)},{capture:true})
   listen(root,'compositionstart',()=>{composing=true}, {capture:true})
   listen(root,'compositionend',()=>{composing=false}, {capture:true})
-  listen(win,'blur',()=>{composing=false;unspace();gestures.cancel()})
-  if(doc.addEventListener)listen(doc,'visibilitychange',()=>{if(doc.hidden)composing=false})
-  listen(view.stage,'pointerdown',()=>{shouldFit=false},{capture:true})
+  listen(win,'blur',()=>{composing=false;unspace();gestures.cancel();gestures.syncModifiers?.({})})
+  if(doc.addEventListener)listen(doc,'visibilitychange',()=>{if(doc.hidden){composing=false;gestures.syncModifiers?.({})}})
+  listen(view.stage,'pointerdown',()=>{shouldFit=false;if(!pendingLink&&!importWire)clearPendingWire()},{capture:true})
   listen(view.stage,'wheel',()=>{shouldFit=false},{capture:true,passive:true})
   const fileInput=append(root,'',null,'input')
   fileInput.type='file'; fileInput.multiple=true;fileInput.hidden=true
@@ -1808,13 +2333,26 @@ export function mount(root,host,core,navigation={}) {
     if(!host.openDroppedFiles&&!host.openDropped){error('请从文档菜单打开画布');return}
     await replace(true,files)
   }
+  listen(fileInput,'cancel',()=>{
+    importAt=undefined
+    if(importWire)clearPendingWire()
+  })
   listen(fileInput,'change',()=>{
     const files=Array.from(fileInput.files);fileInput.value=''
     const at=importAt;importAt=undefined
+    const wire=importWire;importWire=null
     if(at&&!files.some(f=>documentName.test(f.name))){
       const generation=docGeneration
-      host.importFiles(files).then(items=>{if(generation===docGeneration)insertFiles(items,null,null,at)}).catch(error)
-    }else receiveFiles(files).catch(error)
+      if(wire)pendingLink=wire
+      host.importFiles(files).then(items=>{
+        if(generation===docGeneration)insertFiles(items,null,null,at)
+      }).catch(error).finally(()=>{
+        if(wire&&pendingLink===wire)clearPendingWire()
+      })
+    }else{
+      if(wire)clearPendingWire()
+      receiveFiles(files).catch(error)
+    }
   })
   if(!host.handlesDrop){
     listen(root,'dragover',e=>{
@@ -1855,7 +2393,7 @@ export function mount(root,host,core,navigation={}) {
   }
   load({},s.title,s.format)
   if(doc.activeElement===doc.body&&root.parentNode===doc.body)view.stage.focus({preventScroll:true})
-  return {destroy,load,serialize,drafts,fit,save,action,insertFiles,insertText,insertLink,hitAtClient,removeExtracted,
+  return {destroy,load,serialize,drafts,fit,save,action,insertFiles,insertText,insertLink,projectClient,acceptInjected,hitAtClient,removeExtracted,restoreExtracted,
     leaveChild:()=>Boolean(expanded?.leave?.()),
     isDirty:()=>dirty||!!expanded?.studio.isDirty(),isRecording:()=>!!recorder||!!expanded?.studio.isRecording(),
     activeChild:()=>!!expanded,isBusy:()=>s.saving||s.locked||!!s.gesture||!!s.polyline||!!expanded,notify:error,

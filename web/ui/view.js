@@ -322,7 +322,9 @@ export function createView(root,s,host,core,actions) {
     }
     const foldableCard=!group&&!isDrawing(node)&&(spec||isCanvas(node)||isBase(node)||!isShape(node))
     const cardFolded=foldableCard&&Boolean(node.runeFolded)
+    const showCardFoldBtn=foldableCard&&(cardFolded?r.width>=90:(r.width>=110&&r.height>=64))
     el.classList.toggle('rc-card-folded',cardFolded)
+    el.classList.toggle('rc-card-fold-compact',cardFolded&&!showCardFoldBtn)
     if(foldableCard){
       if(!entry.cardFoldBtn){
         const fbtn=append(el,'rc-card-fold',null,'button')
@@ -330,6 +332,7 @@ export function createView(root,s,host,core,actions) {
         fbtn.dataset.interactive=''
         entry.cardFoldBtn=fbtn
       }
+      entry.cardFoldBtn.hidden=!showCardFoldBtn
       entry.cardFoldBtn.dataset.cardFold=node.id
       if(entry.cardFoldState!==cardFolded){
         entry.cardFoldState=cardFolded
@@ -660,6 +663,18 @@ export function createView(root,s,host,core,actions) {
       const free=g.magnet?s.display(byId.get(g.magnet.id)):{...g.to,width:0,height:0}
       const b=g.end==='from'?curve(free,fixed,g.magnet?.side,g.side):curve(fixed,free,g.side,g.magnet?.side)
       if(b)drawWire(controls,b,{fromEnd:g.edge?.fromEnd,toEnd:g.edge?.toEnd},true,true)
+    } else if(s.pendingWire){
+      const src=byId.get(s.pendingWire.fromNode)
+      if(src){
+        const fixed=s.display(src)
+        const free={...s.pendingWire.to,width:0,height:0}
+        const b=curve(fixed,free,s.pendingWire.fromSide,s.pendingWire.toSide)
+        if(b)drawWire(controls,b,{toEnd:'arrow'},true,true)
+        controls.append(svg(doc,'circle',{
+          cx:s.pendingWire.to.x,cy:s.pendingWire.to.y,r:5.5*unit,
+          fill:'var(--rc-card, white)',stroke:'var(--rc-accent, #22675e)','stroke-width':2.2*unit
+        }))
+      }
     }
     const controlsFor=g?.kind==='wire'?(g.nearby??[g.fixed]):s.selected
     for(const id of controlsFor){
@@ -760,8 +775,27 @@ export function createView(root,s,host,core,actions) {
       resize(controls,inkBox.x+inkBox.width+4*unit,inkBox.y+inkBox.height+4*unit,'',true)
     }
     if(g?.marquee)controls.append(svg(doc,'rect',{...rectAttrs(g.marquee),fill:'var(--rc-accent, #22675e)','fill-opacity':.12,stroke:'var(--rc-accent, #22675e)','stroke-width':unit}))
-    if(g?.kind==='extract'&&g.moved&&g.payload?.box){
-      const box=g.payload.box
+    if(s.altHover?.parentBox&&!g){
+      const hb=s.altHover.parentBox
+      const stroke=s.altHover.copy?'var(--rc-warn, #bf713d)':'var(--rc-accent, #22675e)'
+      const rx=Math.min(12,Math.min(hb.width,hb.height)*.2)
+      const hl=svg(doc,'g',{class:'rc-alt-hover','pointer-events':'none'})
+      hl.append(svg(doc,'rect',{
+        x:hb.x,y:hb.y,width:Math.max(4,hb.width),height:Math.max(4,hb.height),rx,
+        fill:stroke,'fill-opacity':.14,stroke,'stroke-width':2.4*unit
+      }))
+      const tagText=(s.altHover.copy?'Alt+Shift 复制':'Alt 拖动移出')+(s.altHover.title?' · '+s.altHover.title.slice(0,16):'')
+      const pillW=Math.max(108,Array.from(tagText).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)+18)
+      const badge=svg(doc,'g',{transform:`translate(${hb.x+hb.width/2} ${hb.y-14*unit}) scale(${unit})`})
+      badge.append(svg(doc,'rect',{x:-pillW/2,y:-11,width:pillW,height:22,rx:7,fill:stroke}))
+      const bt=svg(doc,'text',{'text-anchor':'middle',y:4,fill:'white','font-size':11.5,'font-weight':600})
+      bt.textContent=tagText
+      badge.append(bt)
+      hl.append(badge)
+      controls.append(hl)
+    }
+    if(g?.kind==='extract'&&g.moved&&(g.payload?.scaledBox||g.payload?.box)){
+      const box=g.payload.scaledBox||g.payload.box
       const gx=g.to.x-box.width/2, gy=g.to.y-box.height/2
       const ready=Boolean(g.outside)
       const stroke=ready?'var(--rc-accent, #22675e)':'var(--rc-warn, #bf713d)'
@@ -773,7 +807,7 @@ export function createView(root,s,host,core,actions) {
       }
       if(!ready)frameAttrs['stroke-dasharray']=6*unit+' '+4*unit
       ghost.append(svg(doc,'rect',frameAttrs))
-      const count=g.payload.nodes?.length||1
+      const count=(g.payload.nodes?.length||0)+(g.payload.strokes?.length||0) || 1
       const title=g.payload.title||'卡片'
       const modeText=!ready?'拖出子画布边界以释放':g.copy?`复制到当前画布（${count} 项）`:`移出到当前画布（${count} 项）`
       const pillW=Math.max(120,Array.from(modeText).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)+20)
@@ -790,12 +824,32 @@ export function createView(root,s,host,core,actions) {
       ghost.append(previewLabel)
       controls.append(ghost)
     }
+    if(g?.kind==='move'&&g.dropTarget?.targetRect){
+      const tr=g.dropTarget.targetRect
+      const stroke=g.dropTarget.copy?'var(--rc-warn, #bf713d)':'var(--rc-accent, #22675e)'
+      const hl=svg(doc,'g',{class:'rc-inject-target','pointer-events':'none'})
+      hl.append(svg(doc,'rect',{
+        x:tr.x,y:tr.y,width:Math.max(40,tr.width),height:Math.max(32,tr.height),rx:14,
+        fill:stroke,'fill-opacity':.14,stroke,'stroke-width':2.6*unit
+      }))
+      const count=(g.members?.size||0)+(g.dragInk?.size||0) || 1
+      const label=(g.dropTarget.copy?`松手复制到子画布（${count} 项）`:`松手移入子画布（${count} 项）`)+
+        (g.dropTarget.title?' · '+g.dropTarget.title.slice(0,18):'')
+      const pillW=Math.max(136,Array.from(label).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)+20)
+      const badge=svg(doc,'g',{transform:`translate(${tr.x+tr.width/2} ${tr.y-16*unit}) scale(${unit})`})
+      badge.append(svg(doc,'rect',{x:-pillW/2,y:-12,width:pillW,height:24,rx:8,fill:stroke}))
+      const bt=svg(doc,'text',{'text-anchor':'middle',y:4,fill:'white','font-size':12,'font-weight':600})
+      bt.textContent=label
+      badge.append(bt)
+      hl.append(badge)
+      controls.append(hl)
+    }
     if(g?.guides&&s.preferences?.smartGuides!==false)drawGuides(controls,g.guides,unit)
     if(!skipWires)wires.replaceChildren(lines)
     if(g?.kind==='wire'&&g.moved)g.wiresDrawn=true
     floating.replaceChildren(controls)
   }
-  let previousX,previousY,previousGrid,gridOn
+  let previousX,previousY,previousGrid,gridOn,hadOverlay=false
   const mediaUpdates=[]
   function camera(moving) {
     const {x,y,z}=s.camera
@@ -803,6 +857,7 @@ export function createView(root,s,host,core,actions) {
     if(moved)world.style.transform='translate('+x+'px,'+y+'px) scale('+z+')'
     if(z!==lastScale){
       world.style.setProperty('--rc-unit',1/z+'px')
+      stage.classList.toggle('rc-zoom-far',z<.45)
       if(s.active!=null)entries.get(s.active)?.note?.onZoom?.(z)
     }
     const step=gridStep(s.preferences,z)
@@ -848,6 +903,9 @@ export function createView(root,s,host,core,actions) {
     stage.classList.toggle('rc-hand',s.space||s.tool==='hand')
     stage.classList.toggle('rc-panning',s.gesture?.kind==='pan')
     stage.classList.toggle('rc-drawing',!['select','hand'].includes(s.tool))
+    stage.classList.toggle('rc-extracting',s.gesture?.kind==='extract')
+    stage.classList.toggle('rc-alt-extract',Boolean(s.altHover&&!s.altHover.copy&&s.gesture?.kind!=='extract'))
+    stage.classList.toggle('rc-alt-copy',Boolean(s.altHover?.copy&&s.gesture?.kind!=='extract'))
   }
   function draw(full=true,animating=false) {
     const shifted=previousX!==undefined&&(s.camera.x!==previousX||s.camera.y!==previousY||lastScale!==s.camera.z)
@@ -872,9 +930,13 @@ export function createView(root,s,host,core,actions) {
     atlas?.draw(s.camera,s.w,s.h,doc.defaultView.devicePixelRatio||1,moving)
     const edgesShifted=s.edges.length>0&&s.w>0&&s.h>0&&
       cameraNeedsSync(wireCam,s.camera,s.w,s.h,viewportMargins(s.w,s.h))
-    // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏或连线端点变化时重建 SVG。
-    if(full||s.polyline||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract'||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
-       (s.edges.length||s.selected.size||s.selectedInk.size||s.gesture?.guides)))drawEdges(full,moving)
+    const hasOverlay=Boolean(s.polyline||s.pendingWire||s.altHover||s.gesture?.dropTarget||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract')
+    // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏、连线端点或叠加层显隐变化时重建 SVG。
+    if(full||hasOverlay||hadOverlay||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
+       (s.edges.length||s.selected.size||s.selectedInk.size||s.gesture?.guides))){
+      drawEdges(full,moving)
+      hadOverlay=hasOverlay
+    }
     lastScale=s.camera.z
     cursor()
   }
@@ -896,8 +958,17 @@ export function createView(root,s,host,core,actions) {
     probeNested(id, clientX, clientY){
       return entries.get(id)?.embed?.hitAtClient?.(clientX, clientY) ?? null
     },
-    removeFromNested(id, sourceIds){
-      return entries.get(id)?.embed?.removeExtracted?.(sourceIds)
+    projectNestedDrop(id, clientX, clientY){
+      return entries.get(id)?.embed?.projectDrop?.(clientX, clientY) ?? null
+    },
+    injectIntoNested(id, payload){
+      return entries.get(id)?.embed?.acceptInjected?.(payload)
+    },
+    removeFromNested(id, sourceIds, strokeIds){
+      return entries.get(id)?.embed?.removeExtracted?.(sourceIds, strokeIds)
+    },
+    restoreToNested(id, payload){
+      return entries.get(id)?.embed?.restoreExtracted?.(payload)
     },
     refreshTheme(){
       atlas?.refreshTheme?.()

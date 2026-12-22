@@ -49,7 +49,7 @@ export function contextPosition(point, viewport, menu) {
   }
 }
 
-export function showContextMenu(root,event,items,signal) {
+export function showContextMenu(root,event,items,signal,onClose) {
   const doc=root.ownerDocument, win=doc.defaultView
   const previous=active.get(doc)
   previous?.()
@@ -67,6 +67,7 @@ export function showContextMenu(root,event,items,signal) {
     if(active.get(doc)===close)active.delete(doc)
     signal?.removeEventListener('abort',close)
     while(panels.length)panels.pop().remove()
+    onClose?.()
   }
   close.hide=close
   active.set(doc,close)

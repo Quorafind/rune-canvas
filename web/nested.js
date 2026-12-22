@@ -192,17 +192,49 @@ export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,d
     if(!hit)return null
     return {...hit, childIdentity:session?.identity??node.file}
   }
-  async function removeExtracted(sourceIds){
+  function projectDrop(clientX, clientY){
+    if(!child||expanded||problem||signal.aborted)return null
+    const rect=preview.getBoundingClientRect?.()
+    if(!rect||!rect.width||!rect.height)return null
+    const cx=Math.max(rect.left,Math.min(rect.right,clientX))
+    const cy=Math.max(rect.top,Math.min(rect.bottom,clientY))
+    const proj=child.projectClient?.(cx,cy)
+    if(!proj)return null
+    return {
+      ...proj,
+      childIdentity:session?.identity??node.file,
+      title:node.file.split('/').pop(),
+    }
+  }
+  async function acceptInjected(payload){
     if(!child||expanded||problem||signal.aborted)return {ok:false,reason:'子画布尚未就绪'}
-    const res=await child.removeExtracted?.(sourceIds)
+    const res=await child.acceptInjected?.(payload)
+    if(res?.ok&&!expanded&&!signal.aborted){
+      scale()
+      child.refit?.()
+    }
+    return res||{ok:false,reason:'子画布不支持移入操作'}
+  }
+  async function removeExtracted(sourceIds, strokeIds){
+    if(!child||expanded||problem||signal.aborted)return {ok:false,reason:'子画布尚未就绪'}
+    const res=await child.removeExtracted?.(sourceIds, strokeIds)
     if(res?.ok&&!expanded&&!signal.aborted){
       scale()
       child.refit?.()
     }
     return res||{ok:false,reason:'子画布不支持移除操作'}
   }
+  async function restoreExtracted(payload){
+    if(!child||expanded||problem||signal.aborted)return {ok:false,reason:'子画布尚未就绪'}
+    const res=await child.restoreExtracted?.(payload)
+    if(res?.ok&&!expanded&&!signal.aborted){
+      scale()
+      child.refit?.()
+    }
+    return res||{ok:false,reason:'子画布不支持恢复操作'}
+  }
   const card={
-    enter,leave,hitAtClient,removeExtracted,
+    enter,leave,hitAtClient,projectDrop,acceptInjected,removeExtracted,restoreExtracted,
     get studio(){return child},
     update(visible){if(visible&&!loading)loading=load()},
     updatePreferences(values){child?.updatePreferences(values)},

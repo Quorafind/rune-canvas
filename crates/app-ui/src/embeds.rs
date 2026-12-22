@@ -107,7 +107,7 @@ impl State {
                 h,
                 spec,
             )?;
-            self.scene.add(n)
+            self.add_node_maybe_wired(n, false)
         };
         self.ink.clear_selection();
         self.scene.select(i);

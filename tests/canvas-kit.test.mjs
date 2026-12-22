@@ -86,6 +86,7 @@ function createHarness(hostExtra = {}) {
   let nextId = 0
   const notices = []
   const resizeCallbacks = []
+  const winListeners = {}
   const win = {
     performance,
     ResizeObserver: class {
@@ -97,7 +98,25 @@ function createHarness(hostExtra = {}) {
     setTimeout, clearTimeout,
     requestAnimationFrame(fn) { frames.set(++nextId, fn); return nextId },
     cancelAnimationFrame(i) { frames.delete(i) },
-    addEventListener() {}, removeEventListener() {},
+    addEventListener(k, fn, opts) {
+      const list = (winListeners[k] ??= [])
+      list.push(fn)
+      opts?.signal?.addEventListener?.('abort', () => {
+        const idx = list.indexOf(fn)
+        if (idx >= 0) list.splice(idx, 1)
+      })
+    },
+    removeEventListener(k, fn) {
+      const list = winListeners[k]
+      if (!list) return
+      const idx = list.indexOf(fn)
+      if (idx >= 0) list.splice(idx, 1)
+    },
+    dispatch(k, ev = {}) {
+      for (const fn of [...(winListeners[k] || [])]) {
+        fn({ type: k, preventDefault() {}, stopPropagation() {}, ...ev })
+      }
+    },
     getSelection() { return { rangeCount: 0, setBaseAndExtent() {} } },
   }
   const doc = {
@@ -243,7 +262,7 @@ test('五大原创 Canvas 功能（经由真实 WASM canvas-kit）：搜索/单�
   flush()
   assert.equal(searchPanel.hidden, true)
 
-  // 4) 单卡片自身折叠（runeFolded）与全部折叠/展开 + 撤销恢复
+  // 4) 单卡片自身折叠（runeFolded）与全部折叠/展开 + 撤销恢复，且极小卡片不显示卡内折叠按钮
   await ui.action('card-fold-all')
   flush()
   assert.ok(ui.serialize().nodes.every(n => n.runeFolded === true && n.height === 44))
@@ -252,6 +271,13 @@ test('五大原创 Canvas 功能（经由真实 WASM canvas-kit）：搜索/单�
   flush()
   assert.equal(ui.serialize().nodes.find(n => n.id === 'n1').height, 120)
   assert.equal(ui.serialize().nodes.find(n => n.id === 'n1').runeFolded, undefined)
+  const smallBoard = ui.serialize()
+  ui.load({ ...smallBoard, nodes: [...smallBoard.nodes, { id: 'tiny', type: 'text', x: 600, y: 300, width: 52, height: 78, text: '迷你卡' }] })
+  flush()
+  const tinyFoldBtn = find(n => n.dataset?.cardFold === 'tiny')
+  assert.equal(tinyFoldBtn?.hidden, true, '过小的卡片应隐藏卡内折叠按钮避免遮挡内容')
+  ui.load(smallBoard)
+  flush()
 
   // 5) 一键贴合内容尺寸并递归推开下方重叠节点
   const stage = byClass('rc-stage')
@@ -358,20 +384,36 @@ test('按住 Alt 从子画布预览区直接将卡牌拖出到当前画布（Alt
   flush()
   // 重新触发子画布 fit，使 c1/c2 在 880x506 中精确居中（c1 偏左，c2 偏右）
   const parentStage = byClass('rc-stage')
+  const parentRoot = parentStage.parentNode
   // 计算 c1 在 previewBox 中对应的点击点（左侧 1/3 处，居中高度）
   const c1ScreenX = 380 + 560 * 0.30
   const c1ScreenY = 278 + 322 * 0.50
 
-  // 1) Alt+Shift 拖出到子画布外部（x = 1120）：复制模式，子画布保留原件
+  // 0) Alt 悬停探测：鼠标移入子画布卡片上方按住 Alt 应高亮该卡片并切换光标类，松开 Alt 清除
+  parentStage.dispatch('pointermove', { pointerId: 10, timeStamp: 50, clientX: c1ScreenX, clientY: c1ScreenY, pointerType: 'mouse', altKey: true, shiftKey: false })
+  flush()
+  assert.ok(parentStage.classList.contains('rc-alt-extract'), 'Alt 悬停子画布卡片应切换选中光标类')
+  assert.ok(byClass('rc-alt-hover'), 'Alt 悬停子画布卡片应渲染卡片高亮框')
+  parentStage.dispatch('pointermove', { pointerId: 10, timeStamp: 60, clientX: c1ScreenX, clientY: c1ScreenY, pointerType: 'mouse', altKey: true, shiftKey: true })
+  flush()
+  assert.ok(parentStage.classList.contains('rc-alt-copy'), 'Alt+Shift 悬停应切换为复制光标类')
+  parentStage.dispatch('pointermove', { pointerId: 10, timeStamp: 70, clientX: c1ScreenX, clientY: c1ScreenY, pointerType: 'mouse', altKey: false, shiftKey: false })
+  flush()
+  assert.equal(parentStage.classList.contains('rc-alt-extract'), false)
+  assert.equal(Boolean(byClass('rc-alt-hover')), false, '松开 Alt 后高亮框应立刻清除')
+
+  // 1) Alt+Shift 拖出到子画布外部（x = 1120）：复制模式，子画布保留原件，且按呈现缩放比缩放尺寸
   parentStage.dispatch('pointerdown', { pointerId: 11, timeStamp: 100, clientX: c1ScreenX, clientY: c1ScreenY, pointerType: 'mouse', button: 0, altKey: true, shiftKey: true })
   parentStage.dispatch('pointermove', { pointerId: 11, timeStamp: 130, clientX: 1120, clientY: 420, pointerType: 'mouse', button: 0, altKey: true, shiftKey: true })
   flush()
   assert.ok(byClass('rc-extract-ghost'), '拖动过程中应绘制跨画布提取虚影')
+  assert.ok(parentStage.classList.contains('rc-extracting'), '拖动过程中舞台应挂抓取中光标类')
   parentStage.dispatch('pointerup', { pointerId: 11, timeStamp: 160, clientX: 1120, clientY: 420, pointerType: 'mouse', button: 0, altKey: true, shiftKey: true })
   await new Promise(resolve => setTimeout(resolve, 30))
   flush()
   assert.equal(ui.serialize().nodes.length, 2, 'Alt+Shift 复制拖出应在父画布新增 1 张卡片')
   assert.equal(ui.serialize().nodes[1].text, '子画布核心卡 A')
+  assert.ok(ui.serialize().nodes[1].width < 240, `拖出卡片宽度应按子画布呈现缩放比例缩小，实际为 ${ui.serialize().nodes[1].width}`)
   assert.equal(childSaves.length, 0, '复制模式不应改动或保存子画布')
   assert.equal(childBoard.nodes.length, 2)
 
@@ -395,4 +437,295 @@ test('按住 Alt 从子画布预览区直接将卡牌拖出到当前画布（Alt
   assert.equal(childBoard.nodes.length, 1, '子画布中被移出的卡片应被移除')
   assert.equal(childBoard.nodes[0].id, 'c2')
   assert.equal(childBoard.edges.length, 0, '子画布中被移出卡片的关联边应同步清理')
+
+  // 4) Ctrl+Z 撤销移出：主画布卡片消失，同时子画布自动恢复原尺寸 c1 与关联边 ce1 并保存
+  parentRoot.dispatch('keydown', { key: 'z', ctrlKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  assert.equal(ui.serialize().nodes.length, 2, 'Ctrl+Z 应撤销父画布刚拖出的卡片')
+  assert.equal(childBoard.nodes.length, 2, 'Ctrl+Z 应将移出的卡片恢复回子画布')
+  const restoredC1 = childBoard.nodes.find(n => n.id === 'c1')
+  assert.equal(restoredC1.width, 240, '恢复回子画布的卡片应保留原始未缩放宽度')
+  assert.equal(childBoard.edges.length, 1, '关联边应一并恢复回子画布')
+  assert.equal(childSaves.length, 2, '恢复子画布后应自动保存')
+
+  // 5) Ctrl+Shift+Z 重做移出：父画布重新出现卡片，子画布再次移除 c1
+  parentRoot.dispatch('keydown', { key: 'z', ctrlKey: true, shiftKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  assert.equal(ui.serialize().nodes.length, 3, 'Ctrl+Shift+Z 应重做移出到父画布')
+  assert.equal(childBoard.nodes.length, 1, '重做移出应再次从子画布移除卡片')
+  assert.equal(childSaves.length, 3)
+
+  // 6) Alt 反向拖回子画布：将刚移出在父画布 (1140, 500) 的小卡片按住 Alt 拖回子画布卡片内
+  const movedBackCard = ui.serialize().nodes[2]
+  assert.ok(movedBackCard.width < 240, '移出后的卡片在父画布应呈缩小尺寸')
+  parentStage.dispatch('pointerdown', { pointerId: 14, timeStamp: 400, clientX: 1140, clientY: 500, pointerType: 'mouse', button: 0, altKey: true })
+  parentStage.dispatch('pointermove', { pointerId: 14, timeStamp: 430, clientX: 660, clientY: 420, pointerType: 'mouse', button: 0, altKey: true })
+  flush()
+  assert.ok(byClass('rc-inject-target'), '按住 Alt 拖到子画布上方应渲染接收高亮框')
+  parentStage.dispatch('pointerup', { pointerId: 14, timeStamp: 460, clientX: 660, clientY: 420, pointerType: 'mouse', button: 0, altKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  assert.equal(ui.serialize().nodes.length, 2, 'Alt 移入子画布后父画布应移除该卡片')
+  assert.equal(childBoard.nodes.length, 2, '子画布应接收并落盘该卡片')
+  assert.equal(childSaves.length, 4, '移入子画布后应自动保存子画布')
+  const injectedInChild = childBoard.nodes.find(n => n.text === '子画布核心卡 A')
+  assert.ok(injectedInChild && injectedInChild.width > movedBackCard.width, `移回子画布后应按反向缩放比放大还原，父宽 ${movedBackCard.width} → 子宽 ${injectedInChild?.width}`)
+
+  // 7) Ctrl+Z 撤销移入：父画布恢复卡片，子画布自动移除刚移入的卡片并保存
+  parentRoot.dispatch('keydown', { key: 'z', ctrlKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  assert.equal(ui.serialize().nodes.length, 3, 'Ctrl+Z 应恢复父画布被移入的卡片')
+  assert.equal(childBoard.nodes.length, 1, 'Ctrl+Z 应从子画布移除刚移入的卡片')
+  assert.equal(childSaves.length, 5)
+
+  // 8) Ctrl+Shift+Z 重做移入：父画布再次移除，子画布重新恢复卡片
+  parentRoot.dispatch('keydown', { key: 'z', ctrlKey: true, shiftKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  assert.equal(ui.serialize().nodes.length, 2, 'Ctrl+Shift+Z 应重做移入子画布')
+  assert.equal(childBoard.nodes.length, 2, '重做移入后子画布应重新包含该卡片')
+  assert.equal(childSaves.length, 6)
+})
+
+test('从节点边缘拉出连线松手在空白处：弹出创建/引入菜单并自动建边且一步撤销', async t => {
+  const pickedPaths = ['docs/引入笔记.md']
+  const { root, ui, find, byClass, flush } = createHarness({
+    pickVaultFile: async () => pickedPaths.shift() || null,
+  })
+  t.after(() => ui.destroy())
+
+  ui.load({
+    nodes: [
+      { id: 'n1', type: 'text', x: 0, y: 0, width: 220, height: 120, text: '起点卡片' },
+    ],
+    edges: [],
+  })
+  flush()
+
+  // 选中 n1 使其渲染四方向端口手柄
+  const stage = byClass('rc-stage')
+  stage.dispatch('pointerdown', { pointerId: 1, timeStamp: 10, clientX: 660, clientY: 420, pointerType: 'mouse', button: 0 })
+  stage.dispatch('pointerup', { pointerId: 1, timeStamp: 20, clientX: 660, clientY: 420, pointerType: 'mouse', button: 0 })
+  flush()
+
+  const rightPort = find(n => n.dataset?.port === 'n1' && n.dataset?.side === 'right')
+  assert.ok(rightPort, '选中节点应显示右侧连线端口')
+
+  // 1) 从右侧端口拉线到空白处松手 → 应弹出菜单
+  stage.dispatch('pointerdown', { pointerId: 2, timeStamp: 100, clientX: 770, clientY: 420, pointerType: 'mouse', button: 0, target: rightPort })
+  stage.dispatch('pointermove', { pointerId: 2, timeStamp: 130, clientX: 980, clientY: 420, pointerType: 'mouse', button: 0 })
+  stage.dispatch('pointerup', { pointerId: 2, timeStamp: 160, clientX: 980, clientY: 420, pointerType: 'mouse', button: 0 })
+  flush()
+
+  const menu = byClass('rc-context-menu')
+  assert.ok(menu, '拉线松手在空白处应弹出创建/引入菜单')
+  const createNoteItem = find(n => menu.contains(n) && n.getAttribute?.('aria-label') === '新建文本卡片')
+  const importVaultItem = find(n => menu.contains(n) && n.getAttribute?.('aria-label') === '引入库内文件…')
+  assert.ok(createNoteItem, '菜单应包含新建文本卡片')
+  assert.ok(importVaultItem, '宿主支持库文件选择时菜单应包含引入库内文件')
+
+  // 点击「新建文本卡片」→ 落位新卡片并自动建立连线
+  createNoteItem.onclick({ stopPropagation() {} })
+  flush()
+  const afterNote = ui.serialize()
+  assert.equal(afterNote.nodes.length, 2, '选择新建文本卡片应新增 1 个节点')
+  assert.equal(afterNote.edges.length, 1, '应自动建立从源端口指向新卡片的连线')
+  assert.equal(afterNote.edges[0].fromNode, 'n1')
+  assert.equal(afterNote.edges[0].fromSide, 'right')
+  assert.equal(afterNote.edges[0].toNode, afterNote.nodes[1].id)
+  assert.equal(afterNote.edges[0].toSide, 'left')
+
+  // 单次 Ctrl+Z 应同时撤销新卡片与新连线
+  root.dispatch('keydown', { key: 'Escape' })
+  flush()
+  root.dispatch('keydown', { key: 'z', ctrlKey: true })
+  flush()
+  assert.equal(ui.serialize().nodes.length, 1, 'Ctrl+Z 应原子撤销新建节点')
+  assert.equal(ui.serialize().edges.length, 0, 'Ctrl+Z 应原子撤销同步创建的连线')
+
+  // 2) 再次拉线松手选择「引入库内文件…」→ 自动插入文件卡并建立连线
+  stage.dispatch('pointerdown', { pointerId: 3, timeStamp: 200, clientX: 660, clientY: 420, pointerType: 'mouse', button: 0 })
+  stage.dispatch('pointerup', { pointerId: 3, timeStamp: 210, clientX: 660, clientY: 420, pointerType: 'mouse', button: 0 })
+  flush()
+  const port2 = find(n => n.dataset?.port === 'n1' && n.dataset?.side === 'right')
+  stage.dispatch('pointerdown', { pointerId: 4, timeStamp: 250, clientX: 770, clientY: 420, pointerType: 'mouse', button: 0, target: port2 })
+  stage.dispatch('pointermove', { pointerId: 4, timeStamp: 280, clientX: 980, clientY: 460, pointerType: 'mouse', button: 0 })
+  stage.dispatch('pointerup', { pointerId: 4, timeStamp: 310, clientX: 980, clientY: 460, pointerType: 'mouse', button: 0 })
+  flush()
+  const menu2 = byClass('rc-context-menu')
+  const vaultBtn = find(n => menu2.contains(n) && n.getAttribute?.('aria-label') === '引入库内文件…')
+  vaultBtn.onclick({ stopPropagation() {} })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  flush()
+  const afterFile = ui.serialize()
+  assert.equal(afterFile.nodes.length, 2)
+  assert.equal(afterFile.nodes[1].type, 'file')
+  assert.equal(afterFile.nodes[1].file, 'docs/引入笔记.md')
+  assert.equal(afterFile.edges.length, 1)
+  assert.equal(afterFile.edges[0].fromNode, 'n1')
+  assert.equal(afterFile.edges[0].toNode, afterFile.nodes[1].id)
+})
+
+test('按住 Alt 将手绘笔画（runeInk）双向拖入/拖出子画布并支持等比缩放与 Ctrl+Z 撤销重做', async t => {
+  const childSaves = []
+  let childBoard = {
+    nodes: [
+      { id: 'c1', type: 'text', x: 0, y: 0, width: 320, height: 200, text: '子画布底卡 A' },
+      { id: 'c2', type: 'text', x: 480, y: 0, width: 320, height: 200, text: '子画布底卡 B' },
+    ],
+    edges: [],
+    runeInk: [],
+  }
+  const { ui, byClass, flush, triggerResize } = createHarness({
+    identity: 'parent.canvas',
+    openNested: async node => ({
+      identity: node.file,
+      title: '子画布',
+      format: 'canvas',
+      board: structuredClone(childBoard),
+      host: {
+        title: '子画布',
+        format: 'canvas',
+        nested: true,
+        identity: node.file,
+        save: async data => {
+          childBoard = structuredClone(data)
+          childSaves.push(structuredClone(data))
+          return { title: '子画布', format: 'canvas' }
+        },
+      },
+      dispose() {},
+    }),
+  })
+  t.after(() => ui.destroy())
+
+  const stroke = {
+    id: 'ink-1',
+    brush: 'pen',
+    color: '#22675e',
+    width: 6,
+    opacity: 1,
+    samples: [
+      { x: 640, y: 120, time: 0.1 },
+      { x: 740, y: 180, time: 0.2 },
+    ],
+  }
+  ui.load({
+    nodes: [
+      { id: 'sub', type: 'file', x: 0, y: 0, width: 560, height: 360, file: 'sub.canvas' },
+    ],
+    edges: [],
+    runeInk: [stroke],
+  })
+  flush()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+
+  const preview = byClass('rc-sub-preview')
+  assert.ok(preview, '应挂载子画布预览区')
+  preview.clientWidth = 560
+  preview.clientHeight = 322
+  const subView = preview.childNodes.find(c => String(c.className || '').includes('rc-subview'))
+  assert.ok(subView)
+  subView.clientWidth = 880
+  subView.clientHeight = 506
+  const subStage = subView.childNodes.find(c => String(c.className || '').includes('rc-stage'))
+  assert.ok(subStage)
+
+  // 计算父画布 fit 后的屏幕坐标：整体包围盒约为 x: 0..743, y: 0..360，居中于 1320x840 (zoom=1)
+  // sub 中心世界坐标 (280, 180)，bbox 中心约为 (371.5, 180)，屏幕原点 offsetX ≈ 660 - 371.5 = 288.5, offsetY ≈ 420 - 180 = 240
+  const parentStage = byClass('rc-stage')
+  const parentRoot = parentStage.parentNode
+  const worldEl = byClass('rc-world')
+  const m = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)\s*scale\(([-\d.]+)\)/.exec(worldEl.style.transform || '')
+  assert.ok(m, '应能读取父画布世界变换矩阵')
+  const [camX, camY, camZ] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  const toScreen = (wx, wy) => ({ x: wx * camZ + camX, y: wy * camZ + camY })
+  const subTL = toScreen(0, 38)
+  const subBR = toScreen(560, 360)
+  const previewBox = {
+    left: subTL.x,
+    top: subTL.y,
+    right: subBR.x,
+    bottom: subBR.y,
+    width: subBR.x - subTL.x,
+    height: subBR.y - subTL.y,
+  }
+  preview.getBoundingClientRect = () => previewBox
+  subStage.getBoundingClientRect = () => previewBox
+  triggerResize()
+  flush()
+
+  // 1) 按住 Alt 拖动父画布纯手绘笔画（中点 690, 150）到子画布中心（280, 200）
+  const stPt = toScreen(690, 150)
+  const dropPt = toScreen(280, 200)
+  parentStage.dispatch('pointerdown', { pointerId: 21, timeStamp: 100, clientX: stPt.x, clientY: stPt.y, pointerType: 'mouse', button: 0, altKey: true })
+  parentStage.dispatch('pointermove', { pointerId: 21, timeStamp: 130, clientX: dropPt.x, clientY: dropPt.y, pointerType: 'mouse', button: 0, altKey: true })
+  flush()
+  assert.ok(byClass('rc-inject-target'), '按住 Alt 将笔画拖到子画布上方应渲染接收高亮框')
+  parentStage.dispatch('pointerup', { pointerId: 21, timeStamp: 160, clientX: dropPt.x, clientY: dropPt.y, pointerType: 'mouse', button: 0, altKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+
+  assert.equal((ui.serialize().runeInk || []).length, 0, 'Alt 移入子画布后父画布应移除该笔画')
+  assert.equal((childBoard.runeInk || []).length, 1, '子画布应接收并落盘该笔画')
+  assert.ok(childBoard.runeInk[0].width > stroke.width, `移入子画布后的笔宽应按反向缩放比放大，原宽 ${stroke.width} → 子宽 ${childBoard.runeInk[0].width}`)
+  assert.equal(childSaves.length, 1, '移入笔画后应自动保存子画布')
+
+  // 2) Ctrl+Z 撤销移入：父画布恢复原始笔画，子画布清空笔画并保存
+  parentRoot.dispatch('keydown', { key: 'z', ctrlKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  assert.equal((ui.serialize().runeInk || []).length, 1, 'Ctrl+Z 应恢复父画布的原始笔画')
+  assert.equal(ui.serialize().runeInk[0].width, 6)
+  assert.equal((childBoard.runeInk || []).length, 0, 'Ctrl+Z 应从子画布移除刚移入的笔画')
+  assert.equal(childSaves.length, 2)
+
+  // 3) Ctrl+Shift+Z 重做移入：父画布再次清空，子画布重新落盘该笔画
+  parentRoot.dispatch('keydown', { key: 'z', ctrlKey: true, shiftKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  assert.equal((ui.serialize().runeInk || []).length, 0)
+  assert.equal((childBoard.runeInk || []).length, 1)
+  assert.equal(childSaves.length, 3)
+
+  // 4) 先拖动笔画移入前，验证「先拖动到子画布上方停住、再按下 Alt」也能实时触发高亮（通过再撤销回来后测）
+  parentRoot.dispatch('keydown', { key: 'z', ctrlKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  parentStage.dispatch('pointerdown', { pointerId: 22, timeStamp: 200, clientX: stPt.x, clientY: stPt.y, pointerType: 'mouse', button: 0, altKey: false })
+  parentStage.dispatch('pointermove', { pointerId: 22, timeStamp: 220, clientX: dropPt.x, clientY: dropPt.y, pointerType: 'mouse', button: 0, altKey: false })
+  flush()
+  assert.equal(Boolean(byClass('rc-inject-target')), false, '未按 Alt 时不应出现子画布移入高亮框')
+  parentRoot.ownerDocument.defaultView.dispatch('keydown', { key: 'Alt', altKey: true })
+  flush()
+  assert.ok(byClass('rc-inject-target'), '拖到子画布上方后再按下 Alt 应立即高亮目标子画布')
+  parentStage.dispatch('pointerup', { pointerId: 22, timeStamp: 260, clientX: dropPt.x, clientY: dropPt.y, pointerType: 'mouse', button: 0, altKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  assert.equal((ui.serialize().runeInk || []).length, 0, '中途按下 Alt 松手也应顺利将笔画移入子画布')
+  assert.equal((childBoard.runeInk || []).length, 1)
+
+  // 5) 按住 Alt 从子画布预览区把刚移入的笔画拖回父画布（笔画落在子画布中心附近）
+  const childStrokeCenter = toScreen(280, 200)
+  const extractTo = toScreen(780, 200)
+  parentStage.dispatch('pointerdown', { pointerId: 23, timeStamp: 300, clientX: childStrokeCenter.x, clientY: childStrokeCenter.y, pointerType: 'mouse', button: 0, altKey: true })
+  parentStage.dispatch('pointermove', { pointerId: 23, timeStamp: 330, clientX: extractTo.x, clientY: extractTo.y, pointerType: 'mouse', button: 0, altKey: true })
+  flush()
+  assert.ok(byClass('rc-extract-ghost'), '按住 Alt 从子画布拖出笔画应显示提取虚影')
+  parentStage.dispatch('pointerup', { pointerId: 23, timeStamp: 360, clientX: extractTo.x, clientY: extractTo.y, pointerType: 'mouse', button: 0, altKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  assert.equal((ui.serialize().runeInk || []).length, 1, '从子画布按 Alt 拖出笔画应落位到父画布')
+  assert.equal((childBoard.runeInk || []).length, 0, '从子画布移出笔画后子画布应自动删除并保存')
+
+  // 6) Ctrl+Z 撤销从子画布拖出笔画：父画布移除，子画布恢复原笔画
+  parentRoot.dispatch('keydown', { key: 'z', ctrlKey: true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  flush()
+  assert.equal((ui.serialize().runeInk || []).length, 0)
+  assert.equal((childBoard.runeInk || []).length, 1)
 })

@@ -245,6 +245,16 @@ impl Scene {
         self.wire()?.target
     }
 
+    /// 新建连线松手前若未吸附任何目标节点且已拉出预览，返回源节点 ID 与源端口方向。
+    pub fn pending_new_wire(&self) -> Option<(String, Port)> {
+        let w = self.wire()?;
+        if w.reconnect.is_some() || !w.show_preview || w.target.is_some() {
+            return None;
+        }
+        let id = self.canvas.nodes().get(w.fixed.0)?.id.clone();
+        Some((id, port(w.fixed.1)))
+    }
+
     pub fn anchor_emphasis(&self, index: usize, side: Side) -> f64 {
         if self.wire().is_some_and(|w| !w.accepts(self, index)) {
             return 0.0;

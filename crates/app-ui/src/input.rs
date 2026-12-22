@@ -160,6 +160,7 @@ impl State {
         }
         if d.phase == Phase::Down {
             self.context_menu = None;
+            self.pending_wire = None;
             self.input.click_candidate = self.input.tool == Tool::Select
                 && tx.button() == PointerButton::Primary
                 && !self.input.space
@@ -184,7 +185,36 @@ impl State {
                 return;
             }
             if self.ink.dragging() {
+                if d.phase == Phase::Up
+                    && !d.cancelled()
+                    && let Some(mut target) = self.inject_target.take()
+                    && tx.mods().alt
+                    && !tx.mods().cmd
+                {
+                    target.copy = tx.mods().shift;
+                    self.finish_nested_inject(target);
+                    self.hover(p);
+                    return;
+                }
+                let moving_ink = self.ink.moving_strokes();
                 let ink = crate::drawing::drag(self, at, d, tx);
+                if d.phase == Phase::Move
+                    && moving_ink
+                    && tx.mods().alt
+                    && !tx.mods().cmd
+                    && d.dx.hypot(d.dy) >= 3.
+                {
+                    let stroke_indices: Vec<usize> = self.ink.selected_indices().collect();
+                    self.inject_target = self.probe_nested_inject(
+                        p,
+                        at,
+                        tx.mods().shift,
+                        Vec::new(),
+                        stroke_indices,
+                    );
+                } else if d.phase != Phase::Move || !tx.mods().alt || tx.mods().cmd {
+                    self.inject_target = None;
+                }
                 self.commit(false, ink);
                 return;
             }
@@ -271,23 +301,83 @@ impl State {
                     }
                 }
             }
-            Phase::Move => self.scene.move_to(at, zoom),
+            Phase::Move => {
+                self.scene.move_to(at, zoom);
+                self.inject_target = if tx.mods().alt && !tx.mods().cmd && d.dx.hypot(d.dy) >= 3. {
+                    self.scene.moving_node_indices().and_then(|ids| {
+                        let strokes = crate::drawing::carried_indices(self);
+                        self.probe_nested_inject(p, at, tx.mods().shift, ids, strokes)
+                    })
+                } else {
+                    None
+                };
+            }
             Phase::Up if d.cancelled() => {
+                self.inject_target = None;
                 self.scene.cancel();
                 crate::drawing::finish_nodes(self, false);
             }
             Phase::Up => {
                 if !self.scene.dragging() {
+                    self.inject_target = None;
+                    return;
+                }
+                if let Some(mut target) = self.inject_target.take()
+                    && tx.mods().alt
+                    && !tx.mods().cmd
+                {
+                    target.copy = tx.mods().shift;
+                    self.finish_nested_inject(target);
+                    self.hover(p);
                     return;
                 }
                 if let Some(area) = self.scene.marquee() {
                     self.ink.select_rect(area, d.press_mods().shift);
                 }
+                let loose_wire = self.scene.pending_new_wire();
                 let moved = self.scene.up(at, zoom);
                 let carried = crate::drawing::finish_nodes(self, moved);
                 if moved {
                     self.input.last_click = None;
                     self.commit(true, carried);
+                } else if let Some((from_id, from_side)) = loose_wire
+                    && d.dx.hypot(d.dy) >= 12.
+                {
+                    let to_side = self
+                        .scene
+                        .index_of(&from_id)
+                        .map(|idx| {
+                            let r = self.scene.rect(idx);
+                            let side_s = match from_side {
+                                canvas_schema::Side::Left => animation::Side::Left,
+                                canvas_schema::Side::Right => animation::Side::Right,
+                                canvas_schema::Side::Top => animation::Side::Top,
+                                canvas_schema::Side::Bottom => animation::Side::Bottom,
+                            };
+                            let start = r.anchor(side_s);
+                            let dx = at.x - start.x;
+                            let dy = at.y - start.y;
+                            if dx.abs() >= dy.abs() {
+                                if dx >= 0. {
+                                    canvas_schema::Side::Left
+                                } else {
+                                    canvas_schema::Side::Right
+                                }
+                            } else if dy >= 0. {
+                                canvas_schema::Side::Top
+                            } else {
+                                canvas_schema::Side::Bottom
+                            }
+                        })
+                        .unwrap_or(canvas_schema::Side::Left);
+                    self.pending_wire = Some(crate::state::PendingWire {
+                        from_id,
+                        from_side,
+                        to_side,
+                        world: at,
+                    });
+                    self.context_menu = Some(p);
+                    self.input.last_click = None;
                 } else if self.input.click_candidate && self.scene.selected_edge().is_none() {
                     let node = self.scene.hit_at(at, zoom);
                     if node.is_some_and(|i| self.scene.selected(i))
@@ -360,9 +450,11 @@ impl State {
     }
 
     pub fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        self.update_alt_hover(self.input.pointer, e.mods.alt, e.mods.shift);
         if self.context_menu.is_some() {
             if e.key == Key::Escape {
                 self.context_menu = None;
+                self.pending_wire = None;
                 return true;
             }
             return false;
@@ -583,8 +675,10 @@ impl State {
 }
 
 pub fn bind(view: El, state: &State) -> El {
-    let cursor = if state.input.pan.is_some() || state.scene.dragging() {
+    let cursor = if state.input.pan.is_some() || state.scene.dragging() || state.extracting.is_some() {
         Cursor::Grabbing
+    } else if state.alt_hover.is_some() {
+        Cursor::Pointer
     } else if state.input.tool == Tool::Hand || state.input.space {
         Cursor::Grab
     } else if state.input.tool == Tool::Eraser {
@@ -600,16 +694,22 @@ pub fn bind(view: El, state: &State) -> El {
         .pointer_buttons([PointerButton::Middle, PointerButton::Secondary])
         .click_slop(CONTEXT_SLOP)
         .on_secondary_press_local(|s: &mut State, event, tx| {
+            s.pending_wire = None;
             s.show_context(Point::new(event.x.into(), event.y.into()), tx);
         })
         .on_drag(State::drag)
         .on_hover_change(|s: &mut State, active, _| {
             if !active && !s.dragging() {
                 s.input.pointer = None;
+                s.alt_hover = None;
             }
         })
         .on_pointer_move_local(|s: &mut State, ev, tx| {
-            if !s.hover(Point::new(ev.x.into(), ev.y.into())) && !s.input.tool.brush() {
+            let pt = Point::new(ev.x.into(), ev.y.into());
+            let prev_alt = s.alt_hover.clone();
+            let hovered = s.hover(pt);
+            s.update_alt_hover(Some(pt), tx.mods().alt, tx.mods().shift);
+            if !hovered && s.alt_hover == prev_alt && !s.input.tool.brush() {
                 tx.live_only();
             }
         })
@@ -643,6 +743,7 @@ pub fn bind(view: El, state: &State) -> El {
             true
         })
         .on_key_up(|s: &mut State, e, tx| {
+            s.update_alt_hover(s.input.pointer, e.mods.alt, e.mods.shift);
             if matches!(&e.key, Key::Text(ch) if ch == " ") && s.input.space {
                 let panned = s.input.space_panned;
                 s.input.space = false;

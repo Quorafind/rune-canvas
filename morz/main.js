@@ -753,7 +753,7 @@ class MorzCanvasInstance {
           throw new Error("copy unavailable");
         }
       },
-      contextMenu: (event, items) => showContextMenu(this.root, event, items, this.menuAbort.signal),
+      contextMenu: (event, items, onClose) => showContextMenu(this.root, event, items, this.menuAbort.signal, onClose),
       mountNote: (parent, node, initial, hooks) => mountMorzNote(this.ctx, noteHost, parent, node, initial, hooks),
       onNestedChange: () => {
         const win = this.root?.ownerDocument?.defaultView;

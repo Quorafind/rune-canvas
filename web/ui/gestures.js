@@ -15,7 +15,64 @@ export function installGestures(s, view, api, signal) {
   let blankTap=null,guard=null,rightRelease=null
   let longPressTimer=null, menuPressTimer=null
   let multiTap=null, pinchCarry=null, activePenId=null, lastPenTime=-1e9
+  let lastClient=null, lastMods={altKey:false,shiftKey:false,ctrlKey:false,metaKey:false}
   const doc=stage.ownerDocument
+  function sameAltHover(a,b){
+    if(a===b)return true
+    if(!a||!b)return false
+    return a.sourceCanvasId===b.sourceCanvasId&&a.hitId===b.hitId&&a.copy===b.copy&&
+      Math.abs((a.parentBox?.x||0)-(b.parentBox?.x||0))<0.5&&
+      Math.abs((a.parentBox?.y||0)-(b.parentBox?.y||0))<0.5&&
+      Math.abs((a.parentBox?.width||0)-(b.parentBox?.width||0))<0.5&&
+      Math.abs((a.parentBox?.height||0)-(b.parentBox?.height||0))<0.5
+  }
+  function syncAltHover(mods = lastMods) {
+    lastMods = {
+      altKey: Boolean(mods?.altKey),
+      shiftKey: Boolean(mods?.shiftKey),
+      ctrlKey: Boolean(mods?.ctrlKey),
+      metaKey: Boolean(mods?.metaKey),
+    }
+    if (s.gesture?.kind === 'move' && s.gesture.moved && (s.gesture.members?.size || s.gesture.dragInk?.size) && lastClient) {
+      const p = cam.world(screen(lastClient))
+      const nextDrop = lastMods.altKey && !lastMods.ctrlKey && !lastMods.metaKey
+        ? (api.probeNestedDrop?.(p, lastClient.clientX, lastClient.clientY, s.gesture.members, s.gesture.dragInk, lastMods.shiftKey) ?? null)
+        : null
+      const prevDrop = s.gesture.dropTarget ?? null
+      const changed = (prevDrop?.targetCanvasId ?? null) !== (nextDrop?.targetCanvasId ?? null) ||
+        Boolean(prevDrop?.copy) !== Boolean(nextDrop?.copy)
+      s.gesture.dropTarget = nextDrop
+      if (changed) api.repaint(false)
+    } else if (s.gesture?.kind === 'extract' && Boolean(s.gesture.copy) !== lastMods.shiftKey) {
+      s.gesture.copy = lastMods.shiftKey
+      api.repaint(false)
+    }
+    let next = null
+    if (lastClient && lastMods.altKey && !lastMods.ctrlKey && !lastMods.metaKey &&
+        !s.gesture && s.active == null && !s.locked && !s.space && s.tool === 'select') {
+      const p = cam.world(screen(lastClient))
+      if (ink.hit(s.strokes, p, 5 / cam.z) == null) {
+        const node = view.hit(p)
+        if (node) {
+          const hit = api.probeNestedCard?.(node.id, lastClient.clientX, lastClient.clientY)
+          if (hit?.parentBox) {
+            next = {
+              sourceCanvasId: node.id,
+              hitId: hit.sourceIds?.[0] ?? hit.sourceStrokeIds?.[0] ?? null,
+              parentBox: hit.parentBox,
+              title: hit.title,
+              count: (hit.nodes?.length || 0) + (hit.strokes?.length || 0) || 1,
+              copy: lastMods.shiftKey,
+            }
+          }
+        }
+      }
+    }
+    if (!sameAltHover(s.altHover, next)) {
+      s.altHover = next
+      api.repaint(false)
+    }
+  }
   function clearPressTimers(){
     stopDelay(doc,longPressTimer); longPressTimer=null
     stopDelay(doc,menuPressTimer); menuPressTimer=null
@@ -433,6 +490,7 @@ export function installGestures(s, view, api, signal) {
       } else if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.button===0&&s.tool==='select'&&!s.space&&st==null&&node){
         const extracted=api.probeNestedCard?.(node.id,e.clientX,e.clientY)
         if(extracted){
+          s.altHover=null
           Object.assign(g,{
             kind:'extract',
             sourceCanvasId:node.id,
@@ -765,12 +823,23 @@ export function installGestures(s, view, api, signal) {
         for(const stroke of s.strokes)if(contains(g.marquee,ink.bounds(stroke)))s.selectedInk.add(stroke.id)
       } else if(g.kind==='shape') drawShape(g,p,e)
       else if(g.kind==='vertex') dragVertex(g,p,e)
-      else if(['move','resize','ink-size'].includes(g.kind)) sizeOrMove(g,p,e)
+      else if(['move','resize','ink-size'].includes(g.kind)) {
+        sizeOrMove(g,p,e)
+        if(g.kind==='move'&&(g.members?.size||g.dragInk?.size)){
+          g.dropTarget=e.altKey&&!e.ctrlKey&&!e.metaKey
+            ?(api.probeNestedDrop?.(p,e.clientX,e.clientY,g.members,g.dragInk,Boolean(e.shiftKey))??null)
+            :null
+        }
+      }
     }
     g.to=p
     api.repaint(g.kind!=='pan'&&g.kind!=='wire'&&g.kind!=='extract'&&g.kind!=='touch-node'&&g.kind!=='touch-blank')
   }
   on('pointermove',e=>{
+    if(e.pointerType!=='touch'){
+      lastClient={clientX:e.clientX,clientY:e.clientY}
+      syncAltHover(e)
+    }
     if(blankTap&&!s.gesture&&!nearby(blankTap,screen(e),e.timeStamp))blankTap=null
     if(s.polyline&&!s.gesture){
       updatePolylineCursor(cam.world(screen(e)),e)
@@ -781,7 +850,11 @@ export function installGestures(s, view, api, signal) {
     }
     move(e)
   })
-  on('pointerleave',()=>ink.cursor(null))
+  on('pointerleave',()=>{
+    lastClient=null
+    if(s.altHover){s.altHover=null;api.repaint(false)}
+    ink.cursor(null)
+  })
   function up(e){
     clearPressTimers()
     if(e.pointerType==='pen'){
@@ -870,6 +943,18 @@ export function installGestures(s, view, api, signal) {
         void api.edit?.(created)
         return
       }
+    }else if(g.kind==='move'&&g.moved&&g.dropTarget&&(g.members?.size||g.dragInk?.size)){
+      const finished={
+        before:g.before,
+        memberIds:[...(g.members||[])],
+        strokeIds:[...(g.dragInk||[])],
+        dropTarget:{...g.dropTarget,copy:Boolean(e.shiftKey)},
+      }
+      s.board=g.before
+      s.gesture=null
+      void api.completeInject?.(finished)
+      api.repaint()
+      return
     }else if(g.kind==='extract'){
       const finished=g.outside?{...g}:null
       s.gesture=null
@@ -881,6 +966,12 @@ export function installGestures(s, view, api, signal) {
       edge[g.end+'Node']=g.magnet.id;edge[g.end+'Side']=g.magnet.side
       s.board={...s.board,edges:g.edge?s.edges.map(old=>old===g.edge?edge:old):[...s.edges,edge]}
       api.clear();s.edge=edge.id
+    }else if(g.kind==='wire'&&!g.edge&&g.moved&&!g.magnet&&!s.locked&&dist(g.origin,here)>=12) {
+      const dropInfo={fromNode:g.fixed,fromSide:g.side,world:g.to,clientX:e.clientX,clientY:e.clientY,event:e}
+      s.gesture=null
+      api.dropWire?.(dropInfo)
+      api.repaint()
+      return
     }
     s.gesture=null
     if(g.before&&s.board!==g.before)api.commit(g.before)
@@ -974,5 +1065,5 @@ export function installGestures(s, view, api, signal) {
     }
     api.repaint(false)
   },{passive:false})
-  return {cancel,screen,finishPolyline,cancelPolyline,undoPolylinePoint}
+  return {cancel,screen,finishPolyline,cancelPolyline,undoPolylinePoint,syncModifiers:syncAltHover}
 }

@@ -190,7 +190,7 @@ impl State {
             if let Some(content) = file.markdown {
                 self.markdown.entry(file.path).or_insert(content);
             }
-            let i = self.scene.add(node);
+            let i = self.add_node_maybe_wired(node, false);
             self.parse(i);
             self.commit(true, false);
         }
