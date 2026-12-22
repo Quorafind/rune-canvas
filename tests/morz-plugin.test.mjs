@@ -147,6 +147,7 @@ function createFakeDom() {
           return child;
         }
         if (sel === "svg" && child.localName === "svg") return child;
+        if (sel === ".rc-stage" && child.classList?.contains?.("rc-stage")) return child;
         const dataAct = /^\[data-action=["']([^"']+)["']\]$/.exec(sel);
         if (dataAct && child.dataset?.action === dataAct[1]) return child;
         const hit = child.querySelector?.(sel);
@@ -289,6 +290,8 @@ function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
   let registeredView = null;
   const openViews = new Map();
   let activeViewKey = null;
+  let activeEditorPath = null;
+  let viewOpenCalls = [];
   let nextInputResponse = null;
   let nextConfirmResponse = true;
   let nextQuickPickIndex = 0;
@@ -452,6 +455,9 @@ function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
         return () => vaultListeners[event]?.delete(cb);
       },
     },
+    active: {
+      path: () => activeEditorPath,
+    },
     views: {
       register(spec) {
         registeredView = spec;
@@ -461,6 +467,7 @@ function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
       },
       async open(id, opts = {}) {
         assert.equal(id, registeredView?.id);
+        viewOpenCalls.push({ id, opts: { ...opts } });
         const key = opts.instanceId || opts.file || `view-${openViews.size + 1}`;
         if (!openViews.has(key)) {
           const container = doc.createElement("div");
@@ -492,8 +499,20 @@ function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
         activeViewKey = key;
         return openViews.get(key);
       },
+      list() {
+        return [...openViews.values()].map(({ view }) => ({
+          id: registeredView?.id,
+          key: view.key,
+          instanceId: view.instanceId,
+          file: view.file,
+          title: view.title,
+          active: activeViewKey === view.key,
+        }));
+      },
       active() {
-        if (!activeViewKey || !openViews.has(activeViewKey)) return null;
+        if (!activeViewKey || !openViews.has(activeViewKey)) {
+          return activeEditorPath ? { id: "editor", kind: "editor" } : { id: "blank", kind: "blank" };
+        }
         const { view } = openViews.get(activeViewKey);
         return { id: `rune-canvas:${registeredView.id}`, kind: "plugin", key: view.key, instanceId: view.instanceId, file: view.file };
       },
@@ -666,12 +685,20 @@ function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
     copied,
     i18nCalls,
     openViews,
+    viewOpenCalls,
     activeTimers,
     vaultListeners,
     themeListeners,
     settingsListeners,
     getRegisteredView: () => registeredView,
     getSettingsSchema: () => settingsSchema,
+    setActiveEditor(path) {
+      activeEditorPath = path;
+      activeViewKey = null;
+    },
+    setActiveEditorPathOnly(path) {
+      activeEditorPath = path;
+    },
     setDark(next) {
       dark = next;
       for (const cb of [...themeListeners]) cb();
@@ -1101,6 +1128,71 @@ test("Morz legacy host falls back cleanly to ctx.vault.decodeDrag when dropTarge
     await new Promise((r) => setTimeout(r, 40));
     const saved = JSON.parse(host.textFiles.get("boards/legacy.canvas"));
     assert.ok(saved.nodes.some((n) => n.type === "file" && n.file === "notes/hello.md"));
+  } finally {
+    await deactivate();
+    host.cleanup();
+  }
+});
+
+test("Morz ribbon click focuses current/existing canvas instead of creating untitled duplicates", async () => {
+  const host = createFakeMorzHost({
+    lang: "zh",
+    files: {
+      "boards/work.canvas": JSON.stringify({ nodes: [], edges: [] }),
+      "boards/sketch.excalidraw.md": "```json\n{}\n```",
+      "notes/daily.md": "# 今日笔记",
+    },
+  });
+  try {
+    await activate(host.ctx);
+    const ribbon = host.ribbons[0];
+    assert.ok(ribbon);
+
+    // 1. 尚无画布且当前在普通 Markdown 笔记：点击 ribbon 新建 1 个未命名画布
+    host.setActiveEditor("notes/daily.md");
+    await ribbon.onClick();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(host.openViews.size, 1, "无画布时点击 ribbon 应新建 1 个未命名画布");
+    const [untitledKey, untitledEntry] = [...host.openViews.entries()][0];
+    assert.match(untitledKey, /^new-/);
+
+    // 2. 在未命名画布视图激活态（ctx.active.path() 仍指向旧 Markdown）：再点 ribbon 应仅聚焦当前实例，绝不新建第二个画布
+    const openCallsBefore = host.viewOpenCalls.length;
+    host.doc.activeElement = null;
+    await ribbon.onClick();
+    assert.equal(host.openViews.size, 1, "画布视图激活时点 ribbon 不得新建未命名画布");
+    assert.equal(host.viewOpenCalls.length, openCallsBefore, "已在当前画布时不应重复调用 views.open");
+    assert.ok(host.doc.activeElement, "应重新聚焦当前画布舞台");
+
+    // 3. 切回普通 Markdown 笔记后再点 ribbon：应切回并聚焦已打开的画布实例，而不是新建另一个未命名画布
+    host.setActiveEditor("notes/daily.md");
+    await ribbon.onClick();
+    assert.equal(host.openViews.size, 1, "存在已打开画布实例时应回到该实例，不新建副本");
+    assert.equal(host.ctx.views.active().key, untitledKey, "应重新激活原来的未命名画布标签");
+
+    // 关闭未命名画布后，打开绑定文件的画布 boards/work.canvas
+    await untitledEntry.view.close();
+    assert.equal(host.openViews.size, 0);
+    await host.ctx.views.open("canvas", { file: "boards/work.canvas", title: "work.canvas" });
+    await new Promise((r) => setTimeout(r, 60));
+
+    // 4. 在已保存画布视图激活态（ctx.active.path() 仍滞留为旧 notes/daily.md 或空）：点 ribbon 保持在当前画布
+    host.setActiveEditorPathOnly("notes/daily.md");
+    await ribbon.onClick();
+    assert.equal(host.openViews.size, 1, "文件画布激活时点 ribbon 不得新建未命名画布");
+    assert.equal(host.ctx.views.active().file, "boards/work.canvas");
+
+    // 5. 切回普通 Markdown 再点 ribbon：应回到已打开的 boards/work.canvas
+    host.setActiveEditor("notes/daily.md");
+    await ribbon.onClick();
+    assert.equal(host.openViews.size, 1);
+    assert.equal(host.ctx.views.active().file, "boards/work.canvas");
+
+    // 6. 切到以编辑器打开的画布文件 boards/sketch.excalidraw.md 后点 ribbon：应优先在 Rune Canvas 中打开该文件
+    host.setActiveEditor("boards/sketch.excalidraw.md");
+    await ribbon.onClick();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(host.ctx.views.active().file, "boards/sketch.excalidraw.md");
   } finally {
     await deactivate();
     host.cleanup();

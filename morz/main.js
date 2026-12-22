@@ -239,6 +239,14 @@ class MorzCanvasInstance {
     this.view?.setTitle?.(title);
   }
 
+  focus() {
+    if (this.closed || !this.root) return;
+    const stage = this.root.querySelector?.(".rc-stage");
+    if (typeof stage?.focus === "function") stage.focus({ preventScroll: true });
+    else this.root.focus?.({ preventScroll: true });
+    this.runtime.lastFocusedKey = this.key;
+  }
+
   refreshTheme() {
     const dark = Boolean(this.ctx.theme?.isDark?.());
     syncDarkClass(this.root, dark);
@@ -1002,17 +1010,29 @@ class MorzPluginRuntime {
     } catch { /* 持久化草稿失败时保留内存副本 */ }
   }
 
-  activeInstance() {
-    const active = this.ctx.views?.active?.();
-    if (active?.kind === "plugin") {
-      if (active.key && this.instances.has(active.key)) return this.instances.get(active.key);
-      if (active.instanceId && this.instances.has(active.instanceId)) return this.instances.get(active.instanceId);
-      if (active.file) {
-        for (const inst of this.instances.values()) {
-          if (inst.document?.source?.path === active.file || inst.view?.file === active.file) return inst;
+  matchViewInfo(info) {
+    if (!info || (info.kind && info.kind !== "plugin")) return null;
+    if (info.key && this.instances.has(info.key)) {
+      const inst = this.instances.get(info.key);
+      if (!inst.closed) return inst;
+    }
+    if (info.instanceId && this.instances.has(info.instanceId)) {
+      const inst = this.instances.get(info.instanceId);
+      if (!inst.closed) return inst;
+    }
+    if (info.file) {
+      for (const inst of this.instances.values()) {
+        if (!inst.closed && (inst.document?.source?.path === info.file || inst.view?.file === info.file)) {
+          return inst;
         }
       }
     }
+    return null;
+  }
+
+  activeInstance() {
+    const active = this.matchViewInfo(this.ctx.views?.active?.());
+    if (active) return active;
     if (this.lastFocusedKey && this.instances.has(this.lastFocusedKey)) {
       const focused = this.instances.get(this.lastFocusedKey);
       if (!focused.closed) return focused;
@@ -1021,6 +1041,31 @@ class MorzPluginRuntime {
       if (!inst.closed) return inst;
     }
     return null;
+  }
+
+  async focusInstance(inst) {
+    if (!inst || inst.closed) return false;
+    if (this.matchViewInfo(this.ctx.views?.active?.()) === inst) {
+      inst.focus();
+      return true;
+    }
+    const listed = typeof this.ctx.views?.list === "function"
+      ? (this.ctx.views.list(VIEW_ID) || []).find((entry) => this.matchViewInfo(entry) === inst)
+      : null;
+    const file = listed?.file || inst.document?.source?.path || inst.view?.file || null;
+    const instanceId = listed?.instanceId || inst.view?.instanceId || null;
+    if (instanceId) {
+      await this.ctx.views.open(VIEW_ID, {
+        instanceId,
+        title: listed?.title || inst.view?.title || inst.document?.info?.title,
+      });
+    } else if (file) {
+      await this.openBoard(file);
+    } else {
+      await this.ctx.views.open(VIEW_ID);
+    }
+    inst.focus();
+    return true;
   }
 
   async openBoard(path = null, format = this.preferences.newFormat) {
@@ -1346,12 +1391,22 @@ class MorzPluginRuntime {
         title: t("ribbon.open", "Open or Create Rune Canvas", "打开或新建 Rune Canvas 画布"),
         icon: ICON,
         onClick: safeRun(async () => {
-          const activePath = this.ctx.active?.path?.();
-          if (activePath && isBoardPath(activePath)) {
-            await this.openBoard(activePath);
-          } else {
-            await this.openBoard(null, this.preferences.newFormat);
+          const currentCanvas = this.matchViewInfo(this.ctx.views?.active?.());
+          if (currentCanvas) {
+            currentCanvas.focus();
+            return;
           }
+          const activeDocPath = this.ctx.active?.path?.();
+          if (activeDocPath && isBoardPath(activeDocPath)) {
+            await this.openBoard(activeDocPath);
+            return;
+          }
+          const existing = this.activeInstance();
+          if (existing) {
+            await this.focusInstance(existing);
+            return;
+          }
+          await this.openBoard(null, this.preferences.newFormat);
         }),
       });
       if (typeof offRibbon === "function") this.disposers.push(offRibbon);
