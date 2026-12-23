@@ -432,13 +432,15 @@ export function mount(root,host,core,navigation={}) {
       const { blob, width, height } = await captureRegionPng({ s, root, view, core, rect })
       if (signal.aborted) return
       if (mode === 'copy') {
+        view.stage.focus?.({ preventScroll: true })
         const ok = await copyRegionPngToClipboard(blob, win)
         if (ok) {
           ui.notice(`已复制选中区域 PNG 截图到剪贴板（${width}×${height}）`)
           return
         }
-        const saved = await saveRegionPng(blob, { host, doc, win, suggestedName: `${s.title.replace(/\.[^.]+$/, '')}-region-${Date.now()}.png` })
-        ui.notice(`剪贴板不支持图片写入，已改为保存截图：${saved.path}`)
+        const cleanTitle = (s.title || 'canvas').replace(/\.(canvas|excalidraw(?:\.md)?)$/i, '').replace(/[\\/:*?"<>|]/g, '_')
+        const saved = await saveRegionPng(blob, { host, doc, win, suggestedName: `${cleanTitle}-region-${Date.now()}.png` })
+        ui.notice(`剪贴板写入受限，已自动保存截图：${saved.path}`)
       } else {
         const cleanTitle = (s.title || 'canvas').replace(/\.(canvas|excalidraw(?:\.md)?)$/i, '').replace(/[\\/:*?"<>|]/g, '_')
         const saved = await saveRegionPng(blob, { host, doc, win, suggestedName: `${cleanTitle}-region-${Date.now()}.png` })
@@ -3257,6 +3259,7 @@ export function mount(root,host,core,navigation={}) {
     rename(nextTitle,nextFormat=s.format){s.title=nextTitle;s.format=nextFormat;chromeUpdate()},
     refreshTheme(){syncTheme();view.refreshTheme?.();expanded?.studio?.refreshTheme?.();repaint()},
     refreshEdgeStyleMenu(){currentEdgeMenuConfig();chromeUpdate();repaint(true)},
+    captureContext:()=>({s,root,view,core}),
     waitSaving:()=>activeSavePromise,
     cancelGesture:()=>{gestures.cancelPolyline?.();gestures.cancel()},
     reportSaveError,

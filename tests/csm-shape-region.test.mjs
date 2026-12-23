@@ -682,3 +682,98 @@ test('群组折叠展开后连线即时清晰呈现：无双重 dim 透明度、
 
   studio.destroy()
 })
+
+test('区域截图防跨域污染（Tainted Canvas）与剪贴板受限平滑降级', async () => {
+  const { captureRegionPng, copyRegionPngToClipboard } = await import('../web/region-capture.js')
+  const { doc, win } = makeDom()
+  const root = doc.createElement('div')
+  doc.body.append(root)
+
+  // 模拟一个跨域污染探针：只要某张 img 未净化就抛 SecurityError
+  const taintedImg = doc.createElement('img')
+  taintedImg.complete = true
+  taintedImg.naturalWidth = 200
+  taintedImg.naturalHeight = 120
+  taintedImg.src = 'app://vault-hash/photo.png'
+  taintedImg._tainted = true
+
+  const origCreate = doc.createElement.bind(doc)
+  doc.createElement = tag => {
+    const el = origCreate(tag)
+    if (String(tag).toLowerCase() === 'canvas') {
+      let canvasTainted = false
+      el.getContext = () => ({
+        save() {}, restore() {}, scale() {}, translate() {}, clearRect() {},
+        beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arcTo() {}, arc() {},
+        fill() {}, stroke() {}, fillRect() {}, clip() {}, setLineDash() {}, fillText() {},
+        measureText: t => ({ width: String(t || '').length * 8 }),
+        drawImage(src) {
+          if (src?._tainted) canvasTainted = true
+        },
+        getImageData() {
+          if (canvasTainted) throw new Error("Failed to execute 'getImageData': Tainted canvases may not be exported.")
+          return { data: new Uint8ClampedArray(4) }
+        },
+      })
+      el.toBlob = cb => {
+        if (canvasTainted) throw new Error("Failed to execute 'toBlob' on 'HTMLCanvasElement': Tainted canvases may not be exported.")
+        cb(new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type: 'image/png' }))
+      }
+    }
+    return el
+  }
+
+  // 构建带有跨域图片节点 + 嵌套子画布节点（内部也塞入跨域 img）的 DOM
+  const nodeImg = doc.createElement('div')
+  nodeImg.className = 'rc-node rc-file'
+  nodeImg.dataset.key = 'img-1'
+  const bodyImg = doc.createElement('div')
+  bodyImg.className = 'rc-node-body'
+  bodyImg.append(taintedImg)
+  nodeImg.append(bodyImg)
+
+  const nodeNested = doc.createElement('div')
+  nodeNested.className = 'rc-node rc-embed'
+  nodeNested.dataset.key = 'sub-1'
+  const bodyNested = doc.createElement('div')
+  bodyNested.className = 'rc-node-body'
+  bodyNested.append(Object.assign(doc.createElement('img'), { complete: true, naturalWidth: 100, naturalHeight: 100, _tainted: true }))
+  nodeNested.append(bodyNested)
+  root.append(nodeImg, nodeNested)
+
+  // fetch 不可用时，探针应拦截 taintedImg 并回退占位，绝不污染主导出画布
+  const res = await captureRegionPng({
+    s: {
+      nodes: [
+        { id: 'img-1', type: 'file', file: 'photo.png', x: 0, y: 0, width: 200, height: 120 },
+        { id: 'sub-1', type: 'file', file: 'sub/child.canvas', x: 240, y: 0, width: 260, height: 180 },
+      ],
+      edges: [],
+      strokes: [],
+      hidden: new Map(),
+      hiddenInk: new Set(),
+      drafts: new Map(),
+      originals: new Map(),
+      palette: null,
+      preferences: { gridVisible: true },
+      display: n => n,
+    },
+    root,
+    view: null,
+    core,
+    rect: { x: -20, y: -20, width: 540, height: 240 },
+  })
+  assert.equal(res.blob.type, 'image/png')
+  assert.ok(res.blob.size >= 8, '包含跨源图片与嵌套子画布时也应成功导出无污染 PNG')
+
+  // 剪贴板写入抛出 NotAllowedError 时应返回 false 而不抛异常中断降级保存
+  const ok = await copyRegionPngToClipboard(res.blob, {
+    ClipboardItem: class { constructor(map) { this.map = map } },
+    navigator: {
+      clipboard: {
+        async write() { throw new Error('Document is not focused.') },
+      },
+    },
+  })
+  assert.equal(ok, false, '剪贴板写入抛错应平滑返回 false 以触发保存降级')
+})

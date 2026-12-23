@@ -1292,6 +1292,9 @@ export function createView(root,s,host,core,actions) {
     restoreToNested(id, payload){
       return entries.get(id)?.embed?.restoreExtracted?.(payload)
     },
+    nestedCapture(id){
+      return entries.get(id)?.embed?.studio?.captureContext?.() ?? null
+    },
     refreshTheme(){
       atlas?.refreshTheme?.()
       for(const entry of entries.values()){
