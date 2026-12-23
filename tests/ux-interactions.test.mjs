@@ -722,3 +722,52 @@ test('Obsidian native-note 支持 Enter 结束编辑、Shift+Enter 插入换行�
   assert.equal(blurred, 1)
   note.destroy()
 })
+
+test('底部工具条切换画笔/形状/线条与连线线型在真实 NodeList 下不产生图标重影', () => {
+  const { doc } = makeDom()
+  const root = doc.createElement('div')
+  const studio = mount(root, { title: '热修复.canvas', format: 'canvas' }, core)
+  const all = el => [el, ...(el.children || []).flatMap(all)]
+  const nodes = all(root)
+  const penBtn = nodes.find(el => el.dataset?.action === 'pen')
+  const shapeBtn = nodes.find(el => el.dataset?.action === 'shape-tool')
+  const connBtn = nodes.find(el => el.dataset?.action === 'connector-tool')
+  const dashBtn = nodes.find(el => el.dataset?.action === 'edge-dash')
+
+  // 将 childNodes 替换为不带 .find() 方法的类浏览器 NodeList，严格复现真实 DOM 行为
+  for (const btn of [penBtn, shapeBtn, connBtn, dashBtn]) {
+    Object.defineProperty(btn, 'childNodes', {
+      configurable: true,
+      get() {
+        const list = btn.children
+        return {
+          get length() { return list.length },
+          item(i) { return list[i] ?? null },
+          [Symbol.iterator]() { return list[Symbol.iterator]() },
+        }
+      },
+    })
+  }
+
+  const countSvgs = btn => Array.from(btn.childNodes).filter(n => String(n.tagName || '').toLowerCase() === 'svg').length
+
+  for (const brush of ['pencil', 'highlighter', 'pen', 'pencil']) {
+    studio.action(brush)
+    assert.equal(countSvgs(penBtn), 1, `切换到 ${brush} 后画笔按钮应仅有 1 个 SVG 图标`)
+    assert.equal(String(penBtn.children[0].tagName).toLowerCase(), 'svg', '新图标应保持在色条与角标之前')
+  }
+
+  for (const shape of ['ellipse', 'star', 'diamond', 'rectangle']) {
+    studio.action(shape)
+    assert.equal(countSvgs(shapeBtn), 1, `切换到 ${shape} 后形状按钮应仅有 1 个 SVG 图标`)
+    assert.equal(String(shapeBtn.children[0].tagName).toLowerCase(), 'svg')
+  }
+
+  for (const conn of ['line', 'polygon', 'curve-arrow', 'arrow']) {
+    studio.action(conn)
+    assert.equal(countSvgs(connBtn), 1, `切换到 ${conn} 后线条按钮应仅有 1 个 SVG 图标`)
+    assert.equal(String(connBtn.children[0].tagName).toLowerCase(), 'svg')
+  }
+
+  studio.destroy()
+})

@@ -477,13 +477,18 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
 
   function swapButtonGlyph(btn, glyphName) {
     if (!btn || !glyphs[glyphName]) return
-    const firstSvg = btn.childNodes?.find?.(n => String(n.nodeName || n.tagName || '').toLowerCase() === 'svg')
+    const existingSvgs = Array.from(btn.childNodes || []).filter(
+      n => String(n.nodeName || n.tagName || '').toLowerCase() === 'svg'
+    )
+    const firstSvg = existingSvgs[0] || null
     const nextSvg = icon(doc, glyphName)
     if (firstSvg && btn.insertBefore) {
       btn.insertBefore(nextSvg, firstSvg)
-      firstSvg.remove()
-    } else if (!firstSvg) {
-      btn.append(nextSvg)
+      for (const old of existingSvgs) old.remove()
+    } else {
+      for (const old of existingSvgs) old.remove()
+      if (btn.firstChild && btn.insertBefore) btn.insertBefore(nextSvg, btn.firstChild)
+      else btn.append(nextSvg)
     }
   }
 
