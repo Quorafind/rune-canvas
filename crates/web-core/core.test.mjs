@@ -196,3 +196,30 @@ test('Markdown 正文里的块锚点、Drawing 示例和起始空行不会破坏
     core.dispose()
   }
 })
+
+test('WASM 擦除保留笔迹 groupId、忽略 hidden 笔迹，且 SVG 导出跳过隐藏笔迹', async () => {
+  const core = await createCore()
+  try {
+    const grouped = {
+      id: 'g1', brush: 'pen', width: 4, opacity: 1, color: '#22675e', groupId: 'ink-grp-1',
+      samples: [{x: 0, y: 0, pressure: 0.6, time: 0}, {x: 50, y: 0, pressure: 0.6, time: 0.05}, {x: 100, y: 0, pressure: 0.6, time: 0.1}],
+    }
+    const hidden = {
+      id: 'h1', brush: 'pen', width: 4, opacity: 1, color: '#d45151', hidden: true,
+      samples: [{x: 0, y: 0, pressure: 0.6, time: 0}, {x: 100, y: 0, pressure: 0.6, time: 0.1}],
+    }
+    const cut = core.erase([grouped, hidden], [50, -10], {x: 50, y: 10}, 6, false)
+    const pieces = cut.filter(s => !s.hidden)
+    assert.ok(pieces.length >= 2, '局部擦除应将可见笔迹切分为多段')
+    assert.ok(pieces.every(s => s.groupId === 'ink-grp-1'), '切分后的笔迹片段应保留原 groupId')
+    const intactHidden = cut.find(s => s.id === 'h1')
+    assert.equal(intactHidden?.hidden, true, '隐藏笔迹不应被擦除且需保留 hidden 属性')
+
+    const onlyHidden = core.makeSvg({nodes: [], edges: [], runeInk: [hidden]}, 'hidden.svg')
+    assert.equal(onlyHidden.svg, null, '全部笔迹隐藏时不应生成 SVG 预览')
+    const mixed = core.makeSvg({nodes: [], edges: [], runeInk: [grouped, hidden]}, 'mixed.svg')
+    assert.ok(mixed.svg && !mixed.svg.includes('#d45151'), 'SVG 预览应仅导出可见笔迹')
+  } finally {
+    core.dispose()
+  }
+})

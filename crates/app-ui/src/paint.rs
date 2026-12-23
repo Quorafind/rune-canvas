@@ -2,8 +2,8 @@ use animation::{Bezier, Point, Side};
 use canvas_schema::{BackgroundStyle, Color as CanvasColor, NodeKind};
 use media_engine::MediaKind;
 use rune::{
-    Color, El, LineCap, Path, Pixels, PixelsWrap, Shape, TextStyle, canvas, col, el, icon, row,
-    text,
+    Color, El, LineCap, Path, Pixels, PixelsWrap, Shape, StrokeStyle, TextStyle, canvas, col, el,
+    icon, row, text,
 };
 
 use crate::{icons, input, notes, state::State};
@@ -25,22 +25,31 @@ pub fn paper() -> Color {
 }
 
 pub(crate) fn tint(c: Option<&CanvasColor>, fallback: Color) -> Color {
+    tint_with(c, &crate::themes::DEFAULT_PALETTE, fallback)
+}
+
+pub(crate) fn tint_with(c: Option<&CanvasColor>, palette: &[u32; 6], fallback: Color) -> Color {
     match c {
-        Some(c) if let Some(i) = c.preset() => Color::srgb(
-            [0xd45151, 0xdc8746, 0xc69b29, 0x43916c, 0x348eaf, 0x8a64c1][(i - 1) as usize],
-        ),
+        Some(c) if let Some(i) = c.preset() => Color::srgb(palette[(i - 1) as usize]),
         Some(c) if let Some([r, g, b, a]) = c.rgba8() => Color::srgba_u8(r, g, b, a),
         _ => fallback,
     }
 }
 
 pub fn dot() -> Pixels {
+    dot_with_color(crate::themes::ThemeId::Default.colors().dot)
+}
+
+pub fn dot_with_color(rgb: u32) -> Pixels {
     // 一个小透明纹理重复采样，平移只改变相位，无需每帧分配几千个圆。
+    let r = ((rgb >> 16) & 0xff) as u8;
+    let g = ((rgb >> 8) & 0xff) as u8;
+    let b = (rgb & 0xff) as u8;
     let mut bytes = Vec::with_capacity(48 * 48 * 4);
     for y in 0..48 {
         for x in 0..48 {
             let d = (x as f32 - 23.5).hypot(y as f32 - 23.5);
-            bytes.extend([155, 169, 164, (175. * (2.8 - d).clamp(0., 1.)) as u8]);
+            bytes.extend([r, g, b, (175. * (2.8 - d).clamp(0., 1.)) as u8]);
         }
     }
     Pixels::from_rgba(48, 48, bytes)
@@ -84,6 +93,75 @@ fn arrow(shape: Shape, tip: Point, normal: Point, size: f64, color: Color) -> Sh
     )
 }
 
+fn styled_edge(
+    s: &State,
+    shape: Shape,
+    b: Bezier,
+    edge: &canvas_schema::Edge,
+    color: Color,
+) -> (Shape, Point) {
+    let style = scene::EdgeStyle::of(edge);
+    if style.shape == scene::EdgeShape::Curve && style.dash == scene::EdgeDash::Solid {
+        return crate::shapes::edge(s, shape, b, edge, color);
+    }
+    let map = |p| s.camera.world_to_screen(p);
+    let route = s.scene.native_route(edge, b);
+    let screen_pts: Vec<[f32; 2]> = if let Some(ref pts) = route {
+        pts.iter().copied().map(|pt| xy(map(pt))).collect()
+    } else {
+        (0..=40)
+            .map(|k| xy(map(b.sample(k as f64 / 40.0))))
+            .collect()
+    };
+    if screen_pts.len() < 2 {
+        return (shape, map(b.sample(0.5)));
+    }
+    let zoom = s.camera.zoom().sqrt().clamp(0.55, 2.);
+    let width = 1.85 * zoom as f32;
+    let dash_style = match style.dash {
+        scene::EdgeDash::Solid => None,
+        scene::EdgeDash::Dashed => Some(StrokeStyle::new().with_dash_array([8. * zoom as f32, 6. * zoom as f32])),
+        scene::EdgeDash::Dotted => Some(StrokeStyle::new().with_dash_array([1.2 * zoom as f32, 4.5 * zoom as f32])),
+    };
+    let mut out = if let Some(ds) = dash_style {
+        shape.stroke_styled(screen_pts.clone(), false, width, ds, color)
+    } else {
+        shape.stroke_with(screen_pts.clone(), false, width, LineCap::Round, color)
+    };
+    let start_on = edge.from_end() == canvas_schema::End::Arrow;
+    let end_on = edge.to_end() == canvas_schema::End::Arrow;
+    let p_scr = map(b.start);
+    let q_scr = map(b.end);
+    let (start_dir, end_dir) = if let Some(ref pts) = route
+        && pts.len() >= 2
+        && style.shape != scene::EdgeShape::Wavy
+    {
+        let a = (pts[1] - pts[0]).normalized();
+        let last = pts.len() - 1;
+        let c = (pts[last - 1] - pts[last]).normalized();
+        (
+            if a.length() > 1e-4 { a } else { b.from_side.normal() },
+            if c.length() > 1e-4 { c } else { b.to_side.normal() },
+        )
+    } else {
+        (b.from_side.normal(), b.to_side.normal())
+    };
+    if start_on {
+        out = arrow(out, p_scr, start_dir, 10. * zoom, color);
+    }
+    if end_on {
+        out = arrow(out, q_scr, end_dir, 10. * zoom, color);
+    }
+    let mid_world = if let Some(ref pts) = route
+        && style.shape != scene::EdgeShape::Wavy
+    {
+        scene::polyline_midpoint(pts)
+    } else {
+        b.sample(0.5)
+    };
+    (out, map(mid_world))
+}
+
 pub(crate) fn curve(
     s: &State,
     shape: Shape,
@@ -118,6 +196,7 @@ pub(crate) fn curve(
 }
 
 fn edges(s: &State) -> El {
+    let th = s.theme();
     let mut wires = Shape::new();
     let mut tags = Vec::new();
     let sel_ids: Vec<String> = if s.highlight_connected && s.scene.selected_edge().is_none() {
@@ -139,6 +218,7 @@ fn edges(s: &State) -> El {
         .get(s.search_index)
         .filter(|h| s.search_open && h.kind == "edge")
         .map(|h| h.id.as_str());
+    let wire_default = th.dim().mix(th.line(), 0.25);
     for (i, edge) in s.scene.canvas.edges().iter().enumerate() {
         let Some(b) = s.scene.edge(i) else { continue };
         let selected = s.scene.selected_edge() == Some(i);
@@ -148,9 +228,9 @@ fn edges(s: &State) -> El {
                     || conn.incoming_edges.iter().any(|id| id == &edge.id)));
         let dimmed = has_focus && !selected && !focused;
         let base_color = if selected || focused {
-            accent()
+            th.accent()
         } else {
-            tint(edge.color.as_ref(), Color::srgb(0x899d99))
+            tint_with(edge.color.as_ref(), &th.palette, wire_default)
         };
         let color = if dimmed {
             base_color.alpha(0.22)
@@ -164,7 +244,7 @@ fn edges(s: &State) -> El {
                 wires = wires.stroke(
                     route.into_iter().map(q).collect::<Vec<_>>(),
                     glow,
-                    accent().alpha(if selected { 0.16 } else { 0.11 }),
+                    th.accent().alpha(if selected { 0.16 } else { 0.11 }),
                 );
             } else {
                 let path = Path::new().move_to(q(b.start)).cubic_to(
@@ -176,13 +256,16 @@ fn edges(s: &State) -> El {
                     &path,
                     glow,
                     LineCap::Round,
-                    accent().alpha(if selected { 0.16 } else { 0.11 }),
+                    th.accent().alpha(if selected { 0.16 } else { 0.11 }),
                 );
             }
         }
-        let (next, pt) = crate::shapes::edge(s, wires, b, edge, color);
+        let (next, pt) = styled_edge(s, wires, b, edge, color);
         wires = next;
-        if let Some(label) = &edge.label {
+        let editing_this_edge = s.editing_edge.as_ref().is_some_and(|e| e.index == i);
+        if let Some(label) = &edge.label
+            && !editing_this_edge
+        {
             let z = s.camera.zoom() as f32;
             let w = (label.chars().count() as f32 * 12. + 18.) * z;
             tags.push(
@@ -190,12 +273,12 @@ fn edges(s: &State) -> El {
                     .size(w, 22. * z)
                     .center()
                     .radius(8. * z)
-                    .fill(paper())
+                    .fill(th.paper())
                     .border(1., color.alpha(0.32))
                     .child(
                         text(label.clone())
                             .font(TextStyle::new(11.5 * z, 550.))
-                            .color(ink().mix(color, 0.55)),
+                            .color(th.ink().mix(color, 0.55)),
                     ),
             );
         }
@@ -212,6 +295,7 @@ fn edges(s: &State) -> El {
 }
 
 fn node(s: &State, i: usize) -> El {
+    let th = s.theme();
     let n = &s.scene.canvas.nodes()[i];
     let rect = s.screen_rect(i);
     let (w, h) = (rect.width as f32, rect.height as f32);
@@ -232,20 +316,24 @@ fn node(s: &State, i: usize) -> El {
     }
     if s.editing.index != Some(i)
         && !crate::embeds::special(n)
-        && let Some(rendered) = crate::shapes::draw(n, w, h, z)
+        && let Some(rendered) = crate::shapes::draw_with_palette(n, w, h, z, &th.palette)
     {
         return rendered
             .absolute(rect.x as f32, rect.y as f32)
             .key(format!("node-{}", n.id));
     }
-    let color = tint(n.color.as_ref(), if group { accent() } else { outline() });
+    let color = tint_with(
+        n.color.as_ref(),
+        &th.palette,
+        if group { th.accent() } else { th.line() },
+    );
     let hover = s.input.hover.get(&i).map_or(0., |x| x.value()) as f32;
     let edit = s.editing.emphasis.get(&i).map_or(0., |x| x.value()) as f32;
     let active = s.scene.emphasis(i) as f32;
     let normal = if group {
         color.alpha(0.45)
     } else {
-        color.mix(outline(), 0.55)
+        color.mix(th.line(), 0.55)
     };
     let radius = if group { 19. * z } else { 14. * z };
     let mut frame = el()
@@ -256,9 +344,9 @@ fn node(s: &State, i: usize) -> El {
         .fill(if group {
             color.alpha(0.075)
         } else if n.color.is_some() {
-            Color::WHITE.mix(color, 0.077)
+            th.card().mix(color, 0.077)
         } else {
-            Color::WHITE
+            th.card()
         });
     // 不透明的 PDF 页面和媒体可能覆盖底层描边。最后独立合成四边，不缩放或裁掉内容。
     let search_current = s.search_open
@@ -270,11 +358,11 @@ fn node(s: &State, i: usize) -> El {
             .iter()
             .any(|h| h.kind == "node" && h.id == n.id);
     let border_color = if search_current || s.scene.mindmap_collapsed(i) {
-        accent()
+        th.accent()
     } else if search_hit {
         Color::srgb(0xbf713d)
     } else {
-        normal.mix(accent(), (active + hover * 0.34).min(1.))
+        normal.mix(th.accent(), (active + hover * 0.34).min(1.))
     };
     let border = el().absolute(0., 0.).size(w, h).radius(radius).border(
         1. + active
@@ -292,7 +380,7 @@ fn node(s: &State, i: usize) -> El {
         frame = frame.shadow(
             3. + hover * 4.,
             10. + hover * 10.,
-            ink().alpha(0.09 + hover * 0.06),
+            th.ink().alpha(0.09 + hover * 0.06),
         );
     }
     let inset = |content: El| el().size(w, h).clip_rounded(radius).child(content);
@@ -308,13 +396,13 @@ fn node(s: &State, i: usize) -> El {
             .px(12. * z)
             .gap(7. * z)
             .items_center()
-            .child(icon(glyph, 15. * z).color(accent()))
+            .child(icon(glyph, 15. * z).color(th.accent()))
             .child(
                 text(title)
                     .max_w((w - 34. * z).max(20.))
                     .truncate()
                     .font(TextStyle::new(13.5 * z, 580.))
-                    .color(ink()),
+                    .color(th.ink()),
             );
         return frame.child(inset(bar)).child(border);
     }
@@ -350,12 +438,13 @@ fn node(s: &State, i: usize) -> El {
                 );
             }
             let title = label.as_deref().unwrap_or("分组");
-            let chevron = if s.scene.collapsed(i) {
+            let folded = s.scene.collapsed(i);
+            let chevron = if folded {
                 &icons::RIGHT
             } else {
                 &icons::DOWN
             };
-            let header = row()
+            let mut header = row()
                 .absolute(14. * z, 9. * z)
                 .h(27. * z)
                 .gap(7. * z)
@@ -364,8 +453,25 @@ fn node(s: &State, i: usize) -> El {
                 .child(
                     text(title.to_owned())
                         .font(TextStyle::new(14.5 * z, 600.))
-                        .color(ink().mix(color, 0.5)),
+                        .color(th.ink().mix(color, 0.5)),
                 );
+            if folded {
+                let count = s.scene.group_folded_count(i);
+                if count > 0 {
+                    header = header.child(
+                        el().h(18. * z)
+                            .px(6. * z)
+                            .radius(9. * z)
+                            .fill(th.accent().alpha(0.14))
+                            .center()
+                            .child(
+                                text(format!("{count} 项"))
+                                    .font(TextStyle::new(11. * z, 600.))
+                                    .color(th.accent()),
+                            ),
+                    );
+                }
+            }
             frame.child(header)
         }
         NodeKind::Text { .. } | NodeKind::File { .. } if s.source(i).is_some() => {
@@ -376,11 +482,11 @@ fn node(s: &State, i: usize) -> El {
                         .size(49. * z, 22. * z)
                         .radius(6. * z)
                         .center()
-                        .fill(paper())
+                        .fill(th.paper())
                         .child(
                             text("YAML")
                                 .font(TextStyle::new(11. * z, 550.).mono())
-                                .color(accent()),
+                                .color(th.accent()),
                         ),
                 );
             }
@@ -409,9 +515,9 @@ fn node(s: &State, i: usize) -> El {
                 .child(
                     el().size(39. * z, 39. * z)
                         .radius(11. * z)
-                        .fill(Color::srgb(0xe5efec))
+                        .fill(th.hover())
                         .center()
-                        .child(icon(&icons::LINK, 22. * z).color(accent())),
+                        .child(icon(&icons::LINK, 22. * z).color(th.accent())),
                 )
                 .child(
                     col()
@@ -421,13 +527,13 @@ fn node(s: &State, i: usize) -> El {
                         .child(
                             text(domain.to_owned())
                                 .font(TextStyle::new(16. * z, 600.))
-                                .color(ink())
+                                .color(th.ink())
                                 .truncate(),
                         )
                         .child(
                             text(url.clone())
                                 .font(TextStyle::new(12. * z, 400.))
-                                .color(muted())
+                                .color(th.dim())
                                 .truncate_middle(),
                         ),
                 );
@@ -509,7 +615,7 @@ pub(crate) fn drawing_card(
 fn overlay(s: &State) -> El {
     let mut layer = Shape::new();
     let zoom = s.camera.zoom();
-    let active = accent();
+    let active = s.theme().accent();
     if let Some(rect) = s.scene.marquee() {
         let p = s.camera.world_to_screen(Point::new(rect.x, rect.y));
         let q = p + Point::new(rect.width, rect.height) * zoom;
@@ -535,21 +641,103 @@ fn overlay(s: &State) -> El {
                 active,
             );
     }
-    for (vertical, axis, from, to) in s.scene.guides() {
+    for guide in s.scene.guides_detailed() {
         let screen = |v| {
-            xy(s.camera.world_to_screen(if vertical {
-                Point::new(axis, v)
+            xy(s.camera.world_to_screen(if guide.vertical {
+                Point::new(guide.axis, v)
             } else {
-                Point::new(v, axis)
+                Point::new(v, guide.axis)
             }))
         };
+        let color = match guide.kind {
+            scene::GuideKind::Center => Color::srgb(0x2898e0).alpha(0.95),
+            scene::GuideKind::Edge => Color::srgb(0x9971ce).alpha(0.9),
+            scene::GuideKind::Grid => active.alpha(0.85),
+        };
         layer = layer.line(
-            screen(from - 7. / zoom),
-            screen(to + 7. / zoom),
-            1.3,
+            screen(guide.start - 7. / zoom),
+            screen(guide.end + 7. / zoom),
+            if guide.kind == scene::GuideKind::Center {
+                1.6
+            } else {
+                1.3
+            },
             LineCap::Round,
-            Color::srgb(0x9971ce).alpha(0.9),
+            color,
         );
+        if guide.kind == scene::GuideKind::Center
+            && let Some(focus) = s.scene.moving_focus_index()
+        {
+            let c = s.scene.rect(focus).center();
+            let pt = xy(s.camera.world_to_screen(if guide.vertical {
+                Point::new(guide.axis, c.y)
+            } else {
+                Point::new(c.x, guide.axis)
+            }));
+            layer = layer
+                .line(pt, pt, 7.5, LineCap::Round, color)
+                .line(pt, pt, 4.0, LineCap::Round, Color::WHITE);
+        }
+    }
+    let danger = Color::srgb(0xae4e42);
+    let cut_edges: &[usize] = if let Some(al) = &s.drag_link.auto_link {
+        &al.replace_edges
+    } else {
+        &s.drag_link.detach_edges
+    };
+    for &ei in cut_edges {
+        if let Some(b) = s.scene.edge(ei) {
+            layer = curve(s, layer, b, false, true, danger);
+        }
+    }
+    let mut drag_badge: Option<(String, Color, Point)> = None;
+    if let Some(al) = &s.drag_link.auto_link
+        && al.target_idx < s.scene.canvas.nodes().len()
+        && al.moving_idx < s.scene.canvas.nodes().len()
+    {
+        let sr = s.scene.rect(al.target_idx);
+        let dr = s.scene.rect(al.moving_idx);
+        let b = Bezier::between(sr, Some(al.from_side), dr, Some(al.to_side));
+        let tr = s.screen_rect(al.target_idx);
+        layer = layer
+            .rect(
+                [tr.x as f32, tr.y as f32, tr.width as f32, tr.height as f32],
+                active.alpha(0.11),
+            )
+            .stroke(
+                vec![
+                    [tr.x as f32, tr.y as f32],
+                    [(tr.x + tr.width) as f32, tr.y as f32],
+                    [(tr.x + tr.width) as f32, (tr.y + tr.height) as f32],
+                    [tr.x as f32, (tr.y + tr.height) as f32],
+                    [tr.x as f32, tr.y as f32],
+                ],
+                2.0,
+                active,
+            );
+        layer = curve(s, layer, b, false, true, active);
+        let label = if al.replace_edges.is_empty() {
+            format!("松手连接到 {}", al.title)
+        } else {
+            format!("松手改接到 {}", al.title)
+        };
+        let top = s
+            .camera
+            .world_to_screen(Point::new(dr.x + dr.width * 0.5, dr.y));
+        drag_badge = Some((label, active, top));
+    } else if !s.drag_link.detach_edges.is_empty()
+        && let Some(focus) = s.scene.moving_focus_index()
+    {
+        let dr = s.scene.rect(focus);
+        let label = if s.drag_link.detach_mindmap {
+            "松手脱离父节点".into()
+        } else {
+            format!("松手断开 {} 条连线", s.drag_link.detach_edges.len())
+        };
+        let top = s
+            .camera
+            .world_to_screen(Point::new(dr.x + dr.width * 0.5, dr.y));
+        drag_badge = Some((label, danger, top));
     }
     let draft = s.scene.preview();
     if let Some(b) = draft {
@@ -575,16 +763,30 @@ fn overlay(s: &State) -> El {
             .line(tip, tip, 11., LineCap::Round, active)
             .line(tip, tip, 6.5, LineCap::Round, Color::WHITE);
     }
+    let show_hover_ports = s.input.tool == crate::state::Tool::Select
+        && !s.input.space
+        && !s.scene.dragging()
+        && draft.is_none();
     for i in 0..s.scene.canvas.nodes().len() {
         if !s.visible(i) || s.editing.index == Some(i) {
             continue;
         }
         let highlight = s.scene.emphasis(i) as f32;
-        if highlight <= 0. && draft.is_none() {
+        let hovered_only = show_hover_ports && highlight <= 0. && s.input.hovered == Some(i);
+        if highlight <= 0. && draft.is_none() && !hovered_only {
             continue;
         }
         let rect = s.screen_rect(i);
-        let amplitude = if draft.is_some() { 1. } else { highlight };
+        let amplitude = if draft.is_some() || hovered_only {
+            1.
+        } else {
+            highlight
+        };
+        let stroke_color = if hovered_only {
+            active.alpha(0.82)
+        } else {
+            active
+        };
         for side in Side::ALL {
             let p = xy(rect.anchor(side));
             let magnet = s.scene.anchor_emphasis(i, side) as f32;
@@ -599,7 +801,7 @@ fn overlay(s: &State) -> El {
                 );
             }
             layer = layer
-                .line(p, p, size + 2.5 * amplitude, LineCap::Round, active)
+                .line(p, p, size + 2.5 * amplitude, LineCap::Round, stroke_color)
                 .line(
                     p,
                     p,
@@ -615,20 +817,39 @@ fn overlay(s: &State) -> El {
             layer = layer.rounded_rect([x - d / 2., y - d / 2., d, d], 2., active);
         }
     }
-    canvas(layer)
+    let mut overlay_el = canvas(layer)
         .absolute(0., 0.)
         .key("handles")
         .w_full()
-        .h_full()
+        .h_full();
+    if let Some((label, color, top)) = drag_badge {
+        let w = (label.chars().count() as f32 * 12. + 22.).max(118.);
+        overlay_el = overlay_el.child(
+            el().key("drag-link-badge")
+                .absolute((top.x as f32 - w * 0.5).max(8.), (top.y as f32 - 32.).max(8.))
+                .size(w, 24.)
+                .radius(8.)
+                .fill(color)
+                .center()
+                .child(
+                    text(label)
+                        .font(TextStyle::new(12., 600.))
+                        .color(Color::WHITE)
+                        .truncate(),
+                ),
+        );
+    }
+    overlay_el
 }
 
 pub fn viewport(s: &State, active: bool) -> El {
+    let th = s.theme();
     let mut stage = el()
         .key("viewport")
         .w_full()
         .h_full()
         .clip_soft(0.)
-        .fill(paper())
+        .fill(th.paper())
         .child(grid(s))
         .child(edges(s));
     // 遵循文档原始 z 顺序。媒体和普通节点只按视口相交性判断，不因投影尺寸小而剔除。
@@ -642,9 +863,13 @@ pub fn viewport(s: &State, active: bool) -> El {
             .camera
             .world_to_screen(Point::new(node.x as f64, node.y as f64));
         let z = s.camera.zoom() as f32;
-        if let Some(shape) =
-            crate::shapes::draw(&node, node.width as f32 * z, node.height as f32 * z, z)
-        {
+        if let Some(shape) = crate::shapes::draw_with_palette(
+            &node,
+            node.width as f32 * z,
+            node.height as f32 * z,
+            z,
+            &th.palette,
+        ) {
             stage = stage.child(shape.absolute(p.x as f32, p.y as f32).opacity(0.8));
         }
     }
@@ -865,20 +1090,20 @@ fn mindmap_toggles(s: &State) -> El {
         for &side in sides {
             let (bx, by) = match side {
                 canvas_schema::Side::Right => (
-                    rect.x as f32 + rect.width as f32 + 2.,
+                    rect.x as f32 + rect.width as f32 + 10.,
                     rect.y as f32 + rect.height as f32 * 0.5 - pill_h * 0.5,
                 ),
                 canvas_schema::Side::Left => (
-                    rect.x as f32 - pill_w - 2.,
+                    rect.x as f32 - pill_w - 10.,
                     rect.y as f32 + rect.height as f32 * 0.5 - pill_h * 0.5,
                 ),
                 canvas_schema::Side::Bottom => (
                     rect.x as f32 + rect.width as f32 * 0.5 - pill_w * 0.5,
-                    rect.y as f32 + rect.height as f32 + 2.,
+                    rect.y as f32 + rect.height as f32 + 10.,
                 ),
                 canvas_schema::Side::Top => (
                     rect.x as f32 + rect.width as f32 * 0.5 - pill_w * 0.5,
-                    rect.y as f32 - pill_h - 2.,
+                    rect.y as f32 - pill_h - 10.,
                 ),
             };
             layer = layer.child(
@@ -894,13 +1119,21 @@ fn mindmap_toggles(s: &State) -> El {
                     .radius(10.)
                     .center()
                     .cursor(rune::Cursor::Pointer)
-                    .fill(if collapsed { accent() } else { Color::WHITE })
-                    .border(1.4, accent())
+                    .fill(if collapsed {
+                        s.theme().accent()
+                    } else {
+                        s.theme().card()
+                    })
+                    .border(1.4, s.theme().accent())
                     .on_press(move |s: &mut State| s.mindmap_toggle_collapse_at(i))
                     .child(
                         text(label.clone())
                             .font(TextStyle::new(11., 700.))
-                            .color(if collapsed { Color::WHITE } else { accent() }),
+                            .color(if collapsed {
+                                Color::WHITE
+                            } else {
+                                s.theme().accent()
+                            }),
                     ),
             );
         }

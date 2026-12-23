@@ -3,7 +3,7 @@ use canvas_schema::{Canvas, Node, NodeKind};
 
 use crate::{
     Change, Scene, SnapSettings, hit,
-    snap::{self, Axis, Guide},
+    snap::{self, Axis, GuideKind, GuideLine},
 };
 
 const MIN_SIZE: i64 = 32;
@@ -57,17 +57,19 @@ impl Pose {
 
 pub(super) struct Transform {
     pub initial: Vec<Pose>,
-    pub guides: [Option<Guide>; 2],
-    focus: Pose,
+    base_initial: Vec<Pose>,
+    pub guides: [Vec<GuideLine>; 2],
+    pub focus: Pose,
     footprint: Rect,
     targets: Option<Box<[Axis; 2]>>,
     resize: bool,
     minimum: i64,
     snap: [Spring; 2],
+    last_axes: [i64; 2],
 }
 
 impl Scene {
-    /// 当前是否处于节点平移手势，若是则返回所有参与平移的节点索引（含组内成员）。
+    /// 当前是否处于节点平移手势，若是则返回所有参与平移的节点索引（含组内成员及脑图子树）。
     pub fn moving_node_indices(&self) -> Option<Vec<usize>> {
         let drag = self.gesture.as_ref()?;
         match &drag.action {
@@ -76,6 +78,28 @@ impl Scene {
             }
             _ => None,
         }
+    }
+
+    /// 返回当前平移手势的主节点索引。
+    pub fn moving_focus_index(&self) -> Option<usize> {
+        let drag = self.gesture.as_ref()?;
+        match &drag.action {
+            crate::Action::Transform(t) if !t.resize => Some(t.focus.index),
+            _ => None,
+        }
+    }
+
+    /// 脑图模式下按住拖动修饰键时动态附加/撤销随行子树节点，确保松开修饰键后额外节点无损复位。
+    pub fn set_drag_extra_nodes(&mut self, extra: &[usize]) {
+        let Some(mut drag) = self.gesture.take() else {
+            return;
+        };
+        if let crate::Action::Transform(t) = &mut drag.action
+            && !t.resize
+        {
+            t.set_extra_nodes(self, extra);
+        }
+        self.gesture = Some(drag);
     }
 
     /// 一次提交排列引擎给出的绝对位置和尺寸。调用方已计算组内成员的位移，
@@ -163,8 +187,10 @@ impl Transform {
                 .reduce(snap::union)
                 .unwrap_or_else(|| bounds(&nodes[index]))
         };
+        let base_initial = initial.clone();
         Self {
             initial,
+            base_initial,
             focus,
             footprint,
             targets: None,
@@ -174,8 +200,52 @@ impl Transform {
             } else {
                 MIN_SIZE
             },
-            guides: [None; 2],
+            guides: [Vec::new(), Vec::new()],
             snap: [Spring::with_rate(0.0, 48.0); 2],
+            last_axes: [0, 0],
+        }
+    }
+
+    pub fn set_extra_nodes(&mut self, scene: &mut Scene, extra: &[usize]) {
+        let mut desired: Vec<usize> = self.base_initial.iter().map(|p| p.index).collect();
+        for &idx in extra {
+            if idx < scene.canvas.nodes().len() && !desired.contains(&idx) {
+                desired.push(idx);
+            }
+        }
+        desired.sort_unstable();
+        if self.initial.len() == desired.len()
+            && self
+                .initial
+                .iter()
+                .zip(&desired)
+                .all(|(p, &idx)| p.index == idx)
+        {
+            return;
+        }
+        // 先还原旧集合中的节点到初始位，再重建新集合并按最近一次位移应用，保证不产生累积漂移。
+        for pose in &self.initial {
+            let n = &mut scene.canvas.nodes_mut()[pose.index];
+            n.x = pose.x;
+            n.y = pose.y;
+        }
+        let nodes = scene.canvas.nodes();
+        self.initial = desired
+            .into_iter()
+            .map(|i| Pose::capture(i, &nodes[i]))
+            .collect();
+        self.footprint = self
+            .initial
+            .iter()
+            .filter(|pose| !scene.hidden(pose.index))
+            .map(|pose| scene.visual_bounds(pose.index))
+            .reduce(snap::union)
+            .unwrap_or_else(|| bounds(&nodes[self.focus.index]));
+        self.targets = None;
+        for pose in &self.initial {
+            let n = &mut scene.canvas.nodes_mut()[pose.index];
+            n.x = pose.x.saturating_add(self.last_axes[0]);
+            n.y = pose.y.saturating_add(self.last_axes[1]);
         }
     }
 
@@ -214,9 +284,10 @@ impl Transform {
         let step = settings.grid_size as f64;
         let grid = snap_to_grid(raw, step, (5.0 / zoom).min(step * 0.45));
         let proposed = self.displaced(delta);
-        let mut lines = [None; 2];
+        let mut object_hit = [false; 2];
         let mut grid_guides = [None; 2];
         let mut axes = [0_i64; 2];
+        let mut limited_axes = [false; 2];
         for (i, (distance, snapped, unsnapped, size)) in [
             (delta.x, grid.x, raw.x, p.width),
             (delta.y, grid.y, raw.y, p.height),
@@ -243,26 +314,25 @@ impl Transform {
                 };
                 let center = proposed.center();
                 let cross = if i == 0 { center.y } else { center.x };
-                if let Some((offset, line)) =
+                if let Some((offset, _, _)) =
                     targets[i].nearest(span, cross, self.resize, tolerance)
                 {
                     // 明确的对象对齐优先于网格，参考线开关不改变吸附结果。
                     if settings.snap_objects && active {
                         correction = offset;
                     }
-                    lines[i] = Some(line);
+                    object_hit[i] = true;
                 }
             }
             let amount = (distance + correction).round() as i64;
             let limited = self.resize && size.saturating_add(amount) < self.minimum && amount != 0;
+            limited_axes[i] = limited;
             axes[i] = if limited {
                 self.minimum.saturating_sub(size)
             } else {
                 amount
             };
-            if limited {
-                lines[i] = None;
-            } else if on_grid {
+            if !limited && on_grid && !object_hit[i] {
                 grid_guides[i] = Some(snapped);
             }
             if limited || !active || (!settings.grid_snap && !settings.snap_objects) {
@@ -271,17 +341,58 @@ impl Transform {
                 self.snap[i].set_target(correction);
             }
         }
+        self.last_axes = axes;
         let moved = self.displaced(Point::new(axes[0] as f64, axes[1] as f64));
         self.guides = std::array::from_fn(|i| {
-            if !settings.smart_guides {
-                return None;
+            let mut out = Vec::new();
+            if !settings.smart_guides || limited_axes[i] {
+                return out;
             }
             let vertical = i == 0;
-            if let Some(line) = lines[i] {
-                return Some(line.segment(vertical, moved));
+            let distance = if vertical { delta.x } else { delta.y };
+            let active = distance.abs() >= 0.5;
+            if aligning && let Some(targets) = &self.targets {
+                let span = snap::interval(moved, vertical);
+                let center = moved.center();
+                let cross = if vertical { center.y } else { center.x };
+                let tol = settings.guide_tolerance as f64 / zoom;
+                let edge_tol = if active { tol } else { 1e-6 };
+                let center_tol = if active { tol.max(0.501) } else { 0.501 };
+                let edge = targets[i].nearest_edge(span, cross, self.resize, edge_tol);
+                let ctr = targets[i].nearest_center(span, cross, self.resize, center_tol);
+                match (edge, ctr) {
+                    (Some((ed, el)), Some((cd, cl))) => {
+                        let edge_first = ed.abs() <= cd.abs();
+                        if edge_first {
+                            out.push(el.segment(vertical, moved, GuideKind::Edge));
+                            if cd.abs() <= 0.501 {
+                                out.push(cl.segment(vertical, moved, GuideKind::Center));
+                            }
+                        } else {
+                            out.push(cl.segment(vertical, moved, GuideKind::Center));
+                            if ed.abs() <= 0.501 {
+                                out.push(el.segment(vertical, moved, GuideKind::Edge));
+                            }
+                        }
+                    }
+                    (Some((_, el)), None) => out.push(el.segment(vertical, moved, GuideKind::Edge)),
+                    (None, Some((_, cl))) => {
+                        out.push(cl.segment(vertical, moved, GuideKind::Center))
+                    }
+                    (None, None) => {}
+                }
             }
-            let [start, end] = snap::interval(moved, !vertical);
-            Some((vertical, grid_guides[i]?, start, end))
+            if out.is_empty() && let Some(at) = grid_guides[i] {
+                let [start, end] = snap::interval(moved, !vertical);
+                out.push(GuideLine {
+                    vertical,
+                    axis: at,
+                    start,
+                    end,
+                    kind: GuideKind::Grid,
+                });
+            }
+            out
         });
         for pose in &self.initial {
             let n = &mut scene.canvas.nodes_mut()[pose.index];

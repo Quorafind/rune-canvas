@@ -42,7 +42,7 @@ impl Command {
             Self::Arrange => s.arrange_open = true,
             Self::Contents => s.select_contents(),
             Self::Ungroup => s.ungroup_selection(),
-            Self::Fold(index) => s.scene.toggle_group(index),
+            Self::Fold(index) => s.toggle_group_fold(index),
             Self::OpenLink(index) => {
                 if let Some(NodeKind::Link { url }) =
                     s.scene.canvas.nodes().get(index).map(|n| &n.kind)
@@ -150,9 +150,71 @@ fn items(s: &State) -> Vec<Item> {
         .selected_edge()
         .and_then(|i| s.scene.canvas.edges().get(i))
     {
+        let style = scene::EdgeStyle::of(edge);
         return vec![
             item("context-edit", "编辑连线标签…", &icons::EDIT, "Enter", Edit),
             palette,
+            item(
+                "context-edge-curve",
+                if style.shape == scene::EdgeShape::Curve {
+                    "✓ 曲线"
+                } else {
+                    "曲线"
+                },
+                &icons::EDGE_CURVE,
+                "",
+                EdgeShape(scene::EdgeShape::Curve),
+            )
+            .separated(),
+            item(
+                "context-edge-straight",
+                if style.shape == scene::EdgeShape::Straight {
+                    "✓ 直线"
+                } else {
+                    "直线"
+                },
+                &icons::EDGE_STRAIGHT,
+                "",
+                EdgeShape(scene::EdgeShape::Straight),
+            ),
+            item(
+                "context-edge-elbow",
+                if style.shape == scene::EdgeShape::Elbow {
+                    "✓ 折线"
+                } else {
+                    "折线"
+                },
+                &icons::EDGE_ELBOW,
+                "",
+                EdgeShape(scene::EdgeShape::Elbow),
+            ),
+            item(
+                "context-edge-wavy",
+                if style.shape == scene::EdgeShape::Wavy {
+                    "✓ 波浪线"
+                } else {
+                    "波浪线"
+                },
+                &icons::EDGE_WAVY,
+                "",
+                EdgeShape(scene::EdgeShape::Wavy),
+            ),
+            item(
+                "context-edge-dash",
+                match style.dash {
+                    scene::EdgeDash::Solid => "切换线型（当前：实线）",
+                    scene::EdgeDash::Dashed => "切换线型（当前：虚线）",
+                    scene::EdgeDash::Dotted => "切换线型（当前：点线）",
+                },
+                match style.dash {
+                    scene::EdgeDash::Solid => &icons::EDGE_SOLID,
+                    scene::EdgeDash::Dashed => &icons::EDGE_DASHED,
+                    scene::EdgeDash::Dotted => &icons::EDGE_DOTTED,
+                },
+                "",
+                EdgeDash(None),
+            )
+            .separated(),
             item(
                 "context-arrow-start",
                 if edge.from_end() == End::Arrow {
@@ -226,6 +288,29 @@ fn items(s: &State) -> Vec<Item> {
                 .separated(),
             );
         }
+        entries.push(
+            item(
+                "context-layers",
+                if s.layers_open {
+                    "收起图层面板"
+                } else {
+                    "图层与分层面板"
+                },
+                &icons::LAYERS,
+                "Alt+L",
+                ToggleLayers,
+            )
+            .separated(),
+        );
+        if s.hidden_layer_count() > 0 {
+            entries.push(item(
+                "context-show-all-hidden",
+                "显示全部隐藏图层",
+                &icons::EYE,
+                "",
+                ShowAllHidden,
+            ));
+        }
         entries.extend([
             item(
                 "context-search",
@@ -233,8 +318,7 @@ fn items(s: &State) -> Vec<Item> {
                 &icons::SEARCH,
                 "Ctrl+F",
                 Search,
-            )
-            .separated(),
+            ),
             item(
                 "context-auto-link",
                 "按双链自动连线",
@@ -433,16 +517,50 @@ fn items(s: &State) -> Vec<Item> {
             "Ctrl+Shift+G",
             Command::Ungroup,
         ));
-    } else if multi {
+    } else if s.ink.has_grouped_selection() {
+        entries.push(item(
+            "context-ungroup",
+            "拆散笔迹组合",
+            &icons::UNGROUP,
+            "Ctrl+Shift+G",
+            Command::Ungroup,
+        ));
+    }
+    if first.is_none() && s.ink.can_group_selection() {
         entries.push(item(
             "context-group",
-            "将所选节点编组",
+            "将所选笔迹组合为一幅图",
+            &icons::GROUP,
+            "Ctrl+G",
+            GroupSelection,
+        ));
+    }
+    if first.is_none() && has_ink {
+        entries.push(item(
+            "context-group-frame",
+            "用画布分组框住笔迹",
+            &icons::GROUP,
+            "",
+            GroupFrame,
+        ));
+    } else if multi || (first.is_some() && has_ink) {
+        entries.push(item(
+            "context-group",
+            "将所选对象编组",
             &icons::GROUP,
             "Ctrl+G",
             GroupSelection,
         ));
     }
     entries.extend([
+        item(
+            "context-hide",
+            "隐藏所选图层",
+            &icons::EYE_OFF,
+            "",
+            HideSelection,
+        )
+        .separated(),
         item("context-copy", "复制", &icons::COPY, "Ctrl+C", Copy).separated(),
         item(
             "context-duplicate",
@@ -465,7 +583,7 @@ const BORDER: f32 = 8.;
 fn placement(at: Point, w: f32, h: f32, entries: &[Item]) -> (Rect, f32) {
     let width = 254_f32.min((w - 2. * BORDER).max(1.));
     let fixed = 2. * PAD + DIVIDER * entries.iter().filter(|item| item.section).count() as f32;
-    let line = ((h - 2. * BORDER - fixed) / entries.len() as f32).clamp(1., 31.);
+    let line = ((h - 2. * BORDER - fixed) / entries.len() as f32).clamp(1., 29.);
     let height = fixed + line * entries.len() as f32;
     // 靠近右侧或下侧时，菜单向触发点另一侧展开。
     let axis = |value: f64, size: f32, total: f32| {

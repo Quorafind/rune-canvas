@@ -78,6 +78,56 @@
 }
 .rc-studio .rc-quick-settings .rc-qs-group {padding:9px 0}
 .rc-studio .rc-quick-settings .rc-qs-group + .rc-qs-group {border-top:1px solid var(--qs-line)}
+.rc-studio.rc-studio[data-rc-theme] .rc-quick-settings {
+  --qs-surface:var(--rc-card);
+  --qs-ink:var(--rc-ink);
+  --qs-muted:var(--rc-dim);
+  --qs-line:var(--rc-line);
+  --qs-soft:var(--rc-paper);
+  --qs-hover:var(--rc-hover);
+  --qs-active:var(--rc-accent);
+}
+.rc-studio .rc-qs-theme-meta {
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:2px 4px 6px;font-size:11.5px;color:var(--qs-muted);
+}
+.rc-studio .rc-qs-theme-badge {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rc-studio .rc-qs-theme-follow {
+  padding:2px 8px;height:22px;border-radius:6px;border:1px solid var(--qs-line);
+  background:var(--qs-soft);color:var(--qs-active);font-size:11px;font-weight:560;cursor:pointer;
+}
+.rc-studio .rc-qs-theme-follow:hover {background:var(--qs-hover)}
+.rc-studio .rc-qs-theme-grid {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:2px 2px 4px;
+}
+.rc-studio .rc-qs-theme-card {
+  display:flex;flex-direction:column;align-items:stretch;gap:5px;padding:6px;
+  border-radius:10px;border:1.5px solid var(--qs-line);background:var(--qs-surface);
+  color:var(--qs-ink);text-align:left;cursor:pointer;transition:border-color .14s,transform .14s,background .14s;
+}
+.rc-studio .rc-qs-theme-card:hover {border-color:var(--qs-active);background:var(--qs-hover)}
+.rc-studio .rc-qs-theme-card[aria-pressed=true] {
+  border-color:var(--qs-active);box-shadow:0 0 0 1px var(--qs-active);
+}
+.rc-studio .rc-qs-theme-preview {
+  display:flex;flex-direction:column;gap:5px;padding:6px;border-radius:7px;
+  border:1px solid var(--qs-line);
+}
+.rc-studio .rc-qs-theme-cardbar {
+  display:flex;align-items:center;height:13px;padding:0 4px;border-radius:4px;border:1px solid transparent;
+}
+.rc-studio .rc-qs-theme-accent {
+  width:18px;height:5px;border-radius:3px;display:block;
+}
+.rc-studio .rc-qs-theme-dots {
+  display:flex;align-items:center;justify-content:space-between;gap:3px;padding:0 1px;
+}
+.rc-studio .rc-qs-theme-dot {
+  width:9px;height:9px;border-radius:50%;display:block;box-shadow:inset 0 0 0 1px rgba(0,0,0,.1);
+}
+.rc-studio .rc-qs-theme-name {
+  font-size:11.5px;font-weight:560;padding:0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
 .rc-studio .rc-quick-settings .rc-qs-label {
   display:flex;
   align-items:center;

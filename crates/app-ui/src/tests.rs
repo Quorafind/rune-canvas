@@ -866,3 +866,488 @@ fn history_records_saves_restores_with_backup_and_preserves_markdown_notes() {
     click(&mut rt, "history-clear");
     assert!(rt.state.history_entries.is_empty());
 }
+
+#[test]
+fn palette_closes_on_blank_press_and_edit_enter_mode_cycles_cleanly() {
+    let (_dir, mut rt) = ready();
+    // 1. 展开颜色与笔触面板后点击画布空白处自动关闭
+    click(&mut rt, "palette");
+    assert!(rt.state.palette_open);
+    tap_at(&mut rt, 12., 12.);
+    assert!(!rt.state.palette_open, "点击画布空白处应自动关闭颜色与笔触面板");
+
+    // 2. 编辑 Enter 键位模式切换：默认换行 -> 脑图模式结束 -> 始终结束 -> 恢复换行
+    assert_eq!(rt.state.edit_enter_mode, crate::state::EditEnterMode::Newline);
+    assert!(!rt.state.should_enter_finish());
+    rt.state.cycle_edit_enter_mode();
+    assert_eq!(
+        rt.state.edit_enter_mode,
+        crate::state::EditEnterMode::MindmapFinish
+    );
+    assert!(!rt.state.should_enter_finish());
+    rt.state.mindmap_set_mode(true);
+    assert!(rt.state.should_enter_finish());
+    rt.state.mindmap_set_mode(false);
+    assert!(!rt.state.should_enter_finish());
+    rt.state.cycle_edit_enter_mode();
+    assert_eq!(rt.state.edit_enter_mode, crate::state::EditEnterMode::Finish);
+    assert!(rt.state.should_enter_finish());
+
+    // 3. 脑图模式拖动断父边带子树 & Ctrl/Cmd 自动连线到附近节点
+    let mut canvas = canvas_schema::Canvas::default();
+    canvas.nodes_mut().extend([
+        canvas_schema::Node::new(
+            "root",
+            0,
+            0,
+            100,
+            60,
+            canvas_schema::NodeKind::Text { text: "根".into() },
+        ),
+        canvas_schema::Node::new(
+            "branch",
+            180,
+            0,
+            100,
+            60,
+            canvas_schema::NodeKind::Text {
+                text: "分支".into(),
+            },
+        ),
+        canvas_schema::Node::new(
+            "leaf",
+            360,
+            0,
+            100,
+            60,
+            canvas_schema::NodeKind::Text {
+                text: "叶子".into(),
+            },
+        ),
+        canvas_schema::Node::new(
+            "other",
+            0,
+            220,
+            100,
+            60,
+            canvas_schema::NodeKind::Text {
+                text: "新目标".into(),
+            },
+        ),
+    ]);
+    canvas.edges_mut().extend([
+        canvas_schema::Edge::new("e1", "root", "branch"),
+        canvas_schema::Edge::new("e2", "branch", "leaf"),
+    ]);
+    rt.state.scene = scene::Scene::new(canvas);
+    rt.state.scene.snap.grid_snap = false;
+    rt.state.mindmap_set_mode(true);
+    rt.state.camera = animation::Camera::default();
+    rt.state.scene.select(1);
+    rt.state.scene.down(Point::new(220., 30.), 1., false);
+    rt.state.scene.move_to(Point::new(220., 130.), 1.);
+    rt.state.update_drag_link(true, false, false, true);
+    assert_eq!(rt.state.drag_link.detach_edges, vec![0]);
+    assert!(rt.state.drag_link.detach_mindmap);
+    assert_eq!(rt.state.scene.canvas.nodes()[2].y, 100);
+
+    // 切换到 Ctrl/Cmd 拖动靠近 other，自动改接父节点并继续带走子树
+    rt.state.scene.move_to(Point::new(190., 250.), 1.);
+    rt.state.update_drag_link(false, true, false, true);
+    let al = rt.state.drag_link.auto_link.as_ref().unwrap();
+    assert_eq!(al.target_idx, 3);
+    assert_eq!(al.replace_edges, vec![0]);
+    let (rem, add) = rt.state.drag_link_edge_edits();
+    assert!(rt.state.scene.up_with_edges(Point::new(190., 250.), 1., rem, add));
+    assert_eq!(rt.state.scene.canvas.edges().len(), 2);
+    assert!(
+        rt.state
+            .scene
+            .canvas
+            .edges()
+            .iter()
+            .any(|e| e.from_node == "other" && e.to_node == "branch")
+    );
+    assert!(
+        rt.state
+            .scene
+            .canvas
+            .edges()
+            .iter()
+            .any(|e| e.from_node == "branch" && e.to_node == "leaf")
+    );
+}
+
+#[test]
+fn board_color_theme_persists_undoes_and_recolors_presets() {
+    use crate::state::Action;
+    use crate::themes::{BOARD_THEME_KEY, ThemeId};
+
+    let (_dir, mut rt) = ready();
+    assert_eq!(rt.state.board_theme(), None);
+    assert_eq!(rt.state.active_theme_id(), ThemeId::Default);
+
+    // 添加带预设色 "1" 的节点，确认换肤不篡改源文件中的 "1" 色号，只改变渲染色板
+    let mut canvas = canvas_schema::Canvas::default();
+    let mut card = canvas_schema::Node::new(
+        "n1",
+        0,
+        0,
+        200,
+        120,
+        canvas_schema::NodeKind::Text {
+            text: "主题测试".into(),
+        },
+    );
+    card.color = Some("1".parse().unwrap());
+    canvas.nodes_mut().push(card);
+    rt.state.scene = scene::Scene::new(canvas);
+
+    // 切换为画布专属「工程蓝图」主题
+    rt.state.set_board_theme(Some(ThemeId::Blueprint));
+    assert_eq!(rt.state.board_theme(), Some(ThemeId::Blueprint));
+    assert_eq!(rt.state.active_theme_id(), ThemeId::Blueprint);
+    assert_eq!(
+        rt.state.scene.canvas.extra.get(BOARD_THEME_KEY),
+        Some(&serde_json::Value::String("blueprint".into()))
+    );
+    assert_eq!(
+        rt.state.scene.canvas.nodes()[0]
+            .color
+            .as_ref()
+            .map(|c| c.as_str()),
+        Some("1")
+    );
+    let bp_c1 = crate::paint::tint_with(
+        rt.state.scene.canvas.nodes()[0].color.as_ref(),
+        &rt.state.theme().palette,
+        rt.state.theme().ink(),
+    );
+    assert_eq!(bp_c1, rune::Color::srgb(ThemeId::Blueprint.colors().palette[0]));
+
+    // JSON Canvas 序列化往返完整保留 runeTheme 字段
+    let json = serde_json::to_string(&rt.state.scene.canvas).unwrap();
+    let roundtrip: canvas_schema::Canvas = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        roundtrip.extra.get(BOARD_THEME_KEY),
+        Some(&serde_json::Value::String("blueprint".into()))
+    );
+
+    // 撤销恢复为跟随默认，重做回到工程蓝图
+    let mut tx = rune::Tx::default();
+    rt.state.act(Action::Undo, &mut tx);
+    assert_eq!(rt.state.board_theme(), None);
+    assert_eq!(rt.state.active_theme_id(), ThemeId::Default);
+    rt.state.act(Action::Redo, &mut tx);
+    assert_eq!(rt.state.board_theme(), Some(ThemeId::Blueprint));
+
+    // 通过快捷设置面板点击「羊皮暖纸」色卡与「跟随默认」按钮
+    rt.state.settings_open = true;
+    rt.frame(1. / 60.);
+    click(&mut rt, "settings-theme-parchment");
+    assert_eq!(rt.state.board_theme(), Some(ThemeId::Parchment));
+    assert_eq!(rt.state.active_theme_id(), ThemeId::Parchment);
+
+    // 当默认主题设为 nord，清除画布专属后应自动回落到 nord
+    rt.state.default_theme = ThemeId::Nord;
+    rt.frame(1. / 60.);
+    click(&mut rt, "settings-theme-follow");
+    assert_eq!(rt.state.board_theme(), None);
+    assert_eq!(rt.state.scene.canvas.extra.get(BOARD_THEME_KEY), None);
+    assert_eq!(rt.state.active_theme_id(), ThemeId::Nord);
+}
+
+#[test]
+fn ink_logical_grouping_and_mixed_canvas_group() {
+    use crate::state::Action;
+    use ink::{Brush, Ink, Sample, Stroke};
+
+    let (_dir, mut rt) = ready();
+    let mut tx = rune::Tx::default();
+    let stroke = |id: &str, x: f64, y: f64| {
+        Stroke::new(
+            id,
+            Brush::Pen,
+            "#22675e",
+            5.,
+            1.,
+            vec![
+                Sample::new(Point::new(x, y), None, 0.),
+                Sample::new(Point::new(x + 60., y), None, 0.1),
+            ],
+        )
+    };
+    rt.state.ink = Ink::new(vec![
+        stroke("s1", 20., 40.),
+        stroke("s2", 20., 90.),
+        stroke("s3", 180., 40.),
+    ]);
+    rt.state.scene.clear_selection();
+
+    // 1. 选中 s1 + s2 后 Ctrl+G -> 逻辑笔迹组合（不生成多余画布 Group 节点）
+    rt.state.ink.select(0, false);
+    rt.state.ink.select(1, true);
+    let before_nodes = rt.state.scene.canvas.nodes().len();
+    rt.state.act(Action::GroupSelection, &mut tx);
+    assert_eq!(rt.state.scene.canvas.nodes().len(), before_nodes);
+    let g1 = rt.state.ink.strokes()[0].group_id.clone().unwrap();
+    assert_eq!(rt.state.ink.strokes()[1].group_id.as_deref(), Some(g1.as_str()));
+    assert_eq!(rt.state.ink.strokes()[2].group_id, None);
+
+    // 2. 清空选区后仅点击 s1 -> 自动选中整幅图（s1 + s2）
+    rt.state.ink.clear_selection();
+    rt.state.ink.select(0, false);
+    assert!(rt.state.ink.selected(0) && rt.state.ink.selected(1) && !rt.state.ink.selected(2));
+
+    // 3. 创建副本 -> 副本应获得独立的新 groupId
+    rt.state.act(Action::Duplicate, &mut tx);
+    assert_eq!(rt.state.ink.strokes().len(), 5);
+    let copy_gid = rt.state.ink.strokes()[3].group_id.clone().unwrap();
+    assert_ne!(copy_gid, g1);
+    assert_eq!(
+        rt.state.ink.strokes()[4].group_id.as_deref(),
+        Some(copy_gid.as_str())
+    );
+
+    // 撤销副本，回到 3 条笔迹
+    rt.state.act(Action::Undo, &mut tx);
+    assert_eq!(rt.state.ink.strokes().len(), 3);
+
+    // 4. 拆散组合，再连同 s3 重新组合回一幅 3 笔图
+    rt.state.ink.select(0, false);
+    rt.state.ungroup_selection();
+    assert_eq!(rt.state.ink.strokes()[0].group_id, None);
+    assert_eq!(rt.state.ink.strokes()[1].group_id, None);
+    rt.state.ink.select(2, true);
+    rt.state.act(Action::GroupSelection, &mut tx);
+    let g2 = rt.state.ink.strokes()[0].group_id.clone().unwrap();
+    assert_eq!(rt.state.ink.strokes()[1].group_id.as_deref(), Some(g2.as_str()));
+    assert_eq!(rt.state.ink.strokes()[2].group_id.as_deref(), Some(g2.as_str()));
+
+    // 5. 节点 + 笔迹混合选中 -> 创建画布分组框住两者
+    rt.state.scene.select(0);
+    rt.state.ink.select(0, false);
+    rt.state.act(Action::GroupSelection, &mut tx);
+    assert!(
+        rt.state
+            .scene
+            .canvas
+            .nodes()
+            .iter()
+            .any(|n| matches!(n.kind, canvas_schema::NodeKind::Group { .. }))
+    );
+}
+
+#[test]
+fn edge_double_click_inline_edit_and_shape_dash_styles() {
+    use crate::state::Action;
+    use scene::{EdgeDash, EdgeShape, EdgeStyle};
+
+    let (_dir, mut rt) = ready();
+    rt.state.camera = animation::Camera::default();
+    let b = rt.state.scene.edge(0).unwrap();
+    let mid = rt.state.camera.world_to_screen(b.sample(0.5));
+    let (mx, my) = (mid.x as f32, mid.y as f32);
+
+    // 1. 连线上连续双击直接打开原地内联标签编辑
+    tap_at(&mut rt, mx, my);
+    assert_eq!(rt.state.scene.selected_edge(), Some(0));
+    assert!(rt.state.editing_edge.is_none());
+    tap_at(&mut rt, mx, my);
+    assert!(
+        rt.state.editing_edge.is_some(),
+        "连线上直接双击应打开原地标签编辑器"
+    );
+    assert!(rt.find("edge-label-editor").is_some());
+
+    // 修改文字并提交
+    let mut tx = rune::Tx::default();
+    rt.state.editing_edge.as_mut().unwrap().buffer = rune::TextEdit::new("直接双击标签");
+    rt.state.commit_edge_edit(&mut tx);
+    assert!(rt.state.editing_edge.is_none());
+    assert_eq!(
+        rt.state.scene.canvas.edges()[0].label.as_deref(),
+        Some("直接双击标签")
+    );
+
+    // 2. 通过悬浮条按钮切换折线、波浪线与虚线/点线，并验证序列化往返与撤销
+    rt.state.scene.select_edge(0);
+    rt.frame(1. / 60.);
+    click(&mut rt, "edge-shape-elbow");
+    assert_eq!(
+        EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).shape,
+        EdgeShape::Elbow
+    );
+    let elbow_pts = rt
+        .state
+        .scene
+        .native_route(&rt.state.scene.canvas.edges()[0], b)
+        .unwrap();
+    assert!(elbow_pts.len() >= 2);
+
+    click(&mut rt, "edge-shape-wavy");
+    assert_eq!(
+        EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).shape,
+        EdgeShape::Wavy
+    );
+    let wavy_pts = rt
+        .state
+        .scene
+        .native_route(&rt.state.scene.canvas.edges()[0], b)
+        .unwrap();
+    assert!(wavy_pts.len() > 20, "波浪线路由应包含充足波峰采样点");
+
+    click(&mut rt, "edge-dash");
+    assert_eq!(
+        EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).dash,
+        EdgeDash::Dashed
+    );
+
+    // JSON Canvas 序列化往返完整保留 runeStyle
+    let json = serde_json::to_string(&rt.state.scene.canvas).unwrap();
+    let roundtrip: canvas_schema::Canvas = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        EdgeStyle::of(&roundtrip.edges()[0]),
+        EdgeStyle {
+            shape: EdgeShape::Wavy,
+            dash: EdgeDash::Dashed
+        }
+    );
+
+    // 切回默认曲线 + 实线应干净删除 runeStyle 扩展键
+    click(&mut rt, "edge-shape-curve");
+    click(&mut rt, "edge-dash"); // dotted
+    click(&mut rt, "edge-dash"); // solid
+    assert_eq!(
+        rt.state.scene.canvas.edges()[0]
+            .extra
+            .get(scene::EDGE_STYLE_KEY),
+        None
+    );
+
+    // 撤销恢复为 dotted
+    rt.state.act(Action::Undo, &mut tx);
+    assert_eq!(
+        EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).dash,
+        EdgeDash::Dotted
+    );
+}
+
+#[test]
+fn layers_panel_hide_cards_and_persisted_group_fold() {
+    use crate::state::Action;
+    use ink::{Brush, Ink, Sample, Stroke};
+
+    let (_dir, mut rt) = ready();
+    let mut tx = rune::Tx::default();
+    let json = r#"{
+        "nodes": [
+            {"id":"grp","type":"group","label":"核心分组","x":0,"y":0,"width":420,"height":300},
+            {"id":"a","type":"text","text":"组内甲","x":24,"y":60,"width":150,"height":90},
+            {"id":"b","type":"text","text":"组内乙","x":220,"y":60,"width":150,"height":90},
+            {"id":"ext","type":"text","text":"外部节点","x":560,"y":80,"width":160,"height":90}
+        ],
+        "edges": [
+            {"id":"e-in","fromNode":"a","toNode":"b"},
+            {"id":"e-out","fromNode":"ext","toNode":"a"}
+        ]
+    }"#;
+    rt.state.scene = scene::Scene::new(canvas_schema::Canvas::from_json(json).unwrap());
+    rt.state.ink = Ink::new(vec![
+        Stroke::new(
+            "s-in",
+            Brush::Pen,
+            "#22675e",
+            5.,
+            1.,
+            vec![
+                Sample::new(Point::new(40., 200.), None, 0.),
+                Sample::new(Point::new(160., 200.), None, 0.1),
+            ],
+        ),
+        Stroke::new(
+            "s-out",
+            Brush::Pen,
+            "#22675e",
+            5.,
+            1.,
+            vec![
+                Sample::new(Point::new(580., 220.), None, 0.),
+                Sample::new(Point::new(680., 220.), None, 0.1),
+            ],
+        ),
+    ]);
+    rt.frame(1. / 60.);
+
+    // 1. 左侧图层面板默认关闭，点击 layers-toggle 展开
+    assert!(!rt.state.layers_open);
+    click(&mut rt, "layers-toggle");
+    assert!(rt.state.layers_open);
+    assert!(rt.find("layers-panel").is_some());
+    assert!(rt.find("layer-fold-grp").is_some());
+
+    // 2. 点击群组折叠按钮 -> 持久化写入 runeGroupFolded，组内子卡片与组内笔迹一并隐藏
+    click(&mut rt, "layer-fold-grp");
+    let grp_i = rt.state.scene.index_of("grp").unwrap();
+    let a_i = rt.state.scene.index_of("a").unwrap();
+    let b_i = rt.state.scene.index_of("b").unwrap();
+    assert!(rt.state.scene.group_persisted_folded(grp_i));
+    assert!(rt.state.scene.collapsed(grp_i));
+    assert!(rt.state.scene.hidden(a_i) && rt.state.scene.hidden(b_i));
+    assert!(rt.state.stroke_hidden(0), "组内自由笔迹应随群组折叠一并隐藏");
+    assert!(!rt.state.stroke_hidden(1), "组外自由笔迹保持可见");
+    assert!(rt.state.scene.edge(0).is_none(), "组内连线应隐藏");
+    assert!(rt.state.scene.edge(1).is_some(), "跨组外部连线应代理到折叠群组条保持可见");
+
+    // 序列化往返重新构建 Scene，折叠状态应自动恢复生效
+    let serialized = serde_json::to_string(&rt.state.scene.canvas).unwrap();
+    let reloaded = scene::Scene::new(canvas_schema::Canvas::from_json(&serialized).unwrap());
+    assert!(reloaded.collapsed(0));
+    assert!(reloaded.hidden(1) && reloaded.hidden(2));
+
+    // Ctrl+Z 撤销群组折叠 -> 全部恢复可见
+    rt.state.act(Action::Undo, &mut tx);
+    rt.frame(2. / 60.);
+    assert!(!rt.state.scene.group_persisted_folded(0));
+    assert!(!rt.state.scene.hidden(1) && !rt.state.stroke_hidden(0));
+    assert!(rt.state.scene.edge(0).is_some() && rt.state.scene.edge(1).is_some());
+
+    // 3. 点击单卡片眼睛隐藏 a -> 写入 runeHidden，卡片与关联连线隐藏
+    click(&mut rt, "layer-hide-a");
+    assert!(rt.state.scene.node_own_hidden(1));
+    assert!(rt.state.scene.hidden(1));
+    assert_eq!(rt.state.hidden_layer_count(), 1);
+    assert!(rt.state.scene.edge(0).is_none());
+    assert!(rt.state.scene.edge(1).is_none());
+
+    // 点击「全部显示」恢复，再撤销回到隐藏态
+    click(&mut rt, "layers-show-all");
+    assert_eq!(rt.state.hidden_layer_count(), 0);
+    assert!(!rt.state.scene.hidden(1));
+    rt.state.act(Action::Undo, &mut tx);
+    assert_eq!(rt.state.hidden_layer_count(), 1);
+    rt.state.act(Action::Redo, &mut tx);
+    assert_eq!(rt.state.hidden_layer_count(), 0);
+
+    // 4. 隐藏整个群组 -> 群组、子卡片与组内笔迹全部隐藏
+    click(&mut rt, "layer-hide-grp");
+    assert!(rt.state.scene.hidden(0) && rt.state.scene.hidden(1) && rt.state.scene.hidden(2));
+    assert!(rt.state.stroke_hidden(0));
+    assert!(rt.state.scene.edge(1).is_none());
+    rt.state.act(Action::Undo, &mut tx);
+    rt.frame(3. / 60.);
+    assert!(!rt.state.scene.hidden(0) && !rt.state.scene.hidden(1));
+
+    // 5. 图层面板调整卡片层级顺序并支持撤销
+    assert_eq!(rt.state.scene.canvas.nodes()[1].id, "a");
+    assert_eq!(rt.state.scene.canvas.nodes()[2].id, "b");
+    click(&mut rt, "layer-up-a");
+    assert_eq!(rt.state.scene.canvas.nodes()[1].id, "b");
+    assert_eq!(rt.state.scene.canvas.nodes()[2].id, "a");
+    rt.state.act(Action::Undo, &mut tx);
+    assert_eq!(rt.state.scene.canvas.nodes()[1].id, "a");
+
+    // 6. ToggleLayers 动作开关面板
+    rt.state.act(Action::ToggleLayers, &mut tx);
+    assert!(!rt.state.layers_open);
+}

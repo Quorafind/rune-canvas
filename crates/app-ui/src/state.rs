@@ -54,10 +54,16 @@ pub struct Input {
 }
 
 pub struct Click {
-    /// 空白面与各节点分开计数，避免跨目标的两次单击组成双击。
+    /// 空白面、节点与连线分开计数，避免跨目标的两次单击组成双击。
     pub node: Option<usize>,
+    pub edge: Option<usize>,
     pub screen: Point,
     pub time: f64,
+}
+
+pub struct EdgeLabelEdit {
+    pub index: usize,
+    pub buffer: TextEdit,
 }
 
 #[derive(Default)]
@@ -85,6 +91,57 @@ enum AutoSaveMark {
     Since(f64),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LayerFilter {
+    #[default]
+    All,
+    Groups,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum EditEnterMode {
+    #[default]
+    Newline,
+    MindmapFinish,
+    Finish,
+}
+
+impl EditEnterMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Newline => Self::MindmapFinish,
+            Self::MindmapFinish => Self::Finish,
+            Self::Finish => Self::Newline,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Newline => "换行",
+            Self::MindmapFinish => "脑图结束",
+            Self::Finish => "始终结束",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragAutoLink {
+    pub target_idx: usize,
+    pub moving_idx: usize,
+    pub from_side: animation::Side,
+    pub to_side: animation::Side,
+    pub title: String,
+    pub replace_edges: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DragLinkState {
+    pub detach_edges: Vec<usize>,
+    pub detach_mindmap: bool,
+    pub auto_link: Option<DragAutoLink>,
+}
+
 #[derive(Clone)]
 pub struct PendingWire {
     pub from_id: String,
@@ -101,6 +158,8 @@ pub struct State {
     pub alt_hover: Option<crate::nested::AltHover>,
     pub alt_down: bool,
     pub shift_down: bool,
+    pub drag_link: DragLinkState,
+    pub edit_enter_mode: EditEnterMode,
     pub pending_wire: Option<PendingWire>,
     pub embed_editor: Option<crate::embed_editor::Editor>,
     pub diagrams: crate::diagrams::Diagrams,
@@ -129,11 +188,16 @@ pub struct State {
     pub search_include_groups: bool,
     pub search_include_edges: bool,
     pub settings_open: bool,
+    pub layers_open: bool,
+    pub layers_query: TextEdit,
+    pub layers_filter: LayerFilter,
     pub history_open: bool,
     pub history_entries: Vec<HistoryEntry>,
     pub(crate) history_store: HistoryStore,
     pub grid_visible: bool,
     pub zoom_to_pointer: bool,
+    pub default_theme: crate::themes::ThemeId,
+    grid_theme_dot: u32,
     pub auto_save: bool,
     pub auto_save_delay: i64,
     auto_save_mark: AutoSaveMark,
@@ -164,6 +228,7 @@ pub struct State {
     pub viewport: Point,
     pub input: Input,
     pub editing: Editing,
+    pub editing_edge: Option<EdgeLabelEdit>,
     pub previews: HashMap<String, Preview>,
     pub media: Media,
     media_view: Option<MediaView>,
@@ -244,6 +309,8 @@ impl State {
             alt_hover: None,
             alt_down: false,
             shift_down: false,
+            drag_link: DragLinkState::default(),
+            edit_enter_mode: EditEnterMode::Newline,
             pending_wire: None,
             embed_editor: None,
             diagrams: Default::default(),
@@ -272,11 +339,16 @@ impl State {
             search_include_groups: true,
             search_include_edges: true,
             settings_open: false,
+            layers_open: false,
+            layers_query: TextEdit::default(),
+            layers_filter: LayerFilter::All,
             history_open: false,
             history_entries: Vec::new(),
             history_store: HistoryStore::default(),
             grid_visible: true,
             zoom_to_pointer: true,
+            default_theme: crate::themes::ThemeId::Default,
+            grid_theme_dot: crate::themes::ThemeId::Default.colors().dot,
             auto_save: false,
             auto_save_delay: 5,
             auto_save_mark: AutoSaveMark::Idle,
@@ -307,6 +379,7 @@ impl State {
             camera: Camera::default(),
             input: Input::default(),
             editing: Editing::default(),
+            editing_edge: None,
             parser: PreviewPool::new(2),
             pending: HashMap::new(),
             previews: HashMap::new(),
@@ -434,7 +507,9 @@ impl State {
         self.pending.clear();
         self.previews.clear();
         self.input = Input::default();
+        self.drag_link = DragLinkState::default();
         self.editing = Editing::default();
+        self.editing_edge = None;
         self.ink_cache = Default::default();
         self.media_view = None;
         self.arranging = None;
@@ -452,6 +527,8 @@ impl State {
         self.search_query = TextEdit::default();
         self.search_hits.clear();
         self.search_index = 0;
+        self.layers_query = TextEdit::default();
+        self.layers_filter = LayerFilter::All;
     }
 
     pub(crate) fn loaded(&mut self, doc: Document) {
@@ -467,6 +544,7 @@ impl State {
         self.scene = Scene::new(doc.canvas);
         self.scene.snap = snap;
         self.mindmap = crate::mindmap::Config::from_canvas(&self.scene.canvas, self.mindmap);
+        self.sync_theme_grid();
         self.links = doc.attachments;
         self.markdown = doc.markdown;
         self.drawings = doc.drawings;
@@ -516,7 +594,10 @@ impl State {
             high.x = high.x.max(r.x + r.width);
             high.y = high.y.max(r.y + r.height);
         }
-        for stroke in self.ink.strokes() {
+        for (i, stroke) in self.ink.strokes().iter().enumerate() {
+            if self.stroke_hidden(i) {
+                continue;
+            }
             let r = stroke.bounds();
             low.x = low.x.min(r.x);
             low.y = low.y.min(r.y);
@@ -705,6 +786,18 @@ impl State {
     }
 
     pub fn finish_edit(&mut self) {
+        if let Some(edit) = self.editing_edge.take() {
+            let value = edit.buffer.text.trim().to_owned();
+            if edit.index < self.scene.canvas.edges().len() {
+                self.scene.select_edge(edit.index);
+                if self
+                    .scene
+                    .set_edge_label((!value.is_empty()).then_some(value))
+                {
+                    self.commit(true, false);
+                }
+            }
+        }
         if let Some(index) = self.editing.index.take() {
             if let Some(before) = self.editing.before.take()
                 && self.scene.remember_text(index, before)
@@ -863,6 +956,325 @@ impl State {
         }
     }
 
+    /// 判断某条自由笔迹是否因自身 `hidden` 或所属群组已折叠/已隐藏而在画布上隐藏。
+    pub fn stroke_hidden(&self, index: usize) -> bool {
+        let Some(stroke) = self.ink.strokes().get(index) else {
+            return true;
+        };
+        if stroke.hidden {
+            return true;
+        }
+        let b = stroke.bounds();
+        for (i, n) in self.scene.canvas.nodes().iter().enumerate() {
+            if !matches!(n.kind, NodeKind::Group { .. }) {
+                continue;
+            }
+            if !(self.scene.collapsed(i) || self.scene.explicitly_hidden(i)) {
+                continue;
+            }
+            let gr = Rect::new(n.x as f64, n.y as f64, n.width as f64, n.height as f64);
+            if gr.contains_rect(b) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 统计画布上显式隐藏的节点与笔迹总数（用于左侧图层按钮与顶部状态）。
+    pub fn hidden_layer_count(&self) -> usize {
+        let hidden_nodes = (0..self.scene.canvas.nodes().len())
+            .filter(|&i| self.scene.node_own_hidden(i))
+            .count();
+        let hidden_strokes = self.ink.strokes().iter().filter(|s| s.hidden).count();
+        hidden_nodes + hidden_strokes
+    }
+
+    /// 持久化切换群组折叠（写入/移除 `runeGroupFolded` 并进撤销栈，顺带隐藏组内全部卡片与笔迹）。
+    pub fn toggle_group_fold(&mut self, index: usize) {
+        let Some(node) = self.scene.canvas.nodes().get(index) else {
+            return;
+        };
+        if !matches!(node.kind, NodeKind::Group { .. }) || self.scene.explicitly_hidden(index) {
+            return;
+        }
+        let id = node.id.clone();
+        self.finish_edit();
+        let next_folded = !self.scene.group_persisted_folded(index);
+        let mut next = self.scene.canvas.clone();
+        if let Some(target) = next.nodes_mut().get_mut(index) {
+            if next_folded {
+                target
+                    .extra
+                    .insert(scene::GROUP_FOLDED_KEY.to_owned(), serde_json::Value::Bool(true));
+            } else {
+                target.extra.remove(scene::GROUP_FOLDED_KEY);
+            }
+        }
+        let keep_ids = if next_folded { vec![id] } else { Vec::new() };
+        if self.scene.replace_canvas_with_selection(next, &keep_ids) {
+            self.scene.sync_persisted_group_folds(true);
+            // 清理因群组折叠而隐藏的笔迹选区
+            let hidden_selected: Vec<usize> = self
+                .ink
+                .selected_indices()
+                .filter(|&i| self.stroke_hidden(i))
+                .collect();
+            if !hidden_selected.is_empty() {
+                self.ink.clear_selection();
+            }
+            self.commit(true, false);
+        }
+    }
+
+    /// 持久化切换节点隐藏状态（写入/移除 `runeHidden` 并支持 Ctrl+Z 撤销）。
+    pub fn toggle_node_hidden(&mut self, indices: &[usize], force: Option<bool>) -> bool {
+        if indices.is_empty() {
+            return false;
+        }
+        self.finish_edit();
+        let hide = force.unwrap_or_else(|| {
+            indices
+                .iter()
+                .any(|&i| i < self.scene.canvas.nodes().len() && !self.scene.node_own_hidden(i))
+        });
+        let mut next = self.scene.canvas.clone();
+        let mut changed = false;
+        for &i in indices {
+            if let Some(node) = next.nodes_mut().get_mut(i) {
+                let was = node
+                    .extra
+                    .get(scene::NODE_HIDDEN_KEY)
+                    .and_then(|v| v.as_bool())
+                    == Some(true);
+                if was != hide {
+                    changed = true;
+                    if hide {
+                        node.extra.insert(
+                            scene::NODE_HIDDEN_KEY.to_owned(),
+                            serde_json::Value::Bool(true),
+                        );
+                    } else {
+                        node.extra.remove(scene::NODE_HIDDEN_KEY);
+                    }
+                }
+            }
+        }
+        if !changed {
+            return false;
+        }
+        let selected_ids: Vec<String> = self
+            .scene
+            .selected_indices()
+            .filter(|i| !(hide && indices.contains(i)))
+            .map(|i| self.scene.canvas.nodes()[i].id.clone())
+            .collect();
+        if self
+            .scene
+            .replace_canvas_with_selection(next, &selected_ids)
+        {
+            if hide && self.ink.selected_indices().any(|i| self.stroke_hidden(i)) {
+                self.ink.clear_selection();
+            }
+            self.commit(true, false);
+            return true;
+        }
+        false
+    }
+
+    /// 持久化切换画笔隐藏状态（写入 `stroke.hidden` 并支持撤销）。
+    pub fn toggle_ink_hidden(&mut self, indices: &[usize], force: Option<bool>) -> bool {
+        if indices.is_empty() {
+            return false;
+        }
+        let hide = force.unwrap_or_else(|| {
+            indices
+                .iter()
+                .any(|&i| self.ink.strokes().get(i).is_some_and(|s| !s.hidden))
+        });
+        if self.ink.set_hidden(indices, hide) {
+            self.commit(false, true);
+            return true;
+        }
+        false
+    }
+
+    /// 一次性隐藏当前选中的节点与自由笔迹（合并为单步可撤销操作）。
+    pub fn hide_selection(&mut self) {
+        let node_ids: Vec<usize> = self.scene.selected_indices().collect();
+        let ink_ids: Vec<usize> = self.ink.selected_indices().collect();
+        if node_ids.is_empty() && ink_ids.is_empty() {
+            return;
+        }
+        self.finish_edit();
+        let mut scene_moved = false;
+        if !node_ids.is_empty() {
+            let mut next = self.scene.canvas.clone();
+            let mut changed = false;
+            for &i in &node_ids {
+                if let Some(node) = next.nodes_mut().get_mut(i)
+                    && node
+                        .extra
+                        .get(scene::NODE_HIDDEN_KEY)
+                        .and_then(|v| v.as_bool())
+                        != Some(true)
+                {
+                    node.extra.insert(
+                        scene::NODE_HIDDEN_KEY.to_owned(),
+                        serde_json::Value::Bool(true),
+                    );
+                    changed = true;
+                }
+            }
+            if changed {
+                scene_moved = self.scene.replace_canvas_with_selection(next, &[]);
+            }
+        }
+        let ink_moved = if !ink_ids.is_empty() {
+            self.ink.set_hidden(&ink_ids, true)
+        } else {
+            false
+        };
+        if scene_moved && self.ink.selected_indices().any(|i| self.stroke_hidden(i)) {
+            self.ink.clear_selection();
+        }
+        if scene_moved || ink_moved {
+            self.commit(scene_moved, ink_moved);
+        }
+    }
+
+    /// 一键恢复显示所有隐藏的节点与笔迹（合并为可撤销操作）。
+    pub fn show_all_hidden(&mut self) {
+        self.finish_edit();
+        let mut next = self.scene.canvas.clone();
+        let mut node_changed = false;
+        for node in next.nodes_mut() {
+            if node.extra.remove(scene::NODE_HIDDEN_KEY).is_some() {
+                node_changed = true;
+            }
+        }
+        let scene_moved = if node_changed {
+            let selected_ids: Vec<String> = self
+                .scene
+                .selected_indices()
+                .map(|i| self.scene.canvas.nodes()[i].id.clone())
+                .collect();
+            self.scene.replace_canvas_with_selection(next, &selected_ids)
+        } else {
+            false
+        };
+        let ink_moved = self.ink.show_all_hidden();
+        if scene_moved || ink_moved {
+            self.commit(scene_moved, ink_moved);
+        }
+    }
+
+    /// 图层面板单步上移/下移节点层级（delta > 0 上移到更上层，delta < 0 下移）。
+    pub fn step_node_order(&mut self, index: usize, delta: isize) {
+        let len = self.scene.canvas.nodes().len();
+        let target = index as isize + delta;
+        if index >= len || target < 0 || target as usize >= len {
+            return;
+        }
+        self.finish_edit();
+        let selected_ids: Vec<String> = self
+            .scene
+            .selected_indices()
+            .map(|i| self.scene.canvas.nodes()[i].id.clone())
+            .collect();
+        let mut next = self.scene.canvas.clone();
+        next.nodes_mut().swap(index, target as usize);
+        if self
+            .scene
+            .replace_canvas_with_selection(next, &selected_ids)
+        {
+            self.commit(true, false);
+        }
+    }
+
+    /// 在镜头中平滑居中定位到指定节点（若在折叠群组内自动展开外层折叠群组）。
+    pub fn focus_layer_node(&mut self, index: usize) {
+        let Some(node) = self.scene.canvas.nodes().get(index) else {
+            return;
+        };
+        let target_id = node.id.clone();
+        let target_rect = Rect::new(
+            node.x as f64,
+            node.y as f64,
+            node.width as f64,
+            node.height as f64,
+        );
+        // 若该节点被折叠群组收起，展开包含它的所有折叠群组
+        let folded_ancestors: Vec<usize> = self
+            .scene
+            .canvas
+            .nodes()
+            .iter()
+            .enumerate()
+            .filter_map(|(gi, g)| {
+                if gi == index || !matches!(g.kind, NodeKind::Group { .. }) || !self.scene.group_persisted_folded(gi) {
+                    return None;
+                }
+                let gr = Rect::new(g.x as f64, g.y as f64, g.width as f64, g.height as f64);
+                gr.contains_rect(target_rect).then_some(gi)
+            })
+            .collect();
+        if !folded_ancestors.is_empty() {
+            let mut next = self.scene.canvas.clone();
+            for gi in folded_ancestors {
+                if let Some(g) = next.nodes_mut().get_mut(gi) {
+                    g.extra.remove(scene::GROUP_FOLDED_KEY);
+                }
+            }
+            if self
+                .scene
+                .replace_canvas_with_selection(next, std::slice::from_ref(&target_id))
+            {
+                self.commit(true, false);
+            }
+        }
+        if let Some(idx) = self.scene.index_of(&target_id) {
+            if !self.scene.hidden(idx) {
+                self.scene.select(idx);
+                self.ink.clear_selection();
+            }
+            let r = self.scene.rect(idx);
+            let z = self.camera.zoom().clamp(0.45, 1.5);
+            self.manual();
+            self.camera = Camera::new(self.viewport * 0.5 - r.center() * z, z);
+        }
+    }
+
+    /// 在镜头中平滑居中定位到指定笔迹集合。
+    pub fn focus_layer_ink(&mut self, indices: &[usize]) {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for &i in indices {
+            if let Some(st) = self.ink.strokes().get(i) {
+                let r = st.bounds();
+                min_x = min_x.min(r.x);
+                min_y = min_y.min(r.y);
+                max_x = max_x.max(r.x + r.width);
+                max_y = max_y.max(r.y + r.height);
+            }
+        }
+        if !min_x.is_finite() {
+            return;
+        }
+        let center = Point::new((min_x + max_x) * 0.5, (min_y + max_y) * 0.5);
+        let z = self.camera.zoom().clamp(0.45, 1.5);
+        self.manual();
+        self.camera = Camera::new(self.viewport * 0.5 - center * z, z);
+        if indices.iter().all(|&i| !self.stroke_hidden(i)) {
+            self.scene.clear_selection();
+            self.ink.clear_selection();
+            for &i in indices {
+                self.ink.select(i, true);
+            }
+        }
+    }
+
     pub fn changed(&mut self) {
         self.media_view = None;
         self.revision += 1;
@@ -873,6 +1285,67 @@ impl State {
             AutoSaveMark::Pending
         };
         self.auto_save_paused = false;
+    }
+
+    /// 读取当前画布文档顶层扩展字段 `runeTheme` 保存的专属主题。
+    pub fn board_theme(&self) -> Option<crate::themes::ThemeId> {
+        self.scene
+            .canvas
+            .extra
+            .get(crate::themes::BOARD_THEME_KEY)
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::themes::ThemeId::from_code)
+    }
+
+    /// 当前画布生效的主题 ID：优先采用画布专属主题，否则继承默认主题。
+    pub fn active_theme_id(&self) -> crate::themes::ThemeId {
+        self.board_theme().unwrap_or(self.default_theme)
+    }
+
+    /// 返回当前生效的配色主题表（用于画布渲染、调色板预设 1–6 与浮层控件）。
+    pub fn theme(&self) -> &'static crate::themes::ThemeColors {
+        self.active_theme_id().colors()
+    }
+
+    /// 当生效主题变化（加载文档、切主题或撤销重做）时刷新背景网格点纹理。
+    pub fn sync_theme_grid(&mut self) {
+        let dot = self.theme().dot;
+        if self.grid_theme_dot != dot {
+            self.grid = crate::paint::dot_with_color(dot);
+            self.grid_theme_dot = dot;
+        }
+    }
+
+    /// 设置当前画布专属主题（写入/删除 JSON Canvas 顶层 `runeTheme` 并支持 Ctrl+Z 撤销）。
+    pub fn set_board_theme(&mut self, next: Option<crate::themes::ThemeId>) {
+        if self.board_theme() == next {
+            self.sync_theme_grid();
+            return;
+        }
+        let selected_ids: Vec<String> = self
+            .scene
+            .selected_indices()
+            .map(|i| self.scene.canvas.nodes()[i].id.clone())
+            .collect();
+        let mut canvas = self.scene.canvas.clone();
+        match next {
+            Some(id) => {
+                canvas.extra.insert(
+                    crate::themes::BOARD_THEME_KEY.to_owned(),
+                    serde_json::Value::String(id.code().to_owned()),
+                );
+            }
+            None => {
+                canvas.extra.remove(crate::themes::BOARD_THEME_KEY);
+            }
+        }
+        if self
+            .scene
+            .replace_canvas_with_selection(canvas, &selected_ids)
+        {
+            self.commit(true, false);
+        }
+        self.sync_theme_grid();
     }
 
     pub fn toggle_auto_save(&mut self) {
@@ -962,6 +1435,7 @@ impl State {
             self.parse(index);
         }
         self.commit(moved_scene, moved_ink);
+        self.sync_theme_grid();
         self.message = Some("已回档至所选版本（可 Ctrl+Z 撤销）".into());
         true
     }

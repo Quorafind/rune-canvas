@@ -141,13 +141,34 @@ fn pigment(color: &str, opacity: f64) -> Color {
 }
 
 impl InkCache {
-    fn paint(&self, camera: &Camera, viewport: Point, strokes: &[Stroke], delta: Point) -> Shape {
+    #[cfg(test)]
+    fn paint(
+        &self,
+        camera: &Camera,
+        viewport: Point,
+        strokes: &[Stroke],
+        delta: Point,
+    ) -> Shape {
+        self.paint_filtered(camera, viewport, strokes, delta, |_| false)
+    }
+
+    fn paint_filtered(
+        &self,
+        camera: &Camera,
+        viewport: Point,
+        strokes: &[Stroke],
+        delta: Point,
+        is_hidden: impl Fn(usize) -> bool,
+    ) -> Shape {
         let mut meshes = self.meshes.borrow_mut();
         let mut shape = Shape::with_capacity(meshes.len());
         let start = camera.screen_to_world(Point::ZERO);
         let span = viewport / camera.zoom();
         let view = Rect::new(start.x, start.y, span.x, span.y);
         for (i, stroke) in strokes.iter().enumerate() {
+            if is_hidden(i) {
+                continue;
+            }
             let bounds = stroke.bounds();
             let origin = Point::new(bounds.x, bounds.y);
             let carried = delta != Point::ZERO
@@ -285,9 +306,13 @@ pub fn selection_screen(s: &State) -> Option<Rect> {
 /// 不挂任何输入处理器，指针由视口统一捕获，跨越子节点时不会中断笔迹。
 pub fn layer(s: &State) -> El {
     let delta = carried_delta(s);
-    let mut shape = s
-        .ink_cache
-        .paint(&s.camera, s.viewport, s.ink.strokes(), delta);
+    let mut shape = s.ink_cache.paint_filtered(
+        &s.camera,
+        s.viewport,
+        s.ink.strokes(),
+        delta,
+        |i| s.stroke_hidden(i),
+    );
     if s.input.tool == Tool::Select
         && let Some(frame) = selection_screen(s)
     {
@@ -318,6 +343,7 @@ fn select(s: &mut State, at: Point, shift: bool, alt: bool) -> bool {
     }
     if !s.scene.control_at(at, z)
         && let Some(i) = s.ink.hit(at, 4. / z)
+        && !s.stroke_hidden(i)
     {
         if shift && !alt {
             s.ink.select(i, true);
@@ -336,6 +362,7 @@ fn select(s: &mut State, at: Point, shift: bool, alt: bool) -> bool {
 /// 返回本次按下是否由笔迹层处理。未命中留给节点、连线和框选手势。
 pub fn down(s: &mut State, world: Point, d: &Drag, _tx: &Tx) -> bool {
     let shift = d.press_mods().shift;
+    let additive = shift || d.press_mods().cmd;
     let alt = d.press_mods().alt;
     let tool = s.input.tool;
     if tool == Tool::Eraser || d.metrics().is_some_and(|m| m.eraser) {
@@ -355,7 +382,7 @@ pub fn down(s: &mut State, world: Point, d: &Drag, _tx: &Tx) -> bool {
             s.stroke_opacity,
             sample(world, d),
         );
-    } else if tool != Tool::Select || !select(s, world, shift, alt) {
+    } else if tool != Tool::Select || !select(s, world, additive, alt) {
         return false;
     }
     s.input.last_click = None;

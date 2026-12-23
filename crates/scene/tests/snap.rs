@@ -252,3 +252,64 @@ fn spatial_index_keeps_topmost_equal_distance_target_in_dense_board() {
     assert!(s.up(s.rect(3333).anchor(Side::Left), 1.));
     assert_eq!(s.canvas.edges()[0].to_node, "4096");
 }
+
+#[test]
+fn odd_even_center_guides_coexist_with_edge_guides_and_hover_ports_connect_directly() {
+    // 奇偶高度节点居中（左高 84 中心 142，右高 157 顶边 64 对齐右上底边 64 且中心 142.5 仅差 0.5px）
+    let mut s = board(&[[40, 100, 200, 84], [320, 140, 233, 157], [580, 0, 160, 64]]);
+    s.snap.grid_snap = false;
+    let from = Point::new(400., 200.);
+    s.down(from, 1., false);
+    s.move_to(Point::new(400., 124.), 1.);
+    assert_eq!(s.canvas.nodes()[1].y, 64);
+    let y_guides: Vec<_> = s.guides_detailed().filter(|g| !g.vertical).collect();
+    assert!(
+        y_guides
+            .iter()
+            .any(|g| g.kind == scene::GuideKind::Edge && (g.axis - 64.).abs() < 1e-6),
+        "应保留边缘参考线"
+    );
+    assert!(
+        y_guides
+            .iter()
+            .any(|g| g.kind == scene::GuideKind::Center && (g.axis - 142.).abs() < 1e-6),
+        "同轴应同时展示中心参考线"
+    );
+    assert!(s.up(Point::new(400., 124.), 1.));
+
+    // 仅水平移动时，奇偶尺寸中心参考线不应因 0.5px 固有误差消失
+    s.down(Point::new(400., 120.), 1., false);
+    s.move_to(Point::new(430., 120.), 1.);
+    assert!(
+        s.guides_detailed()
+            .any(|g| !g.vertical && g.kind == scene::GuideKind::Center)
+    );
+    s.cancel();
+
+    // 未选中节点在 hover 态即可直接从边缘端口拖出连线
+    s.clear_selection();
+    s.set_hovered(Some(0));
+    let right_port = s.rect(0).anchor(Side::Right);
+    assert!(s.control_at(right_port, 1.));
+    s.down(right_port, 1., false);
+    let target_port = s.rect(1).anchor(Side::Left);
+    s.move_to(target_port, 1.);
+    assert!(s.up(target_port, 1.));
+    assert_eq!(s.canvas.edges().len(), 1);
+    assert_eq!(s.canvas.edges()[0].from_node, "0");
+    assert_eq!(s.canvas.edges()[0].to_node, "1");
+
+    // 拖动并附带断线（up_with_edges）单步撤销与重做保持一致
+    s.select(1);
+    s.down(Point::new(400., 120.), 1., false);
+    s.move_to(Point::new(400., 200.), 1.);
+    assert!(s.up_with_edges(Point::new(400., 200.), 1., vec![0], None));
+    assert!(s.canvas.edges().is_empty());
+    assert_eq!(s.canvas.nodes()[1].y, 144);
+    assert!(s.undo());
+    assert_eq!(s.canvas.edges().len(), 1);
+    assert_eq!(s.canvas.nodes()[1].y, 64);
+    assert!(s.redo());
+    assert!(s.canvas.edges().is_empty());
+    assert_eq!(s.canvas.nodes()[1].y, 144);
+}

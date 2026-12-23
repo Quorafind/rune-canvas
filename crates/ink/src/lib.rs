@@ -54,6 +54,10 @@ impl Sample {
     }
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StrokeData {
     pub id: String,
@@ -61,6 +65,10 @@ pub struct StrokeData {
     pub color: String,
     pub width: f64,
     pub opacity: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "groupId")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
     pub samples: Vec<Sample>,
 }
 
@@ -114,6 +122,8 @@ impl Stroke {
                 } else {
                     1.
                 },
+                group_id: None,
+                hidden: false,
                 samples,
             }),
             geometry: Arc::default(),

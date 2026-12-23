@@ -72,7 +72,7 @@ impl Ink {
     pub fn hit(&self, point: Point, tolerance: f64) -> Option<usize> {
         self.strokes()
             .iter()
-            .rposition(|s| s.opacity > 0. && s.hit(point, tolerance))
+            .rposition(|s| !s.hidden && s.opacity > 0. && s.hit(point, tolerance))
     }
 
     pub fn selected_indices(&self) -> impl Iterator<Item = usize> + '_ {
@@ -87,15 +87,42 @@ impl Ink {
         !self.current.selected.is_empty()
     }
 
+    fn group_members(&self, index: usize) -> Vec<usize> {
+        let Some(stroke) = self.current.strokes.get(index) else {
+            return Vec::new();
+        };
+        let Some(gid) = stroke.group_id.as_deref() else {
+            return vec![index];
+        };
+        self.current
+            .strokes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (s.group_id.as_deref() == Some(gid)).then_some(i))
+            .collect()
+    }
+
     pub fn select(&mut self, index: usize, additive: bool) {
         if index >= self.strokes().len() {
             return;
         }
+        let members = self.group_members(index);
         if !additive {
             self.clear_selection();
+            for i in members {
+                self.current.selected.insert(i);
+            }
+            return;
         }
-        if !self.current.selected.insert(index) {
-            self.current.selected.remove(&index);
+        let all_selected = members.iter().all(|i| self.current.selected.contains(i));
+        if all_selected {
+            for i in members {
+                self.current.selected.remove(&i);
+            }
+        } else {
+            for i in members {
+                self.current.selected.insert(i);
+            }
         }
     }
 
@@ -103,15 +130,217 @@ impl Ink {
         if !additive {
             self.clear_selection();
         }
+        let mut hit_groups: Vec<String> = Vec::new();
         for (i, stroke) in self.current.strokes.iter().enumerate() {
+            if stroke.hidden {
+                continue;
+            }
             if area.contains_rect(stroke.bounds()) {
                 self.current.selected.insert(i);
+                if let Some(gid) = &stroke.group_id
+                    && !hit_groups.contains(gid)
+                {
+                    hit_groups.push(gid.clone());
+                }
+            }
+        }
+        if !hit_groups.is_empty() {
+            for (i, stroke) in self.current.strokes.iter().enumerate() {
+                if !stroke.hidden
+                    && let Some(gid) = &stroke.group_id
+                    && hit_groups.iter().any(|g| g == gid)
+                {
+                    self.current.selected.insert(i);
+                }
             }
         }
     }
 
+    pub fn has_hidden(&self) -> bool {
+        self.current.strokes.iter().any(|s| s.hidden)
+    }
+
+    /// 批量设置指定笔迹的隐藏状态（写入 `stroke.hidden` 并支持撤销）。
+    pub fn set_hidden(&mut self, indices: &[usize], hidden: bool) -> bool {
+        if self.dragging() || indices.is_empty() {
+            return false;
+        }
+        let mut any = false;
+        for &i in indices {
+            if let Some(s) = self.current.strokes.get(i)
+                && s.hidden != hidden
+            {
+                any = true;
+                break;
+            }
+        }
+        if !any {
+            return false;
+        }
+        let before = self.current.clone();
+        for &i in indices {
+            if let Some(s) = self.current.strokes.get_mut(i) {
+                Arc::make_mut(&mut s.data).hidden = hidden;
+                if hidden {
+                    self.current.selected.remove(&i);
+                }
+            }
+        }
+        self.commit(before)
+    }
+
+    /// 一键恢复显示所有已隐藏的自由笔迹。
+    pub fn show_all_hidden(&mut self) -> bool {
+        if self.dragging() || !self.has_hidden() {
+            return false;
+        }
+        let before = self.current.clone();
+        for s in &mut self.current.strokes {
+            if s.hidden {
+                Arc::make_mut(&mut s.data).hidden = false;
+            }
+        }
+        self.commit(before)
+    }
+
+    /// 单步调整指定笔迹（或逻辑组合）的绘制层级（delta > 0 上移，delta < 0 下移）。
+    pub fn move_indices_order(&mut self, indices: &[usize], delta: isize) -> bool {
+        if self.dragging() || indices.is_empty() || delta == 0 {
+            return false;
+        }
+        let mut set: BTreeSet<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| i < self.current.strokes.len())
+            .collect();
+        if set.is_empty() {
+            return false;
+        }
+        let len = self.current.strokes.len();
+        let before = self.current.clone();
+        let moved: Vec<Stroke> = set
+            .iter()
+            .map(|&i| self.current.strokes[i].clone())
+            .collect();
+        let mut remaining: Vec<Stroke> = self
+            .current
+            .strokes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (!set.contains(&i)).then(|| s.clone()))
+            .collect();
+        let insert_at = if delta > 0 {
+            let hi = *set.iter().next_back().unwrap();
+            if hi + 1 >= len {
+                return false;
+            }
+            let target_id = self.current.strokes[hi + 1].id.clone();
+            remaining
+                .iter()
+                .position(|s| s.id == target_id)
+                .map_or(remaining.len(), |p| p + 1)
+        } else {
+            let lo = *set.iter().next().unwrap();
+            if lo == 0 {
+                return false;
+            }
+            let target_id = self.current.strokes[lo - 1].id.clone();
+            remaining
+                .iter()
+                .position(|s| s.id == target_id)
+                .unwrap_or(0)
+        };
+        let selected_ids: Vec<String> = self
+            .current
+            .selected
+            .iter()
+            .filter_map(|&i| self.current.strokes.get(i).map(|s| s.id.clone()))
+            .collect();
+        remaining.splice(insert_at..insert_at, moved);
+        self.current.strokes = remaining;
+        set.clear();
+        for (i, s) in self.current.strokes.iter().enumerate() {
+            if selected_ids.iter().any(|id| id == &s.id) {
+                set.insert(i);
+            }
+        }
+        self.current.selected = set;
+        self.commit(before)
+    }
+
+    pub fn has_grouped_selection(&self) -> bool {
+        self.current
+            .selected
+            .iter()
+            .any(|&i| self.current.strokes.get(i).is_some_and(|s| s.group_id.is_some()))
+    }
+
+    pub fn can_group_selection(&self) -> bool {
+        if self.current.selected.len() < 2 {
+            return false;
+        }
+        let mut iter = self
+            .current
+            .selected
+            .iter()
+            .filter_map(|&i| self.current.strokes.get(i));
+        let Some(first) = iter.next() else {
+            return false;
+        };
+        let Some(gid) = first.group_id.as_deref() else {
+            return true;
+        };
+        !iter.all(|s| s.group_id.as_deref() == Some(gid))
+    }
+
+    /// 将当前选中的 >= 2 条笔迹赋予同一逻辑 `groupId`，合为一幅可整体选中的自由绘图（可撤销）。
+    pub fn group_selected(&mut self) -> bool {
+        if self.dragging() || !self.can_group_selection() {
+            return false;
+        }
+        let before = self.current.clone();
+        self.sequence = self.sequence.wrapping_add(1);
+        let group_id = format!("ink-grp-{}", self.sequence);
+        for &i in &before.selected {
+            Arc::make_mut(&mut self.current.strokes[i].data).group_id = Some(group_id.clone());
+        }
+        self.commit(before)
+    }
+
+    /// 拆散当前选中笔迹所属的逻辑组合，清除 `groupId` 并保留全部成员选中以便继续微调。
+    pub fn ungroup_selected(&mut self) -> bool {
+        if self.dragging() || !self.has_grouped_selection() {
+            return false;
+        }
+        let target_groups: Vec<String> = self
+            .current
+            .selected
+            .iter()
+            .filter_map(|&i| self.current.strokes.get(i)?.group_id.clone())
+            .collect();
+        if target_groups.is_empty() {
+            return false;
+        }
+        let before = self.current.clone();
+        for (i, stroke) in self.current.strokes.iter_mut().enumerate() {
+            if let Some(gid) = &stroke.group_id
+                && target_groups.iter().any(|g| g == gid)
+            {
+                Arc::make_mut(&mut stroke.data).group_id = None;
+                self.current.selected.insert(i);
+            }
+        }
+        self.commit(before)
+    }
+
     pub fn select_all(&mut self) {
-        self.current.selected = (0..self.strokes().len()).collect();
+        self.current.selected = self
+            .current
+            .strokes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (!s.hidden).then_some(i))
+            .collect();
     }
 
     pub fn clear_selection(&mut self) {
@@ -179,7 +408,7 @@ impl Ink {
 
     fn erase(&mut self, from: Point, to: Point, radius: f64, split: bool) {
         let strokes = &mut self.current.strokes;
-        let touches = |s: &Stroke| s.geometry().touches(from, to, radius);
+        let touches = |s: &Stroke| !s.hidden && s.geometry().touches(from, to, radius);
         if !split {
             strokes.retain(|s| !touches(s));
             return;
@@ -196,14 +425,18 @@ impl Ink {
                     } else {
                         next_id(&mut self.sequence)
                     };
-                    strokes.push(Stroke::new(
+                    let mut piece = Stroke::new(
                         id,
                         stroke.brush,
                         stroke.color.clone(),
                         stroke.width,
                         stroke.opacity,
                         samples,
-                    ));
+                    );
+                    if stroke.group_id.is_some() {
+                        Arc::make_mut(&mut piece.data).group_id = stroke.group_id.clone();
+                    }
+                    strokes.push(piece);
                 }
             } else {
                 strokes.push(stroke);
@@ -518,6 +751,7 @@ impl Ink {
     fn append(&mut self, strokes: &[Stroke], offset: Point) -> bool {
         let before = self.current.clone();
         self.clear_selection();
+        let mut group_map: HashMap<String, String> = HashMap::new();
         for source in strokes {
             let mut copy = source.clone();
             transform(source, &mut copy, Point::ZERO, Point::new(1., 1.), offset);
@@ -525,7 +759,18 @@ impl Ink {
             if id == source.id {
                 id = next_id(&mut self.sequence);
             }
-            Arc::make_mut(&mut copy.data).id = id;
+            let data = Arc::make_mut(&mut copy.data);
+            data.id = id;
+            if let Some(old_gid) = source.group_id.as_ref() {
+                let new_gid = group_map
+                    .entry(old_gid.clone())
+                    .or_insert_with(|| {
+                        self.sequence = self.sequence.wrapping_add(1);
+                        format!("ink-grp-{}", self.sequence)
+                    })
+                    .clone();
+                data.group_id = Some(new_gid);
+            }
             self.current.selected.insert(self.current.strokes.len());
             self.current.strokes.push(copy);
         }

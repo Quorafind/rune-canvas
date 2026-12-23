@@ -16,7 +16,7 @@ const BASE: &str = "rune-ink-preview";
 pub fn svg(strokes: &[Stroke]) -> Option<(Rect, String)> {
     let bounds = strokes
         .iter()
-        .filter(|s| !s.outline().is_empty())
+        .filter(|s| !s.hidden && !s.outline().is_empty())
         .map(Stroke::bounds)
         .reduce(union)?;
     let x = bounds.x.floor();
@@ -28,6 +28,9 @@ pub fn svg(strokes: &[Stroke]) -> Option<(Rect, String)> {
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#
     );
     for stroke in strokes {
+        if stroke.hidden {
+            continue;
+        }
         let Some((first, rest)) = stroke.outline().split_first() else {
             continue;
         };

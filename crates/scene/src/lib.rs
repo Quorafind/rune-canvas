@@ -17,13 +17,16 @@ use canvas_schema::{Canvas, NodeKind, Side as SchemaSide};
 pub use commands::Clipboard;
 use history::Change;
 use link::{Anchor, Wire};
-pub use route::round_corners;
-pub use snap::SnapSettings;
+pub use route::{EDGE_STYLE_KEY, EdgeDash, EdgeShape, EdgeStyle, polyline_midpoint, round_corners};
+pub use snap::{GuideKind, GuideLine, SnapSettings};
 use transform::{Transform, bounds, encloses};
 
 const HISTORY_LIMIT: usize = 64;
 const HANDLE_RADIUS: f64 = 9.0;
 const TAP_DISTANCE: f64 = 3.0;
+
+pub const NODE_HIDDEN_KEY: &str = "runeHidden";
+pub const GROUP_FOLDED_KEY: &str = "runeGroupFolded";
 
 type Selection = BTreeSet<usize>;
 type Tracks<K> = HashMap<K, Spring>;
@@ -57,6 +60,7 @@ struct Gesture {
     before: Selection,
     before_edge: Option<usize>,
     bypass_snap: bool,
+    toggle_on_click: Option<usize>,
     action: Action,
 }
 
@@ -72,12 +76,15 @@ pub struct Scene {
     pub snap: SnapSettings,
     indices: HashMap<String, usize>,
     selection: Selection,
+    hovered: Option<usize>,
     selected_edge: Option<usize>,
     emphasis: Tracks<usize>,
     folds: Tracks<usize>,
     magnets: Tracks<Anchor>,
     parents: Vec<Option<usize>>,
     owners: Vec<usize>,
+    explicit_hidden: HashSet<usize>,
+    group_folded_counts: HashMap<usize, usize>,
     mm_hidden: HashMap<usize, usize>,
     mm_counts: HashMap<usize, usize>,
     mm_sides: HashMap<usize, Vec<SchemaSide>>,
@@ -101,7 +108,7 @@ impl Scene {
             indices,
             ..Self::default()
         };
-        scene.sync_mindmap_folds();
+        scene.sync_persisted_group_folds(false);
         scene
     }
 
@@ -140,6 +147,17 @@ impl Scene {
         self.selected_edge
     }
 
+    pub fn fresh_edge_id(&self) -> String {
+        let ids: HashSet<_> = self.canvas.edges().iter().map(|e| e.id.as_str()).collect();
+        let mut number = ids.len() + 1;
+        let mut key = format!("edge-{number}");
+        while ids.contains(key.as_str()) || self.indices.contains_key(&key) {
+            number += 1;
+            key = format!("edge-{number}");
+        }
+        key
+    }
+
     pub fn select(&mut self, index: usize) {
         if index < self.canvas.nodes().len() && !self.hidden(index) {
             self.set_selection(Selection::from([index]));
@@ -150,6 +168,16 @@ impl Scene {
         if index < self.canvas.nodes().len() && !self.hidden(index) {
             let mut next = self.selection.clone();
             next.insert(index);
+            self.set_selection(next);
+        }
+    }
+
+    pub fn toggle_select(&mut self, index: usize) {
+        if index < self.canvas.nodes().len() && !self.hidden(index) {
+            let mut next = self.selection.clone();
+            if !next.remove(&index) {
+                next.insert(index);
+            }
             self.set_selection(next);
         }
     }
@@ -169,6 +197,80 @@ impl Scene {
 
     pub fn collapsed(&self, index: usize) -> bool {
         self.folds.get(&index).is_some_and(|s| s.target() > 0.0)
+    }
+
+    pub fn node_own_hidden(&self, index: usize) -> bool {
+        self.canvas
+            .nodes()
+            .get(index)
+            .is_some_and(|n| n.extra.get(NODE_HIDDEN_KEY).and_then(|v| v.as_bool()) == Some(true))
+    }
+
+    pub fn group_persisted_folded(&self, index: usize) -> bool {
+        self.canvas.nodes().get(index).is_some_and(|n| {
+            matches!(n.kind, NodeKind::Group { .. })
+                && n.extra
+                    .get(GROUP_FOLDED_KEY)
+                    .and_then(|v| v.as_bool())
+                    == Some(true)
+        })
+    }
+
+    pub fn explicitly_hidden(&self, index: usize) -> bool {
+        self.explicit_hidden.contains(&index)
+    }
+
+    pub fn group_folded_count(&self, index: usize) -> usize {
+        self.group_folded_counts.get(&index).copied().unwrap_or(0)
+    }
+
+    /// 依据文档中节点扩展字段 `runeGroupFolded` 重建群组折叠状态与几何归属（加载、替换、撤销/重做调用）。
+    pub fn sync_persisted_group_folds(&mut self, animate: bool) {
+        let nodes = self.canvas.nodes();
+        let mut folded_groups: Vec<(usize, i64)> = nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                (matches!(n.kind, NodeKind::Group { .. })
+                    && n.extra
+                        .get(GROUP_FOLDED_KEY)
+                        .and_then(|v| v.as_bool())
+                        == Some(true))
+                .then_some((i, n.width.max(0) * n.height.max(0)))
+            })
+            .collect();
+        // 先按外层（面积更大）处理，再允许内层群组保留嵌套父链
+        folded_groups.sort_by(|a, b| b.1.cmp(&a.1));
+        self.parents.clear();
+        self.parents.resize(nodes.len(), None);
+        if animate {
+            let folded_set: HashSet<usize> = folded_groups.iter().map(|&(i, _)| i).collect();
+            for (&i, s) in &mut self.folds {
+                if !folded_set.contains(&i) {
+                    s.set_target(0.0);
+                }
+            }
+            for &(gi, _) in &folded_groups {
+                retarget(&mut self.folds, gi, true);
+            }
+            self.animating = true;
+        } else {
+            self.folds.clear();
+            for &(gi, _) in &folded_groups {
+                self.folds.insert(gi, Spring::new(1.0));
+            }
+        }
+        // 子组先挂进更小包含组，再逐层向上（由 `update_owners` 计算最外层可见代理）
+        let mut inner_first = folded_groups.clone();
+        inner_first.reverse();
+        for (gi, _) in inner_first {
+            for (i, parent) in self.parents.iter_mut().enumerate() {
+                if parent.is_none() && encloses(nodes, gi, i) {
+                    *parent = Some(gi);
+                }
+            }
+        }
+        self.update_owners();
     }
 
     pub fn toggle_group(&mut self, index: usize) {
@@ -352,10 +454,39 @@ impl Scene {
         }
     }
 
+    fn sync_explicit_hidden(&mut self) {
+        self.explicit_hidden.clear();
+        let nodes = self.canvas.nodes();
+        let mut hidden_groups = Vec::new();
+        for (i, n) in nodes.iter().enumerate() {
+            if n.extra
+                .get(NODE_HIDDEN_KEY)
+                .and_then(|v| v.as_bool())
+                == Some(true)
+            {
+                self.explicit_hidden.insert(i);
+                if matches!(n.kind, NodeKind::Group { .. }) {
+                    hidden_groups.push(i);
+                }
+            }
+        }
+        if !hidden_groups.is_empty() {
+            for i in 0..nodes.len() {
+                if !self.explicit_hidden.contains(&i)
+                    && hidden_groups.iter().any(|&gi| encloses(nodes, gi, i))
+                {
+                    self.explicit_hidden.insert(i);
+                }
+            }
+        }
+    }
+
     // 线性计算最外层代理组，复用已走过的父链，连线每帧只需两次索引查找。
     fn update_owners(&mut self) {
+        self.sync_explicit_hidden();
         self.sync_mindmap_folds();
         self.owners.clear();
+        self.group_folded_counts.clear();
         if self.folds.is_empty() {
             let visible_selection: Selection = self
                 .selected_indices()
@@ -382,6 +513,14 @@ impl Scene {
                 self.owners[child] = self.owners[root];
             }
         }
+        // 统计每个折叠群组包含的节点数
+        let nodes = self.canvas.nodes();
+        for (&gi, s) in &self.folds {
+            if s.target() > 0.0 && gi < nodes.len() {
+                let count = (0..nodes.len()).filter(|&i| encloses(nodes, gi, i)).count();
+                self.group_folded_counts.insert(gi, count);
+            }
+        }
         self.set_selection(
             self.selected_indices()
                 .filter(|&i| !self.hidden(i))
@@ -398,7 +537,7 @@ impl Scene {
     }
 
     pub fn hidden(&self, index: usize) -> bool {
-        self.owner(index) != index
+        self.explicit_hidden.contains(&index) || self.owner(index) != index
     }
 
     pub fn rect(&self, index: usize) -> Rect {
@@ -413,6 +552,31 @@ impl Scene {
             t.interpolate(index, &mut rect);
         }
         rect
+    }
+
+    pub fn set_hovered(&mut self, index: Option<usize>) {
+        self.hovered = index.filter(|&i| i < self.canvas.nodes().len() && !self.hidden(i));
+    }
+
+    pub fn hovered(&self) -> Option<usize> {
+        self.hovered
+    }
+
+    fn port_at(&self, i: usize, at: Point, zoom: f64) -> Option<Handle> {
+        let r = self.rect(i);
+        let line = hit::linear(&self.canvas.nodes()[i]);
+        let extent = if line {
+            r.width.max(r.height)
+        } else {
+            r.width.min(r.height)
+        };
+        let radius = (HANDLE_RADIUS / zoom).min(extent * 0.35);
+        if let Some(side) = nearest_anchor(r, at, radius)
+            && (!line || r.center().distance(r.anchor(side)) > radius)
+        {
+            return Some(Handle::Port((i, side)));
+        }
+        None
     }
 
     fn handle(&self, at: Point, zoom: f64) -> Option<Handle> {
@@ -436,6 +600,13 @@ impl Scene {
             {
                 return Some(Handle::Port((i, side)));
             }
+        }
+        if let Some(i) = self.hovered
+            && i < self.canvas.nodes().len()
+            && !self.hidden(i)
+            && !self.selection.contains(&i)
+        {
+            return self.port_at(i, at, zoom);
         }
         None
     }
@@ -461,11 +632,17 @@ impl Scene {
 
     /// 参考线均为世界坐标。竖线固定 x，横线固定 y，末两项为另一轴上的起终点。
     pub fn guides(&self) -> impl Iterator<Item = (bool, f64, f64, f64)> + '_ {
+        self.guides_detailed()
+            .map(|g| (g.vertical, g.axis, g.start, g.end))
+    }
+
+    /// 带类型区分（边缘 / 中心 / 网格）的参考线，支持同轴边缘与中心同时展示。
+    pub fn guides_detailed(&self) -> impl Iterator<Item = GuideLine> + '_ {
         let guides = match self.action() {
             Some(Action::Transform(t)) => t.guides.as_slice(),
             _ => &[],
         };
-        guides.iter().flatten().copied()
+        guides.iter().flat_map(|list| list.iter().copied())
     }
 
     /// 每次移动或松开指针前更新临时开关。手势结束时自动销毁，不影响用户偏好。
@@ -484,6 +661,7 @@ impl Scene {
         let before = self.selection.clone();
         let before_edge = self.selected_edge;
         let hit = self.hit_at(at, zoom);
+        let mut toggle_on_click = None;
         let action = match (self.handle(at, zoom), hit) {
             (Some(Handle::Corner(i)), _) => Action::Transform(Transform::new(self, i, true)),
             (Some(Handle::Port(pin)), _) => Action::Wire(Wire::new(self, pin, at, shift)),
@@ -497,10 +675,9 @@ impl Scene {
             }
             (None, node) => match node {
                 Some(i) if shift && self.selected(i) => {
-                    let mut next = before.clone();
-                    next.remove(&i);
-                    self.set_selection(next);
-                    Action::Press
+                    // 延后到松手未发生拖动时再反选，确保已选节点同样可直接 Shift/Ctrl 拖动断线或自动连线。
+                    toggle_on_click = Some(i);
+                    Action::Transform(Transform::new(self, i, false))
                 }
                 Some(i) => {
                     if shift {
@@ -528,6 +705,7 @@ impl Scene {
             before,
             before_edge,
             bypass_snap: false,
+            toggle_on_click,
             action,
         });
     }
@@ -576,6 +754,17 @@ impl Scene {
 
     /// 仅实际写入文档时返回 true。一次连续拖动产生一条撤销记录。
     pub fn up(&mut self, at: Point, zoom: f64) -> bool {
+        self.up_with_edges(at, zoom, Vec::new(), None)
+    }
+
+    /// 结束手势并在同一条撤销记录中原子应用连线断开/新增（用于拖动断线与拖动自动连线）。
+    pub fn up_with_edges(
+        &mut self,
+        at: Point,
+        zoom: f64,
+        mut remove_edges: Vec<usize>,
+        add_edge: Option<canvas_schema::Edge>,
+    ) -> bool {
         if !at.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
             self.cancel();
             return false;
@@ -584,16 +773,50 @@ impl Scene {
         let Some(drag) = self.gesture.take() else {
             return false;
         };
+        let moved = (at - drag.origin).length() * zoom >= TAP_DISTANCE;
         match drag.action {
-            Action::Transform(t) if t.changed(&self.canvas) => {
-                self.record(Change::Geometry(t.initial));
+            Action::Transform(t) => {
+                if !moved && let Some(i) = drag.toggle_on_click {
+                    let mut next = self.selection.clone();
+                    next.remove(&i);
+                    self.set_selection(next);
+                    return false;
+                }
+                let geom_changed = t.changed(&self.canvas);
+                remove_edges.sort_unstable();
+                remove_edges.dedup();
+                remove_edges.retain(|&idx| idx < self.canvas.edges().len());
+                let has_edge_edit = moved && (!remove_edges.is_empty() || add_edge.is_some());
+                if !geom_changed && !has_edge_edit {
+                    return false;
+                }
+                if !has_edge_edit {
+                    self.record(Change::Geometry(t.initial));
+                    return true;
+                }
+                let mut remove = history::ListEdit::remove(remove_edges);
+                let mut removed_edge_list = self.canvas.edges.take();
+                // 手动应用 remove + add，并把两者与位移合并到单条 MoveAndEdges 撤销记录中。
+                let remove_edit = {
+                    let mut list = removed_edge_list.take();
+                    remove.flip_for_commit(&mut list);
+                    removed_edge_list = list;
+                    remove
+                };
+                let add_start = removed_edge_list.as_ref().map_or(0, Vec::len);
+                let mut add = history::ListEdit::append(add_start, add_edge.into_iter().collect());
+                add.flip_for_commit(&mut removed_edge_list);
+                self.canvas.edges = removed_edge_list;
+                self.update_owners();
+                self.record(Change::MoveAndEdges {
+                    poses: t.initial,
+                    remove: remove_edit,
+                    add,
+                    applied: true,
+                });
                 true
             }
-            Action::Wire(w) => w.commit(
-                self,
-                zoom,
-                (at - drag.origin).length() * zoom >= TAP_DISTANCE,
-            ),
+            Action::Wire(w) => w.commit(self, zoom, moved),
             _ => false,
         }
     }

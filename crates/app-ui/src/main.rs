@@ -27,6 +27,7 @@ mod shapes;
 mod sound;
 mod state;
 mod storage;
+mod themes;
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +66,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(dialog) = actions::prompt_view(s, w, h) {
         root = root.child(dialog);
+    }
+    if let Some(editor) = actions::edge_label_view(s, w, h) {
+        root = root.child(editor);
     }
     if let Some(panel) = embed_editor::view(s, w, h) {
         root = root.child(panel);

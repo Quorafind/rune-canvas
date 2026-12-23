@@ -61,9 +61,18 @@ const glyphs = {
   duplicate:'M9 9H20V20H9Z M5 15H3V3H15V5',
   front:'M5 15L12 8L19 15 M5 4H19 M12 8V21',back:'M5 9L12 16L19 9 M5 20H19 M12 16V3',
   start:'M4 12H20M11 5L4 12L11 19', end:'M4 12H20M13 5L20 12L13 19',
+  'edge-curve':'M4 18C10 18 14 6 20 6',
+  'edge-straight':'M4 18L20 6',
+  'edge-elbow':'M4 18H12V6H20',
+  'edge-wavy':'M3 12Q6 6 9 12T15 12T21 12',
+  'edge-dash-solid':'M4 12H20',
+  'edge-dash-dashed':'M4 12H8.5 M10.5 12H14.5 M16.5 12H20',
+  'edge-dash-dotted':'M5 12H5.5 M9.5 12H10 M14 12H14.5 M18.5 12H19',
   reveal:'M3 6H10L12 8H21V19H3Z M10.5 13.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M14.8 15.3L17 17.5',
   'drag-out':'M15 3H21V9 M10 14L21 3 M18 13V19Q18 21 16 21H5Q3 21 3 19V8Q3 6 5 6H11',
   mindmap:'M4 12H9 M9 12C11 12 11 6 14 6H18 M9 12C11 12 11 18 14 18H18 M2.5 10.5A1.5 1.5 0 1 0 2.5 13.5A1.5 1.5 0 1 0 2.5 10.5 M19.5 4.5A1.5 1.5 0 1 0 19.5 7.5A1.5 1.5 0 1 0 19.5 4.5 M19.5 16.5A1.5 1.5 0 1 0 19.5 19.5A1.5 1.5 0 1 0 19.5 16.5',
+  layers:'M12 2L2 7L12 12L22 7L12 2Z M2 12L12 17L22 12 M2 17L12 22L22 17',
+  'eye-off':'M3 3L21 21 M10.6 10.6A2.5 2.5 0 0 0 13.4 13.4 M9.4 6.3A10.7 10.7 0 0 1 12 6C18.5 6 22 12 22 12A18 18 0 0 1 18.7 15.8 M6.6 8.3A17.7 17.7 0 0 0 2 12S5.5 18 12 18A10.4 10.4 0 0 0 15.3 17.4',
   more:'M5 12h.5 M12 12h.5 M19 12h.5',
 }
 
@@ -103,7 +112,11 @@ const labels = {
   plus:'放大',minus:'缩小',fit:'适合窗口 · F',one:'回到 100%',import:'插入附件 · Ctrl+I',pin:'切换置顶',record:'录音',
   new:'新建画布',open:'打开画布',link:'添加链接',menu:'文档菜单',history:'历史记录',settings:'画布设置',duplicate:'复制所选 · Ctrl+D',delete:'删除所选',
   edit:'编辑 · F2','drag-out':'拖出到编辑器或文件树（按住拖动，Shift 移动）',front:'置于顶层',back:'置于底层',start:'切换起点箭头',end:'切换终点箭头',
-  'group-selection':'将所选节点组合 · Ctrl+G',close:'关闭',more:'更多操作',
+  'edge-shape-curve':'连线形状：曲线','edge-shape-straight':'连线形状：直线','edge-shape-elbow':'连线形状：折线','edge-shape-wavy':'连线形状：波浪线',
+  'edge-dash':'切换连线线型（实线 / 虚线 / 点线）',
+  'group-selection':'将所选对象组合 · Ctrl+G',ungroup:'取消组合 · Ctrl+Shift+G',
+  layers:'图层与分层面板 · Alt+L','fold-group':'折叠 / 展开群组','hide-selection':'隐藏所选图层',
+  close:'关闭',more:'更多操作',
 }
 
 // 底部居中精简创作 Dock（9 槽）：导航 | 内容 | 形状/线条 | 画笔/橡皮/样式
@@ -166,6 +179,9 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   status.title='画布保存状态'
   status.setAttribute('aria-label','画布保存状态')
   refs.set('save-status', status)
+  append(docbar,'rc-divider')
+  const layersBtn = button(docbar,'layers','layers',labels.layers)
+  layersBtn.setAttribute('aria-expanded','false')
 
   // 2) 顶部居中：独立双态模式分段胶囊（画布 | 脑图），彻底与画笔工具分离
   const modeSwitch = panel('mode-switch','rc-glass')
@@ -248,8 +264,11 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     })
   }
   for (const [k, alias] of [
-    ['edit','pen'],['card-fold','fold-card'],['fit-content','fit-content'],
-    ['duplicate','duplicate'],['group-selection','group'],['front','front'],['back','back'],
+    ['edit','pen'],['fold-group','fold-card'],['card-fold','fold-card'],['fit-content','fit-content'],
+    ['hide-selection','eye-off'],
+    ['duplicate','duplicate'],['group-selection','group'],['ungroup','ungroup'],['front','front'],['back','back'],
+    ['edge-shape-curve','edge-curve'],['edge-shape-straight','edge-straight'],
+    ['edge-shape-elbow','edge-elbow'],['edge-shape-wavy','edge-wavy'],['edge-dash','edge-dash-solid'],
     ['start','start'],['end','end'],['delete','delete'],
   ]) button(choice,k,alias)
 
@@ -409,7 +428,8 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   const tipHead=append(tips,'rc-panel-title','画布操作')
   button(tipHead,'tips-close','close','关闭')
   for (const [left,right] of [
-    ['缩放 / 平移','滚轮 / 空格拖动 / 中键'],['框选 / 多选','拖空白 / Shift 点选'],
+    ['缩放 / 平移','滚轮 / 空格拖动 / 中键'],['框选 / 多选','拖空白 / Shift 或 Ctrl 点选'],
+    ['拖动自动连线 / 断开连线','Ctrl+拖动连附近 / Shift+拖动断连线'],
     ['触屏多指 / 长按','划空白平移 · 长按拖动或框选 · 双指撤销 / 三指重做'],
     ['画布内搜索 / 快速连线','Ctrl+F / Ctrl+Shift+K'],
     ['从子画布拖出卡片','Alt 拖出移入（Alt+Shift 复制）'],
@@ -585,6 +605,8 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       else if(key==='drag-out') { /* 按住拖动通过 pointerdown 发起宿主拖拽 */ }
       else if(key==='choice-color'){ paletteAnchor=b; dispatch('palette') }
       else if(key==='palette'){ paletteAnchor=b; dispatch('palette') }
+      else if(key.startsWith('edge-shape-')) dispatch('edge-shape',key.slice(11))
+      else if(key==='edge-dash') dispatch('edge-dash')
       else if(key.startsWith('menu-'))dispatch(key.slice(5))
       else if(key.startsWith('brush-')) dispatch(key.slice(6))
       else dispatch(key)
@@ -617,7 +639,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
         lastBrush = currentTool
         swapButtonGlyph(refs.get('pen'), lastBrush)
       }
-      if(s.preferences)quick.update(s.preferences)
+      if(s.preferences)quick.update(s.preferences, { themeId: s.themeId, boardTheme: s.boardTheme })
       title.textContent = s.title.replace(/\.(canvas|excalidraw(?:\.md)?)$/i,'')
       title.title = title.textContent+'.'+s.format
       formatLabel.textContent=s.format==='excalidraw.md'?'MD':'EX'
@@ -639,6 +661,15 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       pressed('eraser', currentTool === 'eraser')
       pressed('palette', open === 'palette')
       pressed('search', Boolean(s.searchOpen))
+      pressed('layers', Boolean(s.layersOpen))
+      layersBtn.setAttribute('aria-expanded', String(Boolean(s.layersOpen)))
+      const layersTip = s.hiddenCount > 0
+        ? `图层与分层面板（${s.hiddenCount} 个已隐藏） · Alt+L`
+        : labels.layers
+      if (layersBtn.title !== layersTip) {
+        layersBtn.title = layersTip
+        layersBtn.setAttribute('aria-label', layersTip)
+      }
       pressed('color-brush', Boolean(s.colorBrush))
 
       const mmOn = Boolean(s.mindmap?.enabled)
@@ -687,22 +718,61 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       arrangeTrigger.hidden=!canArrange(s)
       arrangement.update(s)
       placement.invalidate()
-      refs.get('group-selection').hidden=s.selectedNodes<2
+      const groupBtn=refs.get('group-selection')
+      groupBtn.hidden=!s.canGroupSelection
+      const groupTitle=s.isPureInkGroup?'将所选笔迹组合为一幅图 · Ctrl+G':'将所选对象编组 · Ctrl+G'
+      if(groupBtn.title!==groupTitle){groupBtn.title=groupTitle;groupBtn.setAttribute('aria-label',groupTitle)}
+      refs.get('ungroup').hidden=!s.canUngroupSelection
       if (dragOutBtn) dragOutBtn.hidden = !(s.selectedNodes > 0 && !s.edge)
+      const foldGroupBtn=refs.get('fold-group')
+      foldGroupBtn.hidden=!s.canFoldGroup
+      if(s.canFoldGroup){
+        const fgTip=s.singleGroupFolded?'展开群组并显示内部卡片':'折叠群组并隐藏内部卡片'
+        if(foldGroupBtn.title!==fgTip){foldGroupBtn.title=fgTip;foldGroupBtn.setAttribute('aria-label',fgTip)}
+        pressed('fold-group',Boolean(s.singleGroupFolded))
+      }
+      refs.get('hide-selection').hidden=!s.canHideSelection
       const foldableTarget = s.selectedNodes > 0 && !s.edge && !s.selectedInk && s.canFoldCard
       refs.get('card-fold').hidden = !foldableTarget
       refs.get('fit-content').hidden = !foldableTarget
       for(const key of ['front','back','duplicate']) refs.get(key).hidden=Boolean(s.edge)
       const attachment=s.target?.runeEmbed || /\.pdf(?:[#?]|$)/i.test(s.target?.file||'')
       refs.get('edit').hidden=!(s.canEdit || s.selection===1 && attachment)
+      const edgeShapes=['curve','straight','elbow','wavy']
+      const curEdgeShape=s.edgeStyle?.shape||'curve'
+      const curEdgeDash=s.edgeStyle?.dash||'solid'
+      for(const sh of edgeShapes){
+        const k='edge-shape-'+sh
+        refs.get(k).hidden=!s.edge
+        pressed(k, Boolean(s.edge&&curEdgeShape===sh))
+      }
+      const dashBtn=refs.get('edge-dash')
+      dashBtn.hidden=!s.edge
+      if(s.edge){
+        const dashGlyph='edge-dash-'+curEdgeDash
+        if(dashBtn.dataset.dashGlyph!==dashGlyph){
+          dashBtn.dataset.dashGlyph=dashGlyph
+          swapButtonGlyph(dashBtn,dashGlyph)
+        }
+        const dashNames={solid:'实线',dashed:'虚线',dotted:'点线'}
+        const dashTip='线型：'+(dashNames[curEdgeDash]||'实线')+'（点击切换）'
+        dashBtn.title=dashTip
+        dashBtn.setAttribute('aria-label',dashTip)
+        pressed('edge-dash',curEdgeDash!=='solid')
+      }
       for(const key of ['start','end']) refs.get(key).hidden=!s.edge
       pressed('start',s.edge?.fromEnd==='arrow')
       pressed('end',s.edge && s.edge.toEnd!=='none')
       count.textContent = s.selection ? '已选择 '+s.selection+' 项' :
         s.nodeCount+' 个节点　·　'+s.edgeCount+' 条连线'+(s.inkCount?'　·　'+s.inkCount+' 笔':'')
-      const currentColor=colorOf(s.color)
+      const activePal=s.palette
+      const currentColor=colorOf(s.color,'#22675e',activePal)
       root.style.setProperty('--rc-current',currentColor)
-      for(const p of presets)pressed('color-'+p,currentColor.toLowerCase()===colorOf(p).toLowerCase())
+      for(const p of presets){
+        const sw=colorOf(p,'#22675e',activePal)
+        if(/^[1-6]$/.test(p))refs.get('color-'+p)?.style.setProperty('--swatch',sw)
+        pressed('color-'+p,currentColor.toLowerCase()===sw.toLowerCase())
+      }
       if(doc.activeElement!==hex) hex.value=currentColor.toUpperCase()
       if(doc.activeElement!==pick) pick.value=currentColor.length>=7 ? currentColor.slice(0,7) : '#22675e'
       width.input.value=s.width

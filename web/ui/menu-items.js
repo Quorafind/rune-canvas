@@ -1,16 +1,32 @@
 // 三端采用相同的交互语义。浏览器和 Obsidian 各自绘制菜单（均支持子菜单）。
-export function canvasMenuItems({edge,target,count,groups,canPaste,canEdit,vault,canReveal,mindmap},invoke) {
+export function canvasMenuItems({edge,edgeStyle,target,count,selectedNodes=0,selectedInk=0,selectedInkGroup=false,canGroupInk=false,hasHidden=false,layersOpen=false,groupFolded=false,groups,canPaste,canEdit,vault,canReveal,mindmap},invoke) {
   const item=(title,icon,key,flags={})=>({title,icon,run:()=>invoke(key,flags.value),...flags})
   const group=(title,icon,submenu)=>({title,icon,submenu})
   const remove=item('删除所选','trash-2','delete',{danger:true})
-  if(edge)return [
-    item('编辑连线标签','pencil','edit'),
-    group('箭头','arrow-right',[
-      item(edge.fromEnd==='arrow'?'移除起点箭头':'添加起点箭头','arrow-left','start'),
-      item(edge.toEnd==='none'?'添加终点箭头':'移除终点箭头','arrow-right','end'),
-    ]),
-    item('连线颜色','palette','palette'),null,remove,
-  ]
+  if(edge){
+    const curShape=edgeStyle?.shape||'curve'
+    const curDash=edgeStyle?.dash||'solid'
+    const mark=(on,text)=>(on?'✓ ':'')+text
+    return [
+      item('编辑连线标签','pencil','edit'),
+      group('连线形状','edge-curve',[
+        item(mark(curShape==='curve','曲线'),'edge-curve','edge-shape',{value:'curve'}),
+        item(mark(curShape==='straight','直线'),'edge-straight','edge-shape',{value:'straight'}),
+        item(mark(curShape==='elbow','折线'),'edge-elbow','edge-shape',{value:'elbow'}),
+        item(mark(curShape==='wavy','波浪线'),'edge-wavy','edge-shape',{value:'wavy'}),
+      ]),
+      group('连线线型','edge-dash-dashed',[
+        item(mark(curDash==='solid','实线'),'edge-dash-solid','edge-dash',{value:'solid'}),
+        item(mark(curDash==='dashed','虚线'),'edge-dash-dashed','edge-dash',{value:'dashed'}),
+        item(mark(curDash==='dotted','点线'),'edge-dash-dotted','edge-dash',{value:'dotted'}),
+      ]),
+      group('箭头','arrow-right',[
+        item(edge.fromEnd==='arrow'?'移除起点箭头':'添加起点箭头','arrow-left','start'),
+        item(edge.toEnd==='none'?'添加终点箭头':'移除终点箭头','arrow-right','end'),
+      ]),
+      item('连线颜色','palette','palette'),null,remove,
+    ]
+  }
   if(!count)return [
     item('新建卡片','file-plus-2','note'),
     item('新建分组','square-dashed','group'),
@@ -30,6 +46,9 @@ export function canvasMenuItems({edge,target,count,groups,canPaste,canEdit,vault
       item('导出脑图为 Markdown 大纲','file-text','mindmap-export-md'),
     ]),
     group('画布工具','layers',[
+      item(layersOpen?'收起图层面板 (Alt+L)':'打开图层与分层面板 (Alt+L)','layers','layers'),
+      ...(hasHidden?[item('显示全部隐藏图层','eye','show-all-hidden')]:[]),
+      null,
       item('画布内搜索 (Ctrl+F)','scan','search'),
       item('按双链自动连线','link','auto-link'),
       null,
@@ -88,14 +107,21 @@ export function canvasMenuItems({edge,target,count,groups,canPaste,canEdit,vault
     menu.push(group('折线样式','line',shapeOps))
   }
   const layoutItems=[]
-  if(groups===1&&count===1)layoutItems.push(item('选择组内对象','list-checks','select-contents'))
+  if(groups===1&&count===1){
+    layoutItems.push(item(groupFolded?'展开群组并显示内部卡片':'折叠群组并隐藏内部卡片','layers','fold-group'))
+    layoutItems.push(item('选择组内对象','list-checks','select-contents'))
+  }
   if(groups||count>=2)layoutItems.push(item('排列与布局','layout-grid','arrange'))
   if(groups)layoutItems.push(item('取消分组，保留内容','ungroup','ungroup'))
-  if(count>=2)layoutItems.push(item('将所选节点组合','group','group-selection'))
+  else if(selectedInkGroup)layoutItems.push(item('拆散笔迹组合 (Ctrl+Shift+G)','ungroup','ungroup'))
+  if(canGroupInk)layoutItems.push(item('将所选笔迹组合为一幅图 (Ctrl+G)','group','group-selection'))
+  if(selectedInk>0&&selectedNodes===0)layoutItems.push(item('用画布分组框住笔迹','square-dashed','group-frame'))
+  else if(count>=2&&!canGroupInk&&(!selectedInk||selectedNodes>0))layoutItems.push(item('将所选对象编组 (Ctrl+G)','group','group-selection'))
   if(layoutItems.length>1)menu.push(group('编组与排列','layout-grid',layoutItems))
   else if(layoutItems.length===1)menu.push(layoutItems[0])
   return [
     ...menu,
+    item('隐藏所选图层','eye-off','hide-selection'),
     item('颜色和笔触','palette','palette'),null,
     item('复制','copy','copy'),
     item('创建副本','copy-plus','duplicate'),

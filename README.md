@@ -19,6 +19,10 @@ A high-performance infinite canvas built with **Rust 2024** and **Rune**, target
 
 ## Key Features
 
+- **8 Built-in Color Themes & Per-Board Persistence**: Choose from 8 dual-mode (light/dark) palettes (`Default`, `Parchment`, `Morandi`, `Nord`, `Blueprint`, `Botanical`, `Sakura`, `Minimal`) globally or per canvas (`runeTheme`) without altering JSON Canvas `1`–`6` color values.
+- **Layers Panel, Visibility & Persistent Group Folding**: Dedicated left-side Layers panel (`Alt+L`) with nested group/ink tree, search & filter pills, per-element hide persistence (`runeHidden` / `hidden`), and persistent group folding (`runeGroupFolded`) into a compact 40px header bar with wavy dashed cross-group proxy connectors.
+- **Borderless Ink Grouping & Flexible Connectors**: Group/ungroup freehand ink strokes logically (`groupId`) without wrapping them in a visible Group box; double-click any connector to edit labels inline; customize 4 connector shapes (`curve` / `straight` / `elbow` / `wavy`) and 3 dash styles (`solid` / `dashed` / `dotted`) persisted in `runeStyle`.
+- **Precision Interactions & Ergonomics**: Center-axis snapping guides with midpoint dots, hover-to-reveal connection ports on unselected cards, `Ctrl/Cmd` additive multi-select & toggle, `Shift+Drag` edge detaching, `Ctrl+Drag` proximity auto-linking, 3-mode `Enter` key customization while editing cards, vault folder autocomplete on Save As, and Obsidian `editor-paste` attachment bridge.
 - **MindMap Mode & Full Shortcuts (All Platforms)**: Full native mind-mapping engine with 5 directions (`LR` / `RL` / `BI` / `TB` / `BT`), subtree collapse badges (`−` / `+N`, compatible with `node.collapsed`), automatic branch color inheritance, multi-level Markdown heading splitting (`#`–`######`), Markdown outline export, and global pass-through shortcuts compatible with `Obsidian-Canvas-MindMap` (`Tab`, `Enter`/`Shift+Enter`, short-press `Space`, `Alt+Arrows`, `Alt+Shift+Arrows`, `Ctrl+Arrows`, `Ctrl+Shift+Arrows`, `Ctrl+/`, `Alt+M`).
 - **Canvas Power Kit (Rust/WASM `canvas-kit`)**: Full-board fuzzy search & jump (`Ctrl+F`), single-card folding (`runeFolded`), adaptive resize-to-fit & collision push-apart, 8-side wikilink auto-linking & quick connect (`Ctrl+Shift+K`), connected-edge focus highlight, and continuous color painting.
 - **Nested Sub-Canvas Extraction**: Zoom up to **5 levels** deep into `.canvas` sub-boards, and pull cards straight out of a sub-canvas preview into the current board (`Alt+Drag` to move with auto-save, `Alt+Shift+Drag` to copy; long-press on touch).
@@ -70,7 +74,8 @@ Download the latest release assets from [GitHub Releases](https://github.com/Quo
 | Create Text / Group / Link | Double-click canvas or `T` Text, `G` Group, `Ctrl+K` Link |
 | Freehand & Eraser | `P` Pen, `B` Pencil, `M` Highlighter, `E` Eraser (`Shift` erases whole stroke), `C` Palette |
 | Shapes & Connectors | `R` Rectangle, `O` Ellipse, `D` Diamond, `A` Arrow, `L` Line; drag edge handles to connect |
-| Arrange & Grouping | `Ctrl+G` Group, `Ctrl+Shift+G` Ungroup, `Ctrl+Shift+L` Arrange panel |
+| Arrange, Layers & Grouping | `Alt+L` Layers panel, `Ctrl+G` Group (or borderless ink group), `Ctrl+Shift+G` Ungroup, `Ctrl+Shift+L` Arrange panel |
+| Multi-select & Smart Wires | `Ctrl/Cmd+Click` Multi-select/toggle, `Shift+Drag` Detach connected edges, `Ctrl+Drag` Auto-link nearby node, Double-click edge to edit label |
 | Save / Save As / Undo | `Ctrl+S` Save, `Ctrl+Shift+S` Save As, `Ctrl+Shift+M` Save as `.excalidraw.md`, `Ctrl+Z` / `Ctrl+Shift+Z` Undo / Redo |
 | MindMap Mode & Navigation | `Tab` Child, `Enter` / `Shift+Enter` Sibling, `Space` (tap) / `F2` Edit, `Ctrl+Arrow` Floating, `Ctrl+Shift+Arrow` Directional Child, `Alt+Arrow` Navigate, `Alt+Shift+Arrow` Reorder, `Ctrl+/` Collapse Subtree, `Alt+M` Toggle MindMap Bar |
 | Media & Help | `Ctrl+I` or drag-and-drop attachments, `?` Help overlay |

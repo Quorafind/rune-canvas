@@ -1206,3 +1206,79 @@ test("Morz ribbon click focuses current/existing canvas instead of creating unti
     host.cleanup();
   }
 });
+
+test("Morz 同步 8 套主题设置、Enter 三档退出键位与图层面板命令/快捷键", async () => {
+  const host = createFakeMorzHost({
+    files: {
+      "boards/v050.canvas": JSON.stringify({
+        nodes: [{ id: "n1", type: "text", x: 40, y: 40, width: 220, height: 100, text: "Hello" }],
+        edges: [],
+      }),
+    },
+  });
+  try {
+    await activate(host.ctx);
+
+    // 1. 验证设置 Schema 包含 colorTheme (8套) 与 editEnterMode (3档)
+    const schema = host.getSettingsSchema();
+    const themeField = schema.find((item) => item.key === "colorTheme");
+    const enterField = schema.find((item) => item.key === "editEnterMode");
+    assert.ok(themeField && themeField.options.length === 8, "应注册 8 套配色主题选项");
+    assert.ok(enterField && enterField.options.length === 3, "应注册 3 档 Enter 键位选项");
+
+    // 2. 验证 layers / show-all-hidden 命令与 Alt-l 快捷键注册
+    assert.ok(host.commands.has("layers"), "应注册 layers 命令");
+    assert.ok(host.commands.has("show-all-hidden"), "应注册 show-all-hidden 命令");
+    assert.equal(typeof host.getRegisteredView()?.keymap?.["Alt-l"], "function", "应注册 Alt-l 图层快捷键");
+
+    // 3. 验证 mountMorzNote 支持 shouldEnterFinish（Enter 退出、Shift+Enter 交给编辑器换行、Ctrl+Enter 退出）
+    const parent = host.doc.createElement("div");
+    let blurred = 0;
+    const note = mountMorzNote(
+      host.ctx,
+      { core: null, document: { source: { path: "boards/v050.canvas" } } },
+      parent,
+      { id: "n1", type: "text" },
+      "Line 1",
+      {
+        onChange() {},
+        onBlur() { blurred++; },
+        shouldEnterFinish: () => true,
+      },
+    );
+    note.edit();
+    const ed1 = host.createdEditors.at(-1);
+    assert.ok(ed1, "进入编辑态应创建内联编辑器");
+
+    // Shift+Enter 不应拦截退出（返回 false 交给编辑器换行）
+    const shiftRet = ed1.simulateKey({ key: "Enter", shiftKey: true, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {}, stopPropagation() {} });
+    assert.equal(shiftRet, false, "Shift+Enter 应放行给编辑器换行");
+    assert.equal(blurred, 0);
+
+    // 单按 Enter 应提交并退出编辑
+    let prevented = false;
+    const enterRet = ed1.simulateKey({
+      key: "Enter", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false,
+      preventDefault() { prevented = true; }, stopPropagation() {},
+    });
+    assert.equal(enterRet, true);
+    assert.equal(prevented, true);
+    assert.equal(blurred, 1);
+
+    // Ctrl+Enter 在非 finish 模式下也应退出编辑
+    note.edit();
+    const ed2 = host.createdEditors.at(-1);
+    let ctrlPrevented = false;
+    const ctrlRet = ed2.simulateKey({
+      key: "Enter", shiftKey: false, ctrlKey: true, metaKey: false, altKey: false,
+      preventDefault() { ctrlPrevented = true; }, stopPropagation() {},
+    });
+    assert.equal(ctrlRet, true);
+    assert.equal(ctrlPrevented, true);
+    assert.equal(blurred, 2);
+    note.destroy();
+  } finally {
+    await deactivate();
+    host.cleanup();
+  }
+});

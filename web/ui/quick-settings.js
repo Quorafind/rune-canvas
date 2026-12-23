@@ -1,6 +1,9 @@
 import { defaults, normalizePreferences } from '../preferences.js'
+import { THEMES, normalizeTheme } from '../themes.js'
+import { isDarkSurface } from './geometry.js'
 
 const glyphs = {
+  theme: 'M12 3a9 9 0 0 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 0-10H12Z M7.5 10.5h.01 M9.5 7.5h.01 M14.5 7.5h.01',
   grid: 'M4 4H20V20H4Z M4 12H20 M12 4V20',
   guides: 'M3 4V20 M7 6H17V10H7Z M7 14H21V18H7Z',
   zoom: 'M17 10.5a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0Z M15 15L21 21 M8 10.5H13 M10.5 8V13',
@@ -42,7 +45,7 @@ function saveSummary(prefs, nested = false) {
 }
 
 /** 当前画布的临时覆盖值由宿主管理。面板只提交改动项，避免写回未修改的全局偏好。 */
-export function quickSettings(root, {change, reset, global, close, nested = false} = {}) {
+export function quickSettings(root, {change, boardTheme, reset, global, close, nested = false} = {}) {
   const element = append(root, 'rc-chrome rc-quick-settings')
   element.hidden = true
   element.dataset.interactive = ''
@@ -50,7 +53,9 @@ export function quickSettings(root, {change, reset, global, close, nested = fals
   element.setAttribute('role', 'dialog')
   element.setAttribute('aria-label', '画布快速设置')
   const fields = new Map()
-  let prefs, summary, destroyed = false
+  const themeCards = new Map()
+  let prefs, summary, themeBadge, themeFollowBtn, destroyed = false
+  let currentThemeId = 'default', currentBoardTheme = null
 
   function button(parent, key, label, cls, action) {
     const el = append(parent, 'rc-qs-button ' + cls, null, 'button')
@@ -61,7 +66,36 @@ export function quickSettings(root, {change, reset, global, close, nested = fals
     return el
   }
 
-  function update(value = defaults) {
+  function syncThemeCards(themeId, boardThemeValue) {
+    currentThemeId = normalizeTheme(themeId)
+    currentBoardTheme = typeof boardThemeValue === 'string' ? normalizeTheme(boardThemeValue) : null
+    const dark = isDarkSurface(root)
+    if (themeBadge) {
+      themeBadge.textContent = currentBoardTheme ? '当前画布专属' : '跟随全局默认'
+    }
+    if (themeFollowBtn) {
+      themeFollowBtn.hidden = !currentBoardTheme
+    }
+    for (const theme of THEMES) {
+      const card = themeCards.get(theme.id)
+      if (!card) continue
+      const tokens = dark ? theme.dark : theme.light
+      card.el.setAttribute('aria-pressed', String(theme.id === currentThemeId))
+      if (card.preview.style) {
+        card.preview.style.backgroundColor = tokens.paper
+        card.preview.style.borderColor = tokens.line
+      }
+      if (card.cardBar.style) {
+        card.cardBar.style.backgroundColor = tokens.card
+        card.cardBar.style.borderColor = tokens.line
+      }
+      if (card.accentDot.style) {
+        card.accentDot.style.backgroundColor = tokens.accent
+      }
+    }
+  }
+
+  function update(value = defaults, themeMeta = null) {
     if (destroyed) return
     const next = normalizePreferences(value)
     // 画布还会因平移和选择变化而刷新。相同参数不重写输入框，保留尚未提交的草稿。
@@ -80,6 +114,11 @@ export function quickSettings(root, {change, reset, global, close, nested = fals
     }
     if (summary && (nested || prefs?.saveMode !== next.saveMode || prefs?.saveDelay !== next.saveDelay || prefs?.saveOnClose !== next.saveOnClose)) {
       summary.textContent = saveSummary(next, nested)
+    }
+    if (themeMeta) {
+      syncThemeCards(themeMeta.themeId ?? next.colorTheme, themeMeta.boardTheme)
+    } else if (prefs?.colorTheme !== next.colorTheme && !currentBoardTheme) {
+      syncThemeCards(next.colorTheme, null)
     }
     prefs = next
   }
@@ -199,6 +238,34 @@ export function quickSettings(root, {change, reset, global, close, nested = fals
   glyph(dismiss, 'close', 17)
 
   const body = append(element, 'rc-qs-body')
+  const themeSection = section('theme', '配色主题')
+  const themeMetaRow = append(themeSection, 'rc-qs-theme-meta')
+  themeBadge = append(themeMetaRow, 'rc-qs-theme-badge', '跟随全局默认', 'span')
+  themeFollowBtn = button(themeMetaRow, 'theme-follow', '恢复跟随全局主题', 'rc-qs-theme-follow', () => {
+    if (typeof boardTheme === 'function') boardTheme('follow')
+    else publish('colorTheme', 'default')
+  })
+  themeFollowBtn.textContent = '跟随全局'
+  themeFollowBtn.hidden = true
+  const themeGrid = append(themeSection, 'rc-qs-theme-grid')
+  for (const theme of THEMES) {
+    const cardBtn = button(themeGrid, 'theme-' + theme.id, '切换为' + theme.name + '配色主题', 'rc-qs-theme-card', () => {
+      if (typeof boardTheme === 'function') boardTheme(theme.id)
+      else publish('colorTheme', theme.id)
+    })
+    cardBtn.title = theme.name + ' · ' + theme.desc
+    const preview = append(cardBtn, 'rc-qs-theme-preview')
+    const cardBar = append(preview, 'rc-qs-theme-cardbar')
+    const accentDot = append(cardBar, 'rc-qs-theme-accent', null, 'span')
+    const dots = append(preview, 'rc-qs-theme-dots')
+    for (const hex of theme.palette) {
+      const d = append(dots, 'rc-qs-theme-dot', null, 'span')
+      if (d.style) d.style.backgroundColor = hex
+    }
+    append(cardBtn, 'rc-qs-theme-name', theme.name, 'span')
+    themeCards.set(theme.id, { el: cardBtn, preview, cardBar, accentDot })
+  }
+  syncThemeCards('default', null)
   const grid = section('grid', '网格')
   toggle(grid, 'gridVisible', '显示网格', '显示或隐藏画布背景网格')
   toggle(grid, 'gridSnap', '吸附到网格', '移动对象时吸附到最近的网格点')
@@ -213,6 +280,11 @@ export function quickSettings(root, {change, reset, global, close, nested = fals
   toggle(view, 'highlightConnected', '高亮关联连线', '选中卡片时突出显示相连的边与邻居节点')
   toggle(view, 'autoResizeNodes', '输入时自动扩展卡片', '编辑文本卡片时自动按内容高度扩展并推开相邻卡片')
   toggle(view, 'compactEdgeLabels', '未选中时折叠长连线标签', '长连线标签仅在选中该连线时完整显示')
+  selectField(view, 'editEnterMode', '编辑时 Enter 键', [
+    ['newline', '换行（Esc/Ctrl+Enter 结束）'],
+    ['mindmap-finish', '脑图模式结束（Shift+Enter 换行）'],
+    ['finish', '始终结束（Shift+Enter 换行）'],
+  ])
   const mm = section('mindmap', '脑图模式')
   toggle(mm, 'mindmapMode', '启用脑图模式', '启用脑图快捷控制栏、紧凑节点尺寸与分支配色（快捷键始终直通）')
   selectField(mm, 'mindmapDirection', '生长方向', [

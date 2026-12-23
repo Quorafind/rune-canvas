@@ -9,8 +9,9 @@ use rune::{
 
 use crate::{
     icons,
-    paint::{accent, ink, muted, outline, paper, tint},
+    paint::tint_with,
     state::{State, Tool},
+    themes::ThemeColors,
 };
 
 const WIDTH: f32 = 244.;
@@ -39,10 +40,11 @@ pub struct Panel {
 }
 
 impl Panel {
-    fn remember(&mut self, next: CanvasColor) {
+    fn remember(&mut self, next: CanvasColor, palette: &[u32; 6], fallback: Color) {
         // 同一 RGB 的预设和自定义写法只显示一枚色片，可恢复上次选用的写法。
-        let color = tint(Some(&next), ink());
-        self.recent.retain(|c| tint(Some(c), ink()) != color);
+        let color = tint_with(Some(&next), palette, fallback);
+        self.recent
+            .retain(|c| tint_with(Some(c), palette, fallback) != color);
         self.recent.insert(0, next);
         self.recent.truncate(MAX_RECENT);
     }
@@ -64,7 +66,8 @@ fn parse_hex(input: &str) -> Option<CanvasColor> {
 
 fn choose(s: &mut State, next: Option<CanvasColor>, tx: &mut Tx) {
     if let Some(color) = &next {
-        s.palette.remember(color.clone());
+        let th = s.theme();
+        s.palette.remember(color.clone(), &th.palette, th.ink());
     }
     s.palette.clear_input();
     tx.blur();
@@ -81,21 +84,34 @@ fn submit(s: &mut State, tx: &mut Tx) {
 }
 
 fn current_color(s: &State) -> Color {
+    let th = s.theme();
     if s.input.tool == Tool::Select {
         if let Some(i) = s.scene.selected_edge() {
-            return tint(s.scene.canvas.edges()[i].color.as_ref(), ink());
+            return tint_with(
+                s.scene.canvas.edges()[i].color.as_ref(),
+                &th.palette,
+                th.ink(),
+            );
         }
         if let Some(i) = s.scene.selected_indices().next() {
-            return tint(s.scene.canvas.nodes()[i].color.as_ref(), ink());
+            return tint_with(
+                s.scene.canvas.nodes()[i].color.as_ref(),
+                &th.palette,
+                th.ink(),
+            );
         }
         if let Some(i) = s.ink.selected_indices().next() {
-            return tint(s.ink.strokes()[i].color.parse().ok().as_ref(), ink());
+            return tint_with(
+                s.ink.strokes()[i].color.parse().ok().as_ref(),
+                &th.palette,
+                th.ink(),
+            );
         }
     }
-    tint(s.stroke_color.parse().ok().as_ref(), ink())
+    tint_with(s.stroke_color.parse().ok().as_ref(), &th.palette, th.ink())
 }
 
-fn header(s: &State, color: Color) -> El {
+fn header(s: &State, color: Color, th: &ThemeColors) -> El {
     let path = Path::new()
         .move_to([6., 15.])
         .cubic_to([29., -4.], [43., 28.], [75., 8.]);
@@ -112,7 +128,7 @@ fn header(s: &State, color: Color) -> El {
         .child(
             text("画笔与颜色")
                 .font(TextStyle::new(15., 620.))
-                .color(ink())
+                .color(th.ink())
                 .grow(1.),
         )
         .child(
@@ -128,17 +144,36 @@ fn header(s: &State, color: Color) -> El {
                 .radius(7.)
                 .center()
                 .cursor(Cursor::Pointer)
-                .fill(if s.color_brush { accent() } else { paper() })
-                .border(1., if s.color_brush { accent() } else { outline() })
+                .fill(if s.color_brush {
+                    th.accent()
+                } else {
+                    th.paper()
+                })
+                .border(
+                    1.,
+                    if s.color_brush {
+                        th.accent()
+                    } else {
+                        th.line()
+                    },
+                )
                 .on_press(|s: &mut State, tx: &mut Tx| s.act(crate::state::Action::ColorBrush, tx))
-                .child(icon(&icons::BRUSH, 13.).color(if s.color_brush { Color::WHITE } else { ink() }))
+                .child(icon(&icons::BRUSH, 13.).color(if s.color_brush {
+                    Color::WHITE
+                } else {
+                    th.ink()
+                }))
                 .child(
                     text("刷色")
                         .font(TextStyle::new(11.5, 540.))
-                        .color(if s.color_brush { Color::WHITE } else { ink() }),
+                        .color(if s.color_brush {
+                            Color::WHITE
+                        } else {
+                            th.ink()
+                        }),
                 ),
         )
-        .child(canvas(preview).size(56., 24.).radius(6.).fill(paper()))
+        .child(canvas(preview).size(56., 24.).radius(6.).fill(th.paper()))
         .child(
             el().key("palette-close")
                 .label("关闭颜色面板")
@@ -148,19 +183,24 @@ fn header(s: &State, color: Color) -> El {
                 .size(24., 24.)
                 .center()
                 .radius(7.)
-                .hover(paper())
+                .hover(th.paper())
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     s.palette_open = false;
                     s.palette.clear_input();
                     tx.blur();
                 })
-                .child(icon(&icons::CLOSE, 16.).color(muted())),
+                .child(icon(&icons::CLOSE, 16.).color(th.dim())),
         )
 }
 
-fn tools(s: &State, compact: bool) -> El {
-    let mut buttons = row().w_full().padding(3.).gap(2.).radius(10.).fill(paper());
+fn tools(s: &State, compact: bool, th: &ThemeColors) -> El {
+    let mut buttons = row()
+        .w_full()
+        .padding(3.)
+        .gap(2.)
+        .radius(10.)
+        .fill(th.paper());
     for (key, tool, title, glyph) in [
         ("palette-pen", Tool::Pen, "钢笔", &icons::PEN),
         ("palette-pencil", Tool::Pencil, "铅笔", &icons::PENCIL),
@@ -173,7 +213,7 @@ fn tools(s: &State, compact: bool) -> El {
         ("palette-eraser", Tool::Eraser, "橡皮", &icons::ERASER),
     ] {
         let selected = s.input.tool == tool;
-        let fg = if selected { Color::WHITE } else { ink() };
+        let fg = if selected { Color::WHITE } else { th.ink() };
         let mut button = col()
             .key(key)
             .role("button")
@@ -187,14 +227,14 @@ fn tools(s: &State, compact: bool) -> El {
             .radius(8.)
             .cursor(Cursor::Pointer)
             .fill(if selected {
-                accent()
+                th.accent()
             } else {
                 Color::TRANSPARENT
             })
             .hover(if selected {
-                Color::srgb(0x1a544e)
+                th.accent_hover()
             } else {
-                Color::srgb(0xe5eeeb)
+                th.hover()
             })
             .motion(motion::SNAPPY)
             .on_press(move |s: &mut State| s.change_tool(tool));
@@ -271,7 +311,7 @@ impl Setting {
         (((min + t * (max - min)) / step).round() * step).clamp(min, max)
     }
 
-    fn control(self, s: &State) -> El {
+    fn control(self, s: &State, th: &ThemeColors) -> El {
         const TRACK: f32 = 110.;
         const THUMB: f32 = 14.;
         const TRAVEL: f32 = TRACK - THUMB;
@@ -325,21 +365,21 @@ impl Setting {
                 el().size(TRACK, 4.)
                     .radius(2.)
                     .absolute(0., 9.)
-                    .fill(outline()),
+                    .fill(th.line()),
             )
             .child(
                 el().size(x + THUMB / 2., 4.)
                     .radius(2.)
                     .absolute(0., 9.)
-                    .fill(accent()),
+                    .fill(th.accent()),
             )
             .child(
                 el().size(THUMB, THUMB)
                     .absolute(x, 4.)
                     .radius(7.)
-                    .fill(Color::WHITE)
-                    .border(2., accent())
-                    .shadow(1., 3., ink().alpha(0.16)),
+                    .fill(th.card())
+                    .border(2., th.accent())
+                    .shadow(1., 3., th.ink().alpha(0.16)),
             );
         row()
             .items_center()
@@ -349,7 +389,7 @@ impl Setting {
                 text(title)
                     .w(52.)
                     .font(TextStyle::new(12., 500.))
-                    .color(ink()),
+                    .color(th.ink()),
             )
             .child(track)
             .child(
@@ -357,13 +397,13 @@ impl Setting {
                     .w(44.)
                     .align(Align::End)
                     .font(TextStyle::new(12., 500.).mono())
-                    .color(muted()),
+                    .color(th.dim()),
             )
     }
 }
 
-fn swatch(color: &CanvasColor, current: Color, side: f32, recent: bool) -> El {
-    let swatch = tint(Some(color), ink());
+fn swatch(color: &CanvasColor, current: Color, side: f32, recent: bool, th: &ThemeColors) -> El {
+    let swatch = tint_with(Some(color), &th.palette, th.ink());
     let selected = swatch == current;
     let key = if recent { "ink-recent" } else { "ink-color" };
     let name = match color.preset() {
@@ -376,10 +416,10 @@ fn swatch(color: &CanvasColor, current: Color, side: f32, recent: bool) -> El {
         .radius((side - 4.) / 2.)
         .center()
         .fill(swatch)
-        .border(0.7, ink().alpha(0.13));
+        .border(0.7, th.ink().alpha(0.13));
     if selected && !recent {
         let fg = if swatch.luminance() > 0.42 {
-            ink()
+            th.ink()
         } else {
             Color::WHITE
         };
@@ -394,12 +434,12 @@ fn swatch(color: &CanvasColor, current: Color, side: f32, recent: bool) -> El {
         .size(side, side)
         .radius(side / 2.)
         .center()
-        .hover(outline())
+        .hover(th.line())
         .cursor(Cursor::Pointer)
         .border(
             1.2,
             if selected && !recent {
-                accent()
+                th.accent()
             } else {
                 Color::TRANSPARENT
             },
@@ -408,17 +448,19 @@ fn swatch(color: &CanvasColor, current: Color, side: f32, recent: bool) -> El {
         .child(chip)
 }
 
-fn custom(s: &State, current: Color) -> El {
+fn custom(s: &State, current: Color, th: &ThemeColors) -> El {
     let custom = parse_hex(&s.palette.hex.text);
-    let sample = custom.as_ref().map_or(current, |c| tint(Some(c), ink()));
+    let sample = custom
+        .as_ref()
+        .map_or(current, |c| tint_with(Some(c), &th.palette, th.ink()));
     let field = text_input(&s.palette.hex, TextStyle::new(13., 500.).mono().lh(22.))
         .single_line()
         .key("ink-hex")
         .label("自定义 HEX 颜色")
-        .placeholder(current.hex()[..7].to_ascii_uppercase(), muted())
+        .placeholder(current.hex()[..7].to_ascii_uppercase(), th.dim())
         .max_len(10)
-        .color(ink())
-        .caret(accent(), accent().alpha(0.18))
+        .color(th.ink())
+        .caret(th.accent(), th.accent().alpha(0.18))
         .grow(1.)
         .h(22.)
         .on_edit(|s: &mut State| &mut s.palette.hex)
@@ -435,9 +477,9 @@ fn custom(s: &State, current: Color) -> El {
     let border = if s.palette.invalid {
         Color::srgb(0xc55043)
     } else if s.palette.hex.focused {
-        accent()
+        th.accent()
     } else {
-        outline()
+        th.line()
     };
     row()
         .w_full()
@@ -456,7 +498,7 @@ fn custom(s: &State, current: Color) -> El {
                     el().size(14., 14.)
                         .radius(4.)
                         .fill(sample)
-                        .border(0.8, ink().alpha(0.18)),
+                        .border(0.8, th.ink().alpha(0.18)),
                 )
                 .child(field),
         )
@@ -470,8 +512,8 @@ fn custom(s: &State, current: Color) -> El {
                 .size(51., 30.)
                 .center()
                 .radius(8.)
-                .fill(accent())
-                .hover(Color::srgb(0x1a544e))
+                .fill(th.accent())
+                .hover(th.accent_hover())
                 .on_press(submit)
                 .child(
                     text("应用")
@@ -482,6 +524,7 @@ fn custom(s: &State, current: Color) -> El {
 }
 
 pub fn view(s: &State, w: f32, h: f32) -> El {
+    let th = s.theme();
     let compact = h < 580.;
     let side = if compact { 24. } else { 28. };
     let color = current_color(s);
@@ -509,7 +552,7 @@ pub fn view(s: &State, w: f32, h: f32) -> El {
             .color(if s.palette.invalid {
                 Color::srgb(0xb33d32)
             } else {
-                ink()
+                th.ink()
             })
             .grow(1.),
         )
@@ -522,15 +565,15 @@ pub fn view(s: &State, w: f32, h: f32) -> El {
                 .size(42., 22.)
                 .center()
                 .radius(6.)
-                .hover(paper())
+                .hover(th.paper())
                 .on_press(|s: &mut State, tx: &mut Tx| choose(s, None, tx))
-                .child(text("重置").font(TextStyle::new(12., 500.)).color(accent())),
+                .child(text("重置").font(TextStyle::new(12., 500.)).color(th.accent())),
         );
     let mut colors = col().w_full().gap(if compact { 1. } else { 4. });
     for line in COLORS.iter() {
         let mut strip = row().gap((INNER - 7. * side) / 6.);
         for c in line {
-            strip = strip.child(swatch(c, color, side, false));
+            strip = strip.child(swatch(c, color, side, false, th));
         }
         colors = colors.child(strip);
     }
@@ -541,28 +584,28 @@ pub fn view(s: &State, w: f32, h: f32) -> El {
         .padding(14.)
         .gap(if compact { 4. } else { 9. })
         .radius(16.)
-        .fill(Color::WHITE)
-        .shadow(6., 24., ink().alpha(0.15))
-        .border(1., outline())
+        .fill(th.card())
+        .shadow(6., 24., th.ink().alpha(0.15))
+        .border(1., th.line())
         .hit()
         .on_press(|_: &mut State| {})
-        .child(header(s, color))
-        .child(tools(s, compact))
-        .child(Setting::Width.control(s))
-        .child(Setting::Opacity.control(s))
-        .child(el().w_full().h(1.).fill(outline()))
+        .child(header(s, color, th))
+        .child(tools(s, compact, th))
+        .child(Setting::Width.control(s, th))
+        .child(Setting::Opacity.control(s, th))
+        .child(el().w_full().h(1.).fill(th.line()))
         .child(section)
         .child(colors)
-        .child(custom(s, color));
+        .child(custom(s, color, th));
     if !s.palette.recent.is_empty() {
         let mut recent = row().gap(6.).items_center().w_full().child(
             text("最近")
                 .w(35.)
                 .font(TextStyle::new(12., 450.))
-                .color(muted()),
+                .color(th.dim()),
         );
         for c in &s.palette.recent {
-            recent = recent.child(swatch(c, color, 23., true));
+            recent = recent.child(swatch(c, color, 23., true, th));
         }
         panel = panel.child(recent);
     }
@@ -572,6 +615,7 @@ pub fn view(s: &State, w: f32, h: f32) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paint::tint;
 
     #[test]
     fn custom_hex_accepts_short_and_long_rgb_but_not_presets() {
@@ -585,15 +629,21 @@ mod tests {
     #[test]
     fn recent_preserves_latest_authored_form_and_evicts_oldest() {
         let mut panel = Panel::default();
+        let pal = crate::themes::DEFAULT_PALETTE;
+        let fallback = crate::paint::ink();
         for c in &COLORS[0] {
-            panel.remember(c.clone());
+            panel.remember(c.clone(), &pal, fallback);
         }
         assert_eq!(panel.recent.len(), MAX_RECENT);
         assert_eq!(panel.recent[0].as_str(), "6");
-        panel.remember("#D45151".parse().unwrap());
+        panel.remember("#D45151".parse().unwrap(), &pal, fallback);
         assert_eq!(panel.recent[0].as_str(), "#D45151");
         assert!(!panel.recent.iter().any(|c| c.as_str() == "1"));
         assert_eq!(panel.recent.last().unwrap().as_str(), "2");
+        assert_eq!(
+            tint(Some(&COLORS[0][1]), fallback),
+            tint_with(Some(&COLORS[0][1]), &pal, fallback)
+        );
     }
 
     #[test]

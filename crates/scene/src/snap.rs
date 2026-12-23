@@ -49,7 +49,21 @@ pub(super) fn union(a: Rect, b: Rect) -> Rect {
     )
 }
 
-pub(super) type Guide = (bool, f64, f64, f64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuideKind {
+    Edge,
+    Center,
+    Grid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GuideLine {
+    pub vertical: bool,
+    pub axis: f64,
+    pub start: f64,
+    pub end: f64,
+    pub kind: GuideKind,
+}
 
 pub(super) fn interval(rect: Rect, x_axis: bool) -> [f64; 2] {
     if x_axis {
@@ -71,9 +85,15 @@ impl Line {
         (self.start + self.end) * 0.5
     }
 
-    pub fn segment(self, vertical: bool, rect: Rect) -> Guide {
+    pub fn segment(self, vertical: bool, rect: Rect, kind: GuideKind) -> GuideLine {
         let [start, end] = interval(rect, !vertical);
-        (vertical, self.at, start.min(self.start), end.max(self.end))
+        GuideLine {
+            vertical,
+            axis: self.at,
+            start: start.min(self.start),
+            end: end.max(self.end),
+            kind,
+        }
     }
 }
 
@@ -102,17 +122,15 @@ impl Axis {
         }
     }
 
-    /// 边缘对齐另一边缘，中心只对齐中心。缩放时仅移动右边或下边。
-    pub fn nearest(
-        &self,
-        [low, high]: [f64; 2],
+    fn nearest_in(
+        lines: &[Line],
+        values: &[f64],
         cross: f64,
-        resize: bool,
         tolerance: f64,
     ) -> Option<(f64, Line)> {
         let mut best = None;
         let mut limit = (tolerance, f64::INFINITY);
-        let mut consider = |at: f64, lines: &[Line]| {
+        for &at in values {
             let i = lines.partition_point(|l| l.at < at);
             for reference in &lines[i.saturating_sub(1)..(i + 1).min(lines.len())] {
                 let delta = reference.at - at;
@@ -130,13 +148,62 @@ impl Axis {
                     }
                 }
             }
-        };
-        if !resize {
-            consider(low, &self.edges);
-            consider((low + high) * 0.5, &self.centers);
         }
-        consider(high, &self.edges);
         best
+    }
+
+    pub fn nearest_edge(
+        &self,
+        [low, high]: [f64; 2],
+        cross: f64,
+        resize: bool,
+        tolerance: f64,
+    ) -> Option<(f64, Line)> {
+        if resize {
+            Self::nearest_in(&self.edges, &[high], cross, tolerance)
+        } else {
+            Self::nearest_in(&self.edges, &[low, high], cross, tolerance)
+        }
+    }
+
+    pub fn nearest_center(
+        &self,
+        [low, high]: [f64; 2],
+        cross: f64,
+        resize: bool,
+        tolerance: f64,
+    ) -> Option<(f64, Line)> {
+        if resize {
+            None
+        } else {
+            Self::nearest_in(&self.centers, &[(low + high) * 0.5], cross, tolerance)
+        }
+    }
+
+    /// 边缘对齐另一边缘，中心只对齐中心。缩放时仅移动右边或下边。
+    pub fn nearest(
+        &self,
+        span: [f64; 2],
+        cross: f64,
+        resize: bool,
+        tolerance: f64,
+    ) -> Option<(f64, Line, GuideKind)> {
+        let edge = self.nearest_edge(span, cross, resize, tolerance);
+        let center = self.nearest_center(span, cross, resize, tolerance);
+        match (edge, center) {
+            (Some((ed, el)), Some((cd, cl))) => {
+                let es = (ed.abs(), (el.cross() - cross).abs());
+                let cs = (cd.abs(), (cl.cross() - cross).abs());
+                if cs < es {
+                    Some((cd, cl, GuideKind::Center))
+                } else {
+                    Some((ed, el, GuideKind::Edge))
+                }
+            }
+            (Some((d, l)), None) => Some((d, l, GuideKind::Edge)),
+            (None, Some((d, l))) => Some((d, l, GuideKind::Center)),
+            (None, None) => None,
+        }
     }
 }
 

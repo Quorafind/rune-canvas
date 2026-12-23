@@ -12,6 +12,7 @@ const CSS_MODULES = [
   'mindmap',
   'quick-settings',
   'history',
+  'layers',
   'nested',
   'context-menu',
   'tooltips',

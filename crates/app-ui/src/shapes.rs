@@ -86,7 +86,7 @@ struct Style<'a> {
 }
 
 impl<'a> Style<'a> {
-    fn read(node: &'a Node, scale: f32) -> Option<Self> {
+    fn read(node: &'a Node, scale: f32, palette: &[u32; 6]) -> Option<Self> {
         let raw = exchange::element(node)?;
         let kind = raw["type"].as_str()?;
         if !matches!(
@@ -95,8 +95,9 @@ impl<'a> Style<'a> {
         ) {
             return None;
         }
-        let stroke = paint::tint(
+        let stroke = paint::tint_with(
             node.color.as_ref(),
+            palette,
             color(&raw["strokeColor"], paint::ink()),
         );
         Some(Self::from_value(raw, kind, scale, stroke))
@@ -619,13 +620,23 @@ fn label(style: &Style<'_>, body: &str, raw: &Value, size: P, points: &[P]) -> E
 }
 
 pub fn draw(node: &Node, w: f32, h: f32, z: f32) -> Option<El> {
+    draw_with_palette(node, w, h, z, &crate::themes::DEFAULT_PALETTE)
+}
+
+pub fn draw_with_palette(
+    node: &Node,
+    w: f32,
+    h: f32,
+    z: f32,
+    palette: &[u32; 6],
+) -> Option<El> {
     let NodeKind::Text { text: body } = &node.kind else {
         return None;
     };
     if !w.is_finite() || !h.is_finite() || !z.is_finite() || z <= 0. {
         return None;
     }
-    let style = Style::read(node, z)?;
+    let style = Style::read(node, z, palette)?;
     let size = P::new(f64::from(w), f64::from(h));
     let mut shape = Shape::new();
     let mut points = Vec::new();
@@ -709,7 +720,7 @@ mod tests {
     fn ellipse_sector_includes_center_and_both_boundary_points() {
         let mut node = exchange::make_shape("a", "ellipse", 0, 0, 100, 80, "#112233");
         node.extra["excalidraw"]["arc"] = json!({"start":0,"sweep":std::f64::consts::FRAC_PI_2});
-        let style = Style::read(&node, 1.).unwrap();
+        let style = Style::read(&node, 1., &crate::themes::DEFAULT_PALETTE).unwrap();
         let (outline, closed) = style.outline(&node, P::new(100., 80.));
         assert!(closed);
         assert_eq!(outline.first(), Some(&P::new(100., 40.)));
@@ -720,14 +731,14 @@ mod tests {
     #[test]
     fn reversed_arrow_keeps_direction_and_handles_explicit_no_tip() {
         let mut node = exchange::make_shape("a", "arrow", 250, 0, -100, 65, "#121212");
-        let style = Style::read(&node, 1.).unwrap();
+        let style = Style::read(&node, 1., &crate::themes::DEFAULT_PALETTE).unwrap();
         let (points, closed) = style.outline(&node, P::new(100., 65.));
         assert!(!closed);
         assert_eq!(points, [P::new(100., 0.), P::new(0., 65.)]);
         assert_eq!(style.tip(false), Some("arrow"));
         node.extra["excalidraw"]["endArrowhead"] = Value::Null;
         node.extra["excalidraw"]["strokeStyle"] = json!("dotted");
-        let style = Style::read(&node, 2.).unwrap();
+        let style = Style::read(&node, 2., &crate::themes::DEFAULT_PALETTE).unwrap();
         assert_eq!(style.tip(false), None);
         assert!(style.dash().unwrap().is_dashed());
         assert_eq!(style.width, 4.);

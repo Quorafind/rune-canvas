@@ -1,5 +1,8 @@
 import { Notice, PluginSettingTab, Setting } from "obsidian";
 import { defaults, normalizePreferences } from "../web/preferences.js";
+import { THEMES } from "../web/themes.js";
+
+const themeOptions = Object.fromEntries(THEMES.map((t) => [t.id, `${t.name}（${t.desc}）`]));
 
 // 同一组定义同时供新版 Obsidian 的设置搜索和旧版设置页使用。
 const sections = [
@@ -16,6 +19,7 @@ const sections = [
     ["saveOnClose", "关闭画布时自动保存", "关闭画布标签页前自动保存已有文件的修改。未命名画布、恢复的草稿、存在冲突或正在录音时仍保留恢复草稿。"],
   ]],
   ["网格与缩放", [
+    ["colorTheme", "默认配色主题", "适用于未单独指定配色主题的画布。单张画布可在快捷设置中保存专属主题，且不改写源文件 1–6 号预设色值。", themeOptions],
     ["gridVisible", "显示网格", "隐藏网格后仍可单独启用吸附。"],
     ["gridSnap", "吸附到网格", "移动或调整卡片大小时对齐网格。"],
     ["gridSize", "网格间距", "4 至 160 个画布像素。", [4, 160]],
@@ -52,6 +56,12 @@ const sections = [
     ["highlightConnected", "选中节点高亮关联连线", "选中卡片时高亮直连连线与相邻卡片，并柔化其余非关联连线。"],
     ["autoResizeNodes", "编辑卡片时自动适应高度", "在文本卡片内输入或增删行时自动调整高度并推开相邻重叠卡片。"],
     ["compactEdgeLabels", "未选中时省略长连线标签", "超过 14 字的连线标签默认折叠显示，点击选中后完整展开。"],
+    ["editEnterMode", "编辑卡片时的 Enter 键行为", "可自定义 Enter 结束编辑、Shift+Enter 换行（推荐脑图高频使用场景）。", {
+      newline: "Enter 换行，Ctrl/Cmd+Enter 或 Esc 结束",
+      "mindmap-finish": "仅脑图模式 Enter 结束，Shift+Enter 换行",
+      finish: "始终 Enter 结束，Shift+Enter 换行",
+    }],
+    ["pasteViaObsidianEditor", "粘贴附件尝试触发 Obsidian 编辑器粘贴流程", "在画布空白处粘贴图片等附件时，先派发 editor-paste 供 ImageConverter 等插件压缩与重命名；未拦截时自动回退内置导入。"],
   ]],
 ];
 

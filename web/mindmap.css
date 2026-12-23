@@ -48,22 +48,22 @@
 }
 
 .rc-studio .rc-mm-toggle[data-side="right"] {
-  right: calc(-12 * var(--rc-unit, 1px));
+  right: calc(-22 * var(--rc-unit, 1px));
   top: 50%;
   transform: translateY(-50%);
 }
 .rc-studio .rc-mm-toggle[data-side="left"] {
-  left: calc(-12 * var(--rc-unit, 1px));
+  left: calc(-22 * var(--rc-unit, 1px));
   top: 50%;
   transform: translateY(-50%);
 }
 .rc-studio .rc-mm-toggle[data-side="bottom"] {
-  bottom: calc(-12 * var(--rc-unit, 1px));
+  bottom: calc(-22 * var(--rc-unit, 1px));
   left: 50%;
   transform: translateX(-50%);
 }
 .rc-studio .rc-mm-toggle[data-side="top"] {
-  top: calc(-12 * var(--rc-unit, 1px));
+  top: calc(-22 * var(--rc-unit, 1px));
   left: 50%;
   transform: translateX(-50%);
 }

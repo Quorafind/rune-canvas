@@ -1,5 +1,17 @@
 import { normalizePreferences } from "../web/preferences.js";
+import { THEMES } from "../web/themes.js";
 import { tr } from "./context.js";
+
+const THEME_EN_NAMES = {
+  default: "Default (Follow host)",
+  parchment: "Warm Parchment",
+  morandi: "Morandi Mist",
+  nord: "Nord Frost",
+  blueprint: "Blueprint",
+  botanical: "Botanical Matcha",
+  sakura: "Sakura Snow",
+  minimal: "Minimal Ink",
+};
 
 /**
  * 注册 Morz 原生设置 Schema（带分组、条件禁用、高级区与完整 en/zh 双语）。
@@ -56,6 +68,21 @@ export function defineMorzSettings(ctx) {
       help: t("settings.saveOnClose.help", "Automatically write changes back to saved vault files when closing a canvas tab.", "关闭已落盘的画布标签页时自动保存更改。"),
     },
 
+    {
+      key: "colorTheme",
+      group: canvasGroup,
+      label: t("settings.colorTheme", "Default color theme", "默认配色主题"),
+      type: "select",
+      options: THEMES.map((theme) => [
+        theme.id,
+        t(`settings.theme.${theme.id}`, THEME_EN_NAMES[theme.id] || theme.name, `${theme.name}（${theme.desc}）`),
+      ]),
+      help: t(
+        "settings.colorTheme.help",
+        "Applies to canvases without a per-board theme override. Individual boards can override via Quick Settings without modifying JSON Canvas 1–6 color values.",
+        "适用于未单独指定配色主题的画布。单张画布可在快捷设置中保存专属主题，且不改写源文件 1–6 号预设色值。"
+      ),
+    },
     {
       key: "gridVisible",
       group: canvasGroup,
@@ -164,6 +191,22 @@ export function defineMorzSettings(ctx) {
       group: enhanceGroup,
       label: t("settings.compactEdgeLabels", "Compact long edge labels when unselected", "未选中时省略长连线标签"),
       type: "boolean",
+    },
+    {
+      key: "editEnterMode",
+      group: enhanceGroup,
+      label: t("settings.editEnterMode", "Enter key behavior while editing cards", "编辑卡片时的 Enter 键行为"),
+      type: "select",
+      options: [
+        ["newline", t("settings.enterMode.newline", "Enter for newline, Ctrl/Cmd+Enter or Esc to finish", "Enter 换行，Ctrl/Cmd+Enter 或 Esc 结束")],
+        ["mindmap-finish", t("settings.enterMode.mindmap", "Enter to finish in MindMap mode only, Shift+Enter for newline", "仅脑图模式 Enter 结束，Shift+Enter 换行")],
+        ["finish", t("settings.enterMode.finish", "Always Enter to finish, Shift+Enter for newline", "始终 Enter 结束，Shift+Enter 换行")],
+      ],
+      help: t(
+        "settings.editEnterMode.help",
+        "Customize whether pressing Enter commits card edits (recommended for fast MindMap workflows).",
+        "可自定义 Enter 结束编辑、Shift+Enter 换行（推荐脑图高频使用场景）。"
+      ),
     },
 
     {

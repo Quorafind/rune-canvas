@@ -34,6 +34,10 @@ impl<T> ListEdit<T> {
         }
     }
 
+    pub(super) fn flip_for_commit(&mut self, list: &mut Option<Vec<T>>) {
+        self.flip(list);
+    }
+
     fn flip(&mut self, list: &mut Option<Vec<T>>) {
         match mem::replace(self, Self::Keep) {
             Self::Keep => {}
@@ -123,6 +127,12 @@ pub(super) enum Change {
         marks: Box<Marks>,
     },
     Geometry(Vec<Pose>),
+    MoveAndEdges {
+        poses: Vec<Pose>,
+        remove: ListEdit<Edge>,
+        add: ListEdit<Edge>,
+        applied: bool,
+    },
     Colors(Vec<(usize, Option<Color>)>),
     Title {
         id: String,
@@ -166,8 +176,26 @@ impl Change {
                 let next = mem::replace(marks.as_mut(), scene.marks(Some));
                 mem::swap(&mut scene.canvas, canvas.as_mut());
                 scene.install(next);
+                scene.sync_persisted_group_folds(false);
             }
             Self::Geometry(poses) => Pose::swap(&mut scene.canvas, poses),
+            Self::MoveAndEdges {
+                poses,
+                remove,
+                add,
+                applied,
+            } => {
+                Pose::swap(&mut scene.canvas, poses);
+                if *applied {
+                    add.flip(&mut scene.canvas.edges);
+                    remove.flip(&mut scene.canvas.edges);
+                } else {
+                    remove.flip(&mut scene.canvas.edges);
+                    add.flip(&mut scene.canvas.edges);
+                }
+                *applied = !*applied;
+                scene.update_owners();
+            }
             Self::Colors(colors) => {
                 for (i, value) in colors {
                     mem::swap(&mut scene.canvas.nodes_mut()[*i].color, value);

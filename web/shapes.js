@@ -51,10 +51,10 @@ export function shapeWorldPoints(node, core) {
 }
 
 // 不把源文件中的 url(...)、CSS 变量、标记或事件处理器交给浏览器。
-function color(value, fallback) {
+function color(value, fallback, activePalette) {
     if (typeof value !== "string") return fallback;
     return /^(?:none|transparent|black|white|(?:rgb|hsl)a?\([\d.,%\s/+-]+\))$/i.test(value)
-        ? value : colorOf(value, fallback);
+        ? value : colorOf(value, fallback, activePalette);
 }
 
 function add(parent, tag, attrs) {
@@ -358,7 +358,7 @@ function label(layer, node, g, stroke, dark) {
     });
 }
 
-export function renderShape(parent, node, core) {
+export function renderShape(parent, node, core, activePalette) {
     if (!isShape(node)) return false;
     const dark = isDarkSurface(parent);
     const g = geometry(node, core);
@@ -372,7 +372,7 @@ export function renderShape(parent, node, core) {
         transform: "rotate(" + finite(raw.angle) * 360 / TAU + " " + w / 2 + " " + h / 2 + ")",
         opacity: opacity(raw), "stroke-linecap": "round", "stroke-linejoin": "round",
     });
-    const stroke = adaptDarkColor(color(node.color, color(raw.strokeColor, "#213130")), dark, "stroke");
+    const stroke = adaptDarkColor(color(node.color, color(raw.strokeColor, "#213130", activePalette), activePalette), dark, "stroke");
     if (g.ink) add(layer, "path", { d: "M" + g.points.map(point).join(" ") + "Z", fill: stroke });
     else if (g.segments.length) drawOutline(layer, g, stroke, dark);
     if (typeof node.text === "string" && node.text) label(layer, node, g, stroke, dark);

@@ -2,6 +2,8 @@ import { colorOf, visualBounds } from './geometry.js'
 import { isShape } from '../shapes.js'
 import { mediaKind } from '../media.js'
 import {isDrawing} from './drawing-file.js'
+import { themeTokens } from '../themes.js'
+import { hasCustomEdgeStyle } from './edge-path.js'
 
 // 与 Rune 侧按相同顺序读取。RGB24 与标志按整数值存放，均可由 f32 精确表示。
 const NODE=8, EDGE=10, EMPTY=new Float32Array(0)
@@ -10,6 +12,7 @@ const START_ARROW=1, END_ARROW=2, EDGE_SELECTED=4
 const CARD_BORDER=0xdadfdb, GROUP_COLOR=0x478881, WIRE_COLOR=0x899d99
 const SHADOW=40, ARROW=24
 const colors=new Map()
+let colorCacheKey=''
 
 // Worker 转移的是完整 ArrayBuffer。稀疏场景只保留有数据的部分，
 // 避免少数可见对象连带传输画布中全部屏外对象的预留容量。
@@ -17,18 +20,56 @@ function compact(data, used) {
   return used===data.length ? data : data.slice(0,used)
 }
 
-function tint(value) {
+function parseRgb(hex, fallback) {
+  if (!hex || typeof hex !== 'string' || hex[0] !== '#') return fallback
+  const short = hex.length < 6
+  const digits = short ? hex.slice(1).replace(/./g, '$&$&') : hex.slice(1)
+  const rgb = Number.parseInt(digits.slice(0, 6), 16)
+  return Number.isFinite(rgb) ? rgb : fallback
+}
+
+function surfaceTheme(s) {
+  const themeId = s.themeId || 'default'
+  const dark = Boolean(s.dark)
+  const key = `${themeId}:${dark ? 1 : 0}`
+  if (key !== colorCacheKey) {
+    colors.clear()
+    colorCacheKey = key
+  }
+  if (themeId === 'default' && !dark) {
+    return {
+      palette: s.palette,
+      cardFill: 0xffffff,
+      cardBorder: CARD_BORDER,
+      groupColor: GROUP_COLOR,
+      wireColor: WIRE_COLOR,
+      mixRatio: 0.05,
+    }
+  }
+  const tokens = themeTokens(themeId, dark)
+  return {
+    palette: s.palette,
+    cardFill: parseRgb(tokens.card, dark ? 0x232928 : 0xffffff),
+    cardBorder: parseRgb(tokens.line, CARD_BORDER),
+    groupColor: parseRgb(tokens.accent, GROUP_COLOR),
+    wireColor: parseRgb(tokens.dim, WIRE_COLOR),
+    mixRatio: dark ? 0.1 : 0.05,
+  }
+}
+
+function tint(value, theme) {
   if (!value) return null
   const found=colors.get(value)
   if (found) return found
-  const hex=colorOf(value,null)
+  const hex=colorOf(value,null,theme.palette)
   if (!hex) return null
   const short=hex.length<6
   const digits=short ? hex.slice(1).replace(/./g,'$&$&') : hex.slice(1)
   const rgb=Number.parseInt(digits.slice(0,6),16)
   const alpha=digits.length===8 ? Number.parseInt(digits.slice(6),16)/255 : 1
-  const mix=v=>Math.round(255+(v-255)*.05*alpha)
-  const fill=(mix(rgb>>16)<<16)|(mix((rgb>>8)&255)<<8)|mix(rgb&255)
+  const br=(theme.cardFill>>16)&255, bg=(theme.cardFill>>8)&255, bb=theme.cardFill&255
+  const mix=(base,v)=>Math.round(base+(v-base)*theme.mixRatio*alpha)
+  const fill=(mix(br,rgb>>16)<<16)|(mix(bg,(rgb>>8)&255)<<8)|mix(bb,rgb&255)
   const result={rgb,fill,alpha}
   // 跨帧复用调色板，又不因长时间打开不同文档而保留所有自定义色。
   if (colors.size>=256) colors.clear()
@@ -36,7 +77,7 @@ function tint(value) {
   return result
 }
 
-function packNodes(s) {
+function packNodes(s, theme) {
   const {x:ox,y:oy,z}=s.camera
   // 图集节点由图集与选区层处理。混合场景中仅投影剩下的卡片。
   const items=s.surfaceNodes??s.nodes
@@ -58,8 +99,8 @@ function packNodes(s) {
     // Excalidraw 形状与笔迹仍由独立矢量层绘制，只为已选形状提交透明选框。
     const outline=isDrawing(node)||text && isShape(node)
     if (outline && !selected) continue
-    const paint=tint(node.color)
-    const color=paint?.rgb ?? (group?GROUP_COLOR:CARD_BORDER)
+    const paint=tint(node.color, theme)
+    const color=paint?.rgb ?? (group?theme.groupColor:theme.cardBorder)
     const flags=(group?GROUP:0) | (selected?SELECTED:0) |
       (node.id===s.hovered?HOVER:0) | (outline?OUTLINE:0) |
       (text && paint && !outline?ACCENT:0) | (node.id===s.active?EDIT:0)
@@ -69,33 +110,21 @@ function packNodes(s) {
     data[used++]=width
     data[used++]=height
     data[used++]=color
-    data[used++]=group ? color : paint?.fill ?? 0xffffff
+    data[used++]=group ? color : paint?.fill ?? theme.cardFill
     data[used++]=flags
     data[used++]=outline ? 0 : group ? .08*(paint?.alpha??1) : 1
   }
   return compact(data,used)
 }
 
-function hasNativeEdgeStyle(edge) {
-  const raw = edge?.excalidraw
-  if (!raw) return false
-  return Boolean(
-    raw.elbowed ||
-    (Array.isArray(raw.points) && raw.points.length > 2) ||
-    (raw.strokeStyle && raw.strokeStyle !== 'solid') ||
-    (raw.startArrowhead && !['arrow', 'none'].includes(raw.startArrowhead)) ||
-    (raw.endArrowhead && !['arrow', 'none'].includes(raw.endArrowhead))
-  )
-}
-
-function packEdges(s,view) {
+function packEdges(s,view,theme) {
   const {x:ox,y:oy,z}=s.camera
   const items=s.edges
   const moving=s.gesture?.kind==='wire' && s.gesture.moved ? s.gesture.edge : null
   let data=EMPTY,used=0
   for(let i=0;i<items.length;i++){
     const edge=items[i]
-    if (edge===moving || edge.fromNode===edge.toNode || hasNativeEdgeStyle(edge)) continue
+    if (edge===moving || edge.fromNode===edge.toNode || hasCustomEdgeStyle(edge)) continue
     // 复用视图解析后的真实曲线，折叠组的代理端口与 SVG 拾取区保持一致。
     const path=view.getCurve(edge)
     if (!path) continue
@@ -115,7 +144,7 @@ function packEdges(s,view) {
     data[used++]=cy1
     data[used++]=x1
     data[used++]=y1
-    data[used++]=tint(edge.color)?.rgb ?? WIRE_COLOR
+    data[used++]=tint(edge.color, theme)?.rgb ?? theme.wireColor
     data[used++]=(edge.fromEnd==='arrow'?START_ARROW:0) | (edge.toEnd!=='none'?END_ARROW:0) |
       (s.edge===edge.id?EDGE_SELECTED:0)
   }
@@ -124,5 +153,6 @@ function packEdges(s,view) {
 
 /** 输入使用世界坐标，输出使用视口 CSS 像素。设备缩放由 Rune 后端统一处理。 */
 export function createRuneFrame(s,view) {
-  return {nodes:packNodes(s),edges:packEdges(s,view)}
+  const theme = surfaceTheme(s)
+  return {nodes:packNodes(s,theme),edges:packEdges(s,view,theme)}
 }

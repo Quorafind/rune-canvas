@@ -119,13 +119,13 @@ export function createInk(svg, core) {
     }
   }
 
-  function render(strokes = [], selectedIds = new Set()) {
+  function render(strokes = [], selectedIds = new Set(), hiddenIds = null) {
     if (!svg) return
     if (layer.parentNode !== svg) svg.append(layer, preview, tip)
     const live = new Set()
     let cursor = layer.firstChild
     for (const stroke of strokes) {
-      if (!stroke?.samples?.length || live.has(stroke.id)) continue
+      if (!stroke?.samples?.length || stroke.hidden || hiddenIds?.has(stroke.id) || live.has(stroke.id)) continue
       live.add(stroke.id)
       let path = paths.get(stroke.id)
       if (!path) {
@@ -217,23 +217,23 @@ export function createInk(svg, core) {
     return stroke?.samples.length ? stroke : null
   }
 
-  function hit(strokes = [], point, tolerance = 0) {
+  function hit(strokes = [], point, tolerance = 0, hiddenIds = null) {
     const r = Math.max(0, tolerance)
     for (let i = strokes.length - 1; i >= 0; i--) {
       const s = strokes[i]
-      if (s.opacity > 0 && overlaps(bounds(s), point, point, r) &&
+      if (!s.hidden && !hiddenIds?.has(s.id) && s.opacity > 0 && overlaps(bounds(s), point, point, r) &&
           core.hit(s, point.x, point.y, r)) return s.id
     }
     return null
   }
 
-  function erase(strokes = [], point, radius, whole = false, previous = point) {
+  function erase(strokes = [], point, radius, whole = false, previous = point, hiddenIds = null) {
     let result = null
     const r = Math.max(0, radius)
     const from = previous ?? point
     for (let i = 0; i < strokes.length; i++) {
       const stroke = strokes[i]
-      if (!overlaps(bounds(stroke), from, point, r)) {
+      if (stroke.hidden || hiddenIds?.has(stroke.id) || !overlaps(bounds(stroke), from, point, r)) {
         result?.push(stroke)
         continue
       }

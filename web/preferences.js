@@ -1,4 +1,6 @@
 // 画板覆盖值只保留在当前会话，插件持久化仅接受下列公开字段。
+import { THEME_IDS } from './themes.js'
+
 export const defaults=Object.freeze({
   gridVisible:true,gridSnap:true,gridSize:20,smartGuides:true,snapObjects:true,
   guideTolerance:6,snapPorts:true,zoomToPointer:true,
@@ -8,6 +10,8 @@ export const defaults=Object.freeze({
   mindmapHorizontalGap:180,mindmapVerticalGap:36,mindmapInheritColor:true,
   mindmapNodeWidth:240,mindmapNodeHeight:84,
   autoResizeNodes:false,highlightConnected:true,compactEdgeLabels:false,
+  editEnterMode:'newline',pasteViaObsidianEditor:true,
+  colorTheme:'default',
 })
 
 const ranges={
@@ -17,6 +21,8 @@ const ranges={
 const choices={
   saveMode:['manual','idle','blur'],newFormat:['canvas','excalidraw.md','excalidraw'],order:['visual','layer','reverse'],
   mindmapDirection:['LR','RL','BI','TB','BT'],
+  editEnterMode:['newline','mindmap-finish','finish'],
+  colorTheme:THEME_IDS,
 }
 export function normalizePreferences(input) {
   const prefs={...defaults}

@@ -75,6 +75,7 @@
 }
 .rc-studio .rc-group .rc-fold svg {cursor:pointer;flex:none}
 .rc-studio .rc-group .rc-fold span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rc-studio .rc-group .rc-fold-count {flex:none;font-size:11px;font-weight:600;line-height:18px;padding:0 6px;border-radius:9px;background:color-mix(in srgb,var(--rc-accent) 14%,transparent);color:var(--rc-accent)}
 .rc-studio .rc-group.rc-has-bg .rc-fold {background:color-mix(in srgb,var(--rc-card,white) 90%,transparent);padding:1px 8px;border-radius:7px}
 .rc-studio .rc-text-accent {position:absolute;top:21px;left:0;width:3.5px;height:28px;border-radius:2px;pointer-events:none}
 .rc-studio .rc-annotation {position:absolute;inset:0;overflow:hidden}
@@ -86,7 +87,9 @@
 .rc-studio .rc-link-card strong {font-size:16px;font-weight:620;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rc-studio .rc-link-card span {font-size:12px;color:var(--rc-dim);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rc-studio .rc-file-message {display:grid;place-content:center;gap:7px;height:100%;white-space:pre-wrap;font-size:13px;color:var(--rc-dim);text-align:center;word-break:break-word}
-.rc-studio .rc-knob {pointer-events:all;cursor:crosshair}
+.rc-studio .rc-knob {pointer-events:all;cursor:crosshair;transition:opacity .12s ease}
+.rc-studio .rc-knob.rc-knob-hover {opacity:.78}
+.rc-studio .rc-knob.rc-knob-hover:hover {opacity:1}
 .rc-studio .rc-resize {pointer-events:all;cursor:nwse-resize}
 .rc-studio .rc-vertex-handle {pointer-events:all;cursor:grab}
 .rc-studio .rc-vertex-handle:hover {filter:brightness(1.12)}
@@ -384,8 +387,12 @@
 .theme-dark .rc-studio .rc-stage,
 .rc-studio.theme-dark .rc-stage,
 .rc-studio[data-theme=dark] .rc-stage {
-  background-image:radial-gradient(circle,color-mix(in srgb,var(--rc-dim) 45%,transparent) 1px,transparent 1.25px);
+  background-image:radial-gradient(circle,var(--rc-dot,color-mix(in srgb,var(--rc-dim) 45%,transparent)) 1px,transparent 1.25px);
 }
+.rc-studio[data-rc-theme] .rc-stage {
+  background-image:radial-gradient(circle,var(--rc-dot,#bdc9c4) 1px,transparent 1.25px);
+}
+.rc-studio[data-rc-theme] .rc-glass,
 .rc-obsidian-root.rc-studio .rc-glass,
 .rc-obsidian-root .rc-studio .rc-glass,
 .rc-note-surface .rc-studio .rc-glass,
@@ -395,6 +402,7 @@
   background:var(--rc-card);
   border-color:var(--rc-line);
 }
+.rc-studio[data-rc-theme] .rc-brushes,
 .rc-obsidian-root.rc-studio .rc-brushes,
 .rc-obsidian-root .rc-studio .rc-brushes,
 .theme-dark .rc-studio .rc-brushes,
@@ -402,6 +410,8 @@
 .rc-studio[data-theme=dark] .rc-brushes {
   background:var(--rc-paper);
 }
+.rc-studio[data-rc-theme] .rc-custom .rc-hex,
+.rc-studio[data-rc-theme] .rc-prompt-input,
 .rc-obsidian-root.rc-studio .rc-custom .rc-hex,
 .rc-obsidian-root .rc-studio .rc-custom .rc-hex,
 .rc-obsidian-root.rc-studio .rc-prompt-input,
@@ -415,6 +425,10 @@
   background:var(--rc-card);
   border-color:var(--rc-line);
   color:var(--rc-ink);
+}
+.rc-studio[data-rc-theme] .rc-format,
+.rc-studio[data-rc-theme] .rc-link-card .rc-ico {
+  background:var(--rc-hover);
 }
 .theme-dark .rc-studio .rc-node,
 .rc-studio.theme-dark .rc-node,
@@ -474,8 +488,27 @@
   color:#ffecea;
   border-color:#f27c7266;
 }
+.rc-ask-path-wrap {position:relative;width:100%}
 .rc-ask-path-input {width:100%}
+.rc-path-suggest {
+  position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:40;
+  max-height:220px;overflow-y:auto;padding:4px;border-radius:10px;
+  background:var(--background-primary,#fff);border:1px solid var(--background-modifier-border,#dadfdb);
+  box-shadow:0 8px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:2px;
+}
+.rc-path-suggest[hidden] {display:none}
+.rc-path-suggest-item {
+  width:100%;text-align:left;padding:6px 10px;border:0;border-radius:7px;min-height:0;
+  background:transparent;color:var(--text-normal,#213130);font:inherit;font-size:13px;
+  cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:none;
+}
+.rc-path-suggest-item:hover,.rc-path-suggest-item.is-selected {
+  background:var(--background-modifier-hover,#e9f0ed);color:var(--interactive-accent,#22675e);
+}
 .rc-settings-number {width:7em}
 .rune-drop-confirm {position:absolute;display:flex;align-items:center;gap:4px;padding:5px;border-radius:11px;background:var(--background-primary,#fff);border:1px solid var(--background-modifier-border,#dadfdb);max-width:calc(100% - 16px);box-shadow:0 4px 20px rgba(0,0,0,.28);z-index:28;pointer-events:auto}
 .rune-drop-confirm-ok {background:var(--interactive-accent,#22675e);color:var(--text-on-accent,#fff);min-width:0;max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
 .rune-drop-confirm-close {flex:none;cursor:pointer;background:var(--background-modifier-hover,#f2f4f3);color:var(--text-normal,#223630)}
+.rc-edge-editor {position:absolute;z-index:34;transform:translate(-50%,-50%);padding:3px;border-radius:10px;background:var(--rc-card,#fff);border:1.5px solid var(--rc-accent,#22675e);box-shadow:0 8px 22px rgba(20,34,31,.18);display:flex;align-items:center}
+.rc-edge-input {min-width:128px;max-width:260px;height:26px;padding:0 9px;border:0;outline:none;background:transparent;color:var(--rc-ink,#213130);font:600 12.5px/26px var(--rc-font);text-align:center}
+.rc-edge-input::placeholder {color:var(--rc-dim,#6c7976);font-weight:400}

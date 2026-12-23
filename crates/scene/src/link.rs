@@ -310,9 +310,12 @@ impl Scene {
         let edge = self.canvas.edges().get(index)?;
         let from = *self.indices.get(&edge.from_node)?;
         let to = *self.indices.get(&edge.to_node)?;
+        if self.explicitly_hidden(from) || self.explicitly_hidden(to) {
+            return None;
+        }
         let (a, b) = (self.owner(from), self.owner(to));
-        // 文件中的旧自环和折叠后两端共用代理的边仅保留在文档中。
-        if a == b {
+        // 文件中的旧自环、显式隐藏节点和折叠后两端共用代理的边不绘制。
+        if a == b || self.explicitly_hidden(a) || self.explicitly_hidden(b) {
             return None;
         }
         Some(Bezier::between(

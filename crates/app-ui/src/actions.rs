@@ -38,9 +38,12 @@ pub enum Action {
     Back,
     ArrowStart,
     ArrowEnd,
+    EdgeShape(scene::EdgeShape),
+    EdgeDash(Option<scene::EdgeDash>),
     SaveQuit,
     SelectAll,
     GroupSelection,
+    GroupFrame,
     Fit,
     Copy,
     Paste,
@@ -58,6 +61,10 @@ pub enum Action {
     FitContent,
     AutoLink,
     ColorBrush,
+    ToggleLayers,
+    ShowAllHidden,
+    FoldGroup,
+    HideSelection,
 }
 
 impl Tool {
@@ -97,7 +104,6 @@ pub struct Timeline {
 enum Field {
     Link(Point),
     Title(usize),
-    Edge,
 }
 pub struct Prompt {
     field: Field,
@@ -226,6 +232,7 @@ impl State {
             }
             if moved_nodes {
                 self.reset_indices();
+                self.sync_theme_grid();
             }
             self.changed();
         }
@@ -251,7 +258,8 @@ impl State {
     }
 
     pub fn apply_color(&mut self, color: Option<Color>) {
-        self.stroke_color = crate::paint::tint(color.as_ref(), accent()).hex();
+        let th = self.theme();
+        self.stroke_color = crate::paint::tint_with(color.as_ref(), &th.palette, th.accent()).hex();
         self.stroke_color.truncate(7);
         let a = if self.scene.selected_edge().is_none()
             && self.mindmap_config().inherit_color
@@ -302,7 +310,227 @@ impl State {
         self.input.pan = None;
         self.extracting = None;
         self.inject_target = None;
+        self.drag_link = Default::default();
         self.camera.stop();
+    }
+
+    pub fn should_enter_finish(&self) -> bool {
+        match self.edit_enter_mode {
+            crate::state::EditEnterMode::Newline => false,
+            crate::state::EditEnterMode::MindmapFinish => self.mindmap_config().enabled,
+            crate::state::EditEnterMode::Finish => true,
+        }
+    }
+
+    pub fn cycle_edit_enter_mode(&mut self) {
+        self.edit_enter_mode = self.edit_enter_mode.next();
+    }
+
+    fn collect_mindmap_subtree(&self, roots: &[usize]) -> Vec<usize> {
+        let forest = crate::mindmap::Forest::build(&self.scene.canvas);
+        let edges = self.scene.canvas.edges();
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = roots.to_vec();
+        let mut out = Vec::new();
+        while let Some(u) = stack.pop() {
+            if !seen.insert(u) {
+                continue;
+            }
+            out.push(u);
+            if let Some(edge_indices) = forest.children.get(u) {
+                for &ei in edge_indices {
+                    if let Some(edge) = edges.get(ei)
+                        && let Some(&child) = forest.by_id.get(&edge.to_node)
+                        && !seen.contains(&child)
+                    {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 拖动节点期间实时计算：脑图子树随行、Shift 断开连线集合、Ctrl/Cmd 附近自动连线目标。
+    pub fn update_drag_link(&mut self, shift: bool, cmd: bool, alt: bool, active: bool) {
+        let Some(focus) = self.scene.moving_focus_index() else {
+            self.drag_link = Default::default();
+            return;
+        };
+        let is_alt = alt && !cmd;
+        let is_auto = active && !is_alt && cmd;
+        let is_detach = active && !is_alt && !is_auto && shift;
+        let mm_on = self.mindmap_config().enabled;
+
+        if mm_on && (is_detach || is_auto) {
+            let roots: Vec<usize> = self.scene.selected_indices().collect();
+            let extra = self.collect_mindmap_subtree(&roots);
+            self.scene.set_drag_extra_nodes(&extra);
+        } else {
+            self.scene.set_drag_extra_nodes(&[]);
+        }
+
+        if !is_auto && !is_detach {
+            self.drag_link = Default::default();
+            return;
+        }
+        let Some(moving_vec) = self.scene.moving_node_indices() else {
+            self.drag_link = Default::default();
+            return;
+        };
+        let moving_set: std::collections::HashSet<usize> = moving_vec.iter().copied().collect();
+        let nodes = self.scene.canvas.nodes();
+        let edges = self.scene.canvas.edges();
+
+        if is_detach {
+            let mut detach_edges = Vec::new();
+            for (ei, edge) in edges.iter().enumerate() {
+                if edge.from_node == edge.to_node {
+                    continue;
+                }
+                let (Some(a), Some(b)) = (
+                    self.scene.index_of(&edge.from_node),
+                    self.scene.index_of(&edge.to_node),
+                ) else {
+                    continue;
+                };
+                let from_in = moving_set.contains(&a);
+                let to_in = moving_set.contains(&b);
+                if mm_on {
+                    if to_in && !from_in {
+                        detach_edges.push(ei);
+                    }
+                } else if from_in != to_in {
+                    detach_edges.push(ei);
+                }
+            }
+            self.drag_link = crate::state::DragLinkState {
+                detach_edges,
+                detach_mindmap: mm_on,
+                auto_link: None,
+            };
+            return;
+        }
+
+        // Ctrl/Cmd + 拖动：自动吸附连线到附近节点
+        let primary_idx = if moving_set.contains(&focus) {
+            focus
+        } else {
+            moving_vec
+                .iter()
+                .copied()
+                .find(|&i| !matches!(nodes[i].kind, NodeKind::Group { .. }))
+                .unwrap_or(focus)
+        };
+        if self.scene.hidden(primary_idx) {
+            self.drag_link = Default::default();
+            return;
+        }
+        let primary_rect = self.scene.rect(primary_idx);
+        let mut excluded = moving_set.clone();
+        if mm_on {
+            for idx in self.collect_mindmap_subtree(&[primary_idx]) {
+                excluded.insert(idx);
+            }
+        }
+        let mut already_linked = std::collections::HashSet::new();
+        let mut replace_edges = Vec::new();
+        for (ei, edge) in edges.iter().enumerate() {
+            if edge.from_node == edge.to_node {
+                continue;
+            }
+            let (Some(a), Some(b)) = (
+                self.scene.index_of(&edge.from_node),
+                self.scene.index_of(&edge.to_node),
+            ) else {
+                continue;
+            };
+            if mm_on {
+                if b == primary_idx && !moving_set.contains(&a) {
+                    already_linked.insert(a);
+                    replace_edges.push(ei);
+                }
+            } else if a == primary_idx {
+                already_linked.insert(b);
+            } else if b == primary_idx {
+                already_linked.insert(a);
+            }
+        }
+        let max_dist = 140. / self.camera.zoom().max(0.05);
+        let mut best: Option<(usize, f64)> = None;
+        for i in (0..nodes.len()).rev() {
+            if excluded.contains(&i) || already_linked.contains(&i) || self.scene.hidden(i) {
+                continue;
+            }
+            if !self.visible(i) {
+                continue;
+            }
+            let r = self.scene.rect(i);
+            if matches!(nodes[i].kind, NodeKind::Group { .. })
+                && !self.scene.collapsed(i)
+                && r.contains_rect(primary_rect)
+            {
+                continue;
+            }
+            let dx = (primary_rect.x - (r.x + r.width))
+                .max(r.x - (primary_rect.x + primary_rect.width))
+                .max(0.0);
+            let dy = (primary_rect.y - (r.y + r.height))
+                .max(r.y - (primary_rect.y + primary_rect.height))
+                .max(0.0);
+            let gap = dx.hypot(dy);
+            if gap > max_dist {
+                continue;
+            }
+            if best.is_none_or(|(_, d)| gap < d) {
+                best = Some((i, gap));
+            }
+        }
+        let auto_link = best.map(|(target_idx, _)| {
+            let b = animation::Bezier::between(
+                self.scene.rect(target_idx),
+                None,
+                primary_rect,
+                None,
+            );
+            let title = canvas_kit::fold::card_title(&nodes[target_idx]);
+            crate::state::DragAutoLink {
+                target_idx,
+                moving_idx: primary_idx,
+                from_side: b.from_side,
+                to_side: b.to_side,
+                title,
+                replace_edges: if mm_on { replace_edges } else { Vec::new() },
+            }
+        });
+        self.drag_link = crate::state::DragLinkState {
+            detach_edges: Vec::new(),
+            detach_mindmap: false,
+            auto_link,
+        };
+    }
+
+    pub fn drag_link_edge_edits(&self) -> (Vec<usize>, Option<canvas_schema::Edge>) {
+        if let Some(al) = &self.drag_link.auto_link {
+            let nodes = self.scene.canvas.nodes();
+            if al.target_idx < nodes.len() && al.moving_idx < nodes.len() {
+                let to_port = |s: animation::Side| match s {
+                    animation::Side::Left => canvas_schema::Side::Left,
+                    animation::Side::Right => canvas_schema::Side::Right,
+                    animation::Side::Top => canvas_schema::Side::Top,
+                    animation::Side::Bottom => canvas_schema::Side::Bottom,
+                };
+                let mut edge = canvas_schema::Edge::new(
+                    self.scene.fresh_edge_id(),
+                    nodes[al.target_idx].id.clone(),
+                    nodes[al.moving_idx].id.clone(),
+                );
+                edge.from_side = Some(to_port(al.from_side));
+                edge.to_side = Some(to_port(al.to_side));
+                return (al.replace_edges.clone(), Some(edge));
+            }
+        }
+        (self.drag_link.detach_edges.clone(), None)
     }
 
     pub fn next_id(&self) -> String {
@@ -370,13 +598,126 @@ impl State {
         });
         tx.focus_when_shown("property", false);
     }
+    pub fn begin_edit_edge(&mut self, index: usize, tx: &mut Tx) {
+        self.finish_edit();
+        let Some(edge) = self.scene.canvas.edges().get(index) else {
+            return;
+        };
+        let initial = edge.label.clone().unwrap_or_default();
+        let buffer = TextEdit::new(&initial);
+        self.scene.select_edge(index);
+        self.editing_edge = Some(crate::state::EdgeLabelEdit { index, buffer });
+        tx.focus_when_shown("edge-label-editor", true);
+    }
+
+    pub fn commit_edge_edit(&mut self, tx: &mut Tx) {
+        self.finish_edit();
+        tx.blur();
+    }
+
+    pub fn cancel_edge_edit(&mut self, tx: &mut Tx) {
+        self.editing_edge = None;
+        tx.blur();
+    }
+
+    pub fn set_edge_shape(&mut self, shape: scene::EdgeShape) -> bool {
+        let Some(index) = self.scene.selected_edge() else {
+            return false;
+        };
+        let Some(edge) = self.scene.canvas.edges().get(index) else {
+            return false;
+        };
+        let mut style = scene::EdgeStyle::of(edge);
+        if style.shape == shape && edge.extra.get("excalidraw").and_then(|v| v.get("elbowed")).is_none() {
+            return false;
+        }
+        style.shape = shape;
+        let mut next = self.scene.canvas.clone();
+        let target = &mut next.edges_mut()[index];
+        style.write_to(target);
+        if let Some(serde_json::Value::Object(map)) = target.extra.get_mut("excalidraw") {
+            map.remove("elbowed");
+        }
+        let changed = self.scene.replace_canvas_with_selection(next, &[]);
+        self.scene.select_edge(index);
+        changed
+    }
+
+    pub fn set_edge_dash(&mut self, dash: Option<scene::EdgeDash>) -> bool {
+        let Some(index) = self.scene.selected_edge() else {
+            return false;
+        };
+        let Some(edge) = self.scene.canvas.edges().get(index) else {
+            return false;
+        };
+        let mut style = scene::EdgeStyle::of(edge);
+        let next_dash = dash.unwrap_or_else(|| style.dash.next());
+        if style.dash == next_dash && edge.extra.get("excalidraw").and_then(|v| v.get("strokeStyle")).is_none() {
+            return false;
+        }
+        style.dash = next_dash;
+        let mut next = self.scene.canvas.clone();
+        let target = &mut next.edges_mut()[index];
+        style.write_to(target);
+        if let Some(serde_json::Value::Object(map)) = target.extra.get_mut("excalidraw") {
+            map.remove("strokeStyle");
+        }
+        let changed = self.scene.replace_canvas_with_selection(next, &[]);
+        self.scene.select_edge(index);
+        changed
+    }
+
+    pub fn group_selection(&mut self, force_canvas_group: bool) -> (bool, bool) {
+        let has_nodes = self.scene.selected_indices().next().is_some();
+        let has_ink = self.ink.has_selection();
+        if !force_canvas_group && !has_nodes && has_ink {
+            return (false, self.ink.group_selected());
+        }
+        if has_nodes && !has_ink && !force_canvas_group {
+            return (self.scene.group_selected(), false);
+        }
+        // 画笔与节点混合编组，或用户显式选择「用画布分组框住笔迹」
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for i in self.scene.selected_indices() {
+            let r = self.scene.rect(i);
+            min_x = min_x.min(r.x);
+            min_y = min_y.min(r.y);
+            max_x = max_x.max(r.x + r.width);
+            max_y = max_y.max(r.y + r.height);
+        }
+        if let Some(ib) = self.ink.selection_bounds() {
+            min_x = min_x.min(ib.x);
+            min_y = min_y.min(ib.y);
+            max_x = max_x.max(ib.x + ib.width);
+            max_y = max_y.max(ib.y + ib.height);
+        }
+        if !min_x.is_finite() {
+            return (false, false);
+        }
+        let id = self.next_id();
+        let group = Node::new(
+            id,
+            (min_x - 28.).round() as i64,
+            (min_y - 56.).round() as i64,
+            ((max_x - min_x) + 56.).round().max(120.) as i64,
+            ((max_y - min_y) + 84.).round().max(96.) as i64,
+            NodeKind::Group {
+                label: Some("新分组".into()),
+                background: None,
+                background_style: None,
+            },
+        );
+        self.scene.add_group(group);
+        self.ink.clear_selection();
+        (true, false)
+    }
+
     fn edit_selected(&mut self, tx: &mut Tx) {
         if let Some(e) = self.scene.selected_edge() {
-            let title = self.scene.canvas.edges()[e]
-                .label
-                .clone()
-                .unwrap_or_default();
-            self.prompt(Field::Edge, "编辑连线标签", &title, tx);
+            self.begin_edit_edge(e, tx);
             return;
         }
         let Some(i) = self.scene.selected_indices().next() else {
@@ -401,9 +742,6 @@ impl State {
         let value = prompt.value.text.trim().to_owned();
         tx.blur();
         let changed = match prompt.field {
-            Field::Edge => self
-                .scene
-                .set_edge_label((!value.is_empty()).then_some(value)),
             Field::Title(i) => self.scene.set_title(i, value),
             Field::Link(at) if !value.is_empty() => {
                 self.add_node_maybe_wired(
@@ -573,7 +911,10 @@ impl State {
                 self.ink.select_all();
                 return;
             }
-            GroupSelection => (self.scene.group_selected(), false),
+            GroupSelection => self.group_selection(false),
+            GroupFrame => self.group_selection(true),
+            EdgeShape(shape) => (self.set_edge_shape(shape), false),
+            EdgeDash(dash) => (self.set_edge_dash(dash), false),
             Duplicate => (
                 self.scene.duplicate_selected(),
                 self.ink.duplicate_selected(),
@@ -634,6 +975,28 @@ impl State {
             }
             AutoLink => {
                 self.auto_link_canvas_nodes();
+                return;
+            }
+            ToggleLayers => {
+                self.layers_open = !self.layers_open;
+                return;
+            }
+            ShowAllHidden => {
+                self.show_all_hidden();
+                return;
+            }
+            FoldGroup => {
+                let group_idx = self
+                    .scene
+                    .selected_indices()
+                    .find(|&i| matches!(self.scene.canvas.nodes()[i].kind, NodeKind::Group { .. }));
+                if let Some(i) = group_idx {
+                    self.toggle_group_fold(i);
+                }
+                return;
+            }
+            HideSelection => {
+                self.hide_selection();
                 return;
             }
             ColorBrush => {
@@ -754,5 +1117,56 @@ pub fn prompt_view(s: &State, w: f32, h: f32) -> Option<El> {
                             .child(text("确定").color(rune::Color::WHITE)),
                     ),
             ),
+    )
+}
+
+/// 在连线路由中点原地弹出的内联标签输入框（Enter 提交、Esc 取消、点击空白自动提交）。
+pub fn edge_label_view(s: &State, w: f32, h: f32) -> Option<El> {
+    let edit = s.editing_edge.as_ref()?;
+    let edge = s.scene.canvas.edges().get(edit.index)?;
+    let b = s.scene.edge(edit.index)?;
+    let mid_world = if let Some(route) = s.scene.native_route(edge, b) {
+        scene::polyline_midpoint(&route)
+    } else {
+        b.sample(0.5)
+    };
+    let mid = s.camera.world_to_screen(mid_world);
+    let th = s.theme();
+    let box_w = 196.0_f32;
+    let box_h = 34.0_f32;
+    let x = (mid.x as f32 - box_w * 0.5).clamp(12., (w - box_w - 12.).max(12.));
+    let y = (mid.y as f32 - box_h * 0.5).clamp(12., (h - box_h - 12.).max(12.));
+    let input = text_input(&edit.buffer, TextStyle::new(13., 560.).lh(24.))
+        .key("edge-label-editor")
+        .label("编辑连线标签")
+        .placeholder("输入连线标签…", th.dim())
+        .w_full()
+        .h(24.)
+        .color(th.ink())
+        .caret(th.accent(), th.accent().alpha(0.18))
+        .single_line()
+        .on_edit_opt(|s: &mut State| s.editing_edge.as_mut().map(|e| &mut e.buffer))
+        .on_submit(State::commit_edge_edit)
+        .on_key(|s: &mut State, e, tx| {
+            if e.key == rune::Key::Escape {
+                s.cancel_edge_edit(tx);
+                return true;
+            }
+            false
+        });
+    Some(
+        row()
+            .key("edge-label-inline")
+            .absolute(x, y)
+            .size(box_w, box_h)
+            .px(10.)
+            .items_center()
+            .radius(10.)
+            .fill(th.card())
+            .border(1.6, th.accent())
+            .shadow(6., 20., th.ink().alpha(0.18))
+            .hit()
+            .on_press(|_: &mut State| {})
+            .child(input),
     )
 }

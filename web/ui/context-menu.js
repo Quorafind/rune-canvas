@@ -8,8 +8,12 @@ const aliases = {
   maximize:'fit',settings:'settings',pencil:'pen',copy:'duplicate',
   group:'group',ungroup:'ungroup','bring-to-front':'front','send-to-back':'back',
   'trash-2':'delete','arrow-left':'start','arrow-right':'end','chevron-right':'right',
+  'edge-curve':'edge-curve','edge-straight':'edge-straight','edge-elbow':'edge-elbow','edge-wavy':'edge-wavy',
+  'edge-dash-solid':'edge-dash-solid','edge-dash-dashed':'edge-dash-dashed','edge-dash-dotted':'edge-dash-dotted',
+  'eye-off':'eye-off',
 }
 const paths = {
+  eye:'M2 12S5.5 6 12 6S22 12 22 12S18.5 18 12 18S2 12 2 12Z M12 9.5A2.5 2.5 0 1 0 12 14.5A2.5 2.5 0 1 0 12 9.5',
   'file-plus-2':'M5 3H14L19 8V21H5Z M14 3V8H19 M9 14H15 M12 11V17',
   'square-dashed':'M7 3H5Q3 3 3 5V7 M10 3H14 M17 3H19Q21 3 21 5V7 M3 10V14 M21 10V14 M3 17V19Q3 21 5 21H7 M10 21H14 M17 21H19Q21 21 21 19V17',
   sigma:'M18 7V4H5L13 12L5 20H18V17',

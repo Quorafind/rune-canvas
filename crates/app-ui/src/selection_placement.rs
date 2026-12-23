@@ -181,6 +181,14 @@ pub(super) fn position(s: &State, w: f32, h: f32, ui: Layout, count: usize) -> O
                 84.,
             )
         }),
+        s.layers_open.then(|| {
+            Rect::new(
+                f64::from(ui.margin),
+                header_height,
+                f64::from(super::layers_panel::WIDTH) + 8.,
+                (viewport.height - header_height - f64::from(ui.margin + ui.height())).max(120.),
+            )
+        }),
         s.palette_open
             .then(|| Rect::new(12., 70., 264., if h < 580. { 333. } else { 411. })),
         s.audio

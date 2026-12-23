@@ -116,7 +116,7 @@ function noteDecorate(row, parsed, editable) {
  * text 节点和 .md 附件共享此视图。宿主持有原文，接收修改并统一处理显式保存。
  * 同一 core 的 Markdown Worker 服务所有笔记，销毁视图时不能结束宿主的 Worker。
  */
-export function createNote(parent, initial, { core, onChange, onBlur, editable = true } = {}) {
+export function createNote(parent, initial, { core, onChange, onBlur, shouldEnterFinish, editable = true } = {}) {
   const doc = parent.ownerDocument;
   const win = doc.defaultView;
   const root = doc.createElement('div');
@@ -367,7 +367,12 @@ export function createNote(parent, initial, { core, onChange, onBlur, editable =
       blur();
     } else if (key === 'enter') {
       event.preventDefault();
-      insert(lineEnding());
+      if (shouldEnterFinish?.()) {
+        if (event.shiftKey) insert(lineEnding());
+        else if (!event.altKey) blur();
+      } else {
+        insert(lineEnding());
+      }
     } else if (key === 'tab' && !event.shiftKey) {
       event.preventDefault();
       insert('  ');

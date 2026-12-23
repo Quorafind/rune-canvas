@@ -61,6 +61,8 @@ impl State {
         if self.scene.ungroup_selected() {
             self.reset_indices();
             self.commit(true, false);
+        } else if self.ink.ungroup_selected() {
+            self.commit(false, true);
         }
     }
 

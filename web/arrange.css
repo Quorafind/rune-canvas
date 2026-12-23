@@ -17,6 +17,11 @@
   --ar-shadow:0 16px 44px rgba(0,0,0,.55),0 3px 14px rgba(0,0,0,.28);
   color-scheme:dark;
 }
+.rc-studio.rc-studio[data-rc-theme] .rc-arrange {
+  --ar-surface:var(--rc-card); --ar-soft:var(--rc-paper); --ar-faint:var(--rc-paper); --ar-line:var(--rc-line);
+  --ar-text:var(--rc-ink); --ar-muted:var(--rc-dim); --ar-icon:var(--rc-accent);
+  --ar-touch:var(--rc-hover); --ar-accent:var(--rc-accent);
+}
 .rc-studio .rc-arrange .rc-ar-panel {
   display:flex;flex-direction:column;max-height:inherit;overflow:hidden;
   border:1px solid var(--ar-line);border-radius:inherit;

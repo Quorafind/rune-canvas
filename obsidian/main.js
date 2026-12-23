@@ -14,6 +14,8 @@ import { mountNativeNote } from "./native-note.js";
 import { installCanvasMenus, populateMenu, revealFileInExplorer, showCanvasMenu } from "./context-menu.js";
 import { installNoteEmbeds } from "./note-embeds.js";
 import { renderNoteCanvas } from "./note-preview.js";
+import { attachPathSuggest } from "./path-suggest.js";
+import { bridgeEditorPaste } from "./paste-bridge.js";
 import { DRAWING_MD, VaultDocument, boardStem, canInsert, isBoard, isPdf, newPath, safePath, vaultLink } from "./vault.js";
 
 const VIEW = "rune-canvas";
@@ -128,6 +130,8 @@ function askPath(app, document, format) {
     form.createEl("p", { text: "输入库内相对路径。请选择已有文件夹和新文件名。" });
     const input = form.createEl("input", { type: "text", cls: "rc-ask-path-input", attr: { "aria-label": "新文件路径" } });
     input.value = name;
+    const defaultFileName = name.slice(name.lastIndexOf("/") + 1);
+    const detachSuggest = attachPathSuggest(input, app, { format, defaultFileName });
     const note = format === EXCALIDRAW
       ? "本地图片会嵌入新文件。"
       : "内嵌媒体将保存为库内独立附件。";
@@ -145,7 +149,10 @@ function askPath(app, document, format) {
         input.focus();
       }
     };
-    modal.onClose = () => resolve(null);
+    modal.onClose = () => {
+      detachSuggest();
+      resolve(null);
+    };
     modal.open();
     input.focus();
     input.setSelectionRange(name.lastIndexOf("/") + 1, name.lastIndexOf("."));
@@ -762,6 +769,15 @@ class CanvasView extends ItemView {
         if (!this.isReady()) throw new Error("请等待画布加载完成");
         return this.document.importFiles(files, report);
       },
+      handlePaste: (event) => bridgeEditorPaste(this, event, {
+        onInsert: (items) => this.studio?.insertFiles?.(items),
+        fallbackImport: async (files) => {
+          if (!this.isReady()) return;
+          const items = await this.document.importFiles(files, report);
+          if (items.length) this.studio?.insertFiles?.(items);
+        },
+        reportError: report,
+      }),
       pin: async (pinned) => {
         this.leaf.setPinned(pinned);
         return pinned;
@@ -1127,7 +1143,8 @@ export default class RuneCanvasPlugin extends Plugin {
       ["formula", "插入 LaTeX 公式"], ["mermaid", "插入 Mermaid 图表"], ["pdf", "插入 PDF 页面"],
       ["record", "开始或结束录音"], ["fit", "适合窗口"], ["arrange", "排列组内或选中对象"], ["base", "插入 Bases 数据库"],
       ["ungroup", "取消分组并保留内容"], ["select-contents", "选择组内对象"],
-      ["history", "查看画布历史记录"], ["settings", "打开画板快捷设置"],
+      ["history", "查看画布历史记录"], ["layers", "切换图层与分层面板"],
+      ["show-all-hidden", "显示全部隐藏元素"], ["settings", "打开画板快捷设置"],
       ["mindmap-toggle", "切换脑图模式"], ["mindmap-child", "脑图：创建子节点"],
       ["mindmap-sibling", "脑图：创建兄弟节点"], ["mindmap-float", "脑图：创建浮动节点"],
       ["mindmap-collapse", "脑图：折叠或展开子树"], ["mindmap-layout", "脑图：重新整理布局"],

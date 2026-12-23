@@ -89,11 +89,14 @@ jobs:
           node --test --test-timeout=60000
           tests/autosave.test.mjs
           tests/canvas-kit.test.mjs
+          tests/color-themes.test.mjs
           tests/diagrams.test.mjs
           tests/edit-native-chart.test.mjs
           tests/embedded-editor.test.mjs
           tests/history.test.mjs
           tests/image-atlas.test.mjs
+          tests/ink-group-and-edge-styles.test.mjs
+          tests/layers-and-group-fold.test.mjs
           tests/media-plan.test.mjs
           tests/media.test.mjs
           tests/mermaid-preview.test.mjs
@@ -112,6 +115,7 @@ jobs:
           tests/theme-shapes-save.test.mjs
           tests/tooltips.test.mjs
           tests/touch-gestures.test.mjs
+          tests/ux-interactions.test.mjs
           tests/viewport-plan.test.mjs
           tests/zip.test.mjs
           web/ui/context-menu.test.mjs

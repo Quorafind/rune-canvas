@@ -108,8 +108,8 @@ export function runeSurface(stage,s,view,redraw) {
     }
     const {x,y,z}=s.camera
     if(!force&&previous&&previous.x===x&&previous.y===y&&previous.z===z&&
-      previous.hovered===s.hovered&&previous.w===s.w&&previous.h===s.h&&ready)return
-    previous={x,y,z,hovered:s.hovered,w:s.w,h:s.h}
+      previous.hovered===s.hovered&&previous.themeId===s.themeId&&previous.dark===s.dark&&previous.w===s.w&&previous.h===s.h&&ready)return
+    previous={x,y,z,hovered:s.hovered,themeId:s.themeId,dark:s.dark,w:s.w,h:s.h}
     const {nodes,edges}=createRuneFrame(s,view)
     try{
       if(kind==='rune-gpu'){

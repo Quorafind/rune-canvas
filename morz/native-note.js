@@ -36,6 +36,7 @@ export function mountMorzNote(ctx, viewHost, parent, node, initial, hooks, optio
   const preview = createNote(previewHost, currentText, {
     core: viewHost.core,
     editable: !readOnly && !supportsInlineEditor,
+    shouldEnterFinish: hooks.shouldEnterFinish,
     onChange(next) {
       emitChange(next);
     },
@@ -121,6 +122,25 @@ export function mountMorzNote(ctx, viewHost, parent, node, initial, hooks, optio
             blur();
             return true;
           }
+          if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) {
+            if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              blur();
+              return true;
+            }
+            if (hooks.shouldEnterFinish?.()) {
+              if (!ev.shiftKey && !ev.altKey) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                blur();
+                return true;
+              }
+              if (ev.shiftKey && !ev.altKey) {
+                return false;
+              }
+            }
+          }
           return false;
         },
         onChange(value) {
@@ -137,6 +157,7 @@ export function mountMorzNote(ctx, viewHost, parent, node, initial, hooks, optio
       const fallback = createNote(previewHost, currentText, {
         core: viewHost.core,
         editable: true,
+        shouldEnterFinish: hooks.shouldEnterFinish,
         onChange: emitChange,
         onBlur: () => hooks.onBlur?.(),
       });

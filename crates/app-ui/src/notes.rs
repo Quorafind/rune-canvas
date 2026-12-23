@@ -531,7 +531,13 @@ pub fn note(s: &State, i: usize, w: f32, h: f32, z: f32) -> El {
             .color(ink())
             .caret(accent(), accent().alpha(0.18))
             .placeholder("输入 Markdown…", muted())
-            .return_inserts_newline(true)
+            .return_inserts_newline(!s.should_enter_finish())
+            .on_submit(move |s: &mut State, tx| {
+                if s.editing.index == Some(i) {
+                    s.finish_edit();
+                    tx.blur();
+                }
+            })
             .on_edit_opt(move |s: &mut State| {
                 (s.editing.index == Some(i)).then_some(&mut s.editing.buffer)
             })

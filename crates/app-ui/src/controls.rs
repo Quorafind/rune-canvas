@@ -1,6 +1,6 @@
 use crate::{
     icons,
-    paint::{accent, ink, muted, outline, tint},
+    paint::{accent, ink, muted, outline, tint_with},
     state::{Action, State, Tool},
 };
 use canvas_schema::{End, NodeKind};
@@ -12,6 +12,8 @@ use rune::{
 mod arrange_panel;
 #[path = "history_panel.rs"]
 mod history_panel;
+#[path = "layers_panel.rs"]
+mod layers_panel;
 #[path = "quick_settings.rs"]
 mod quick_settings;
 #[path = "selection_placement.rs"]
@@ -784,17 +786,29 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
     let active_color = edge
         .and_then(|e| e.color.as_ref())
         .or_else(|| node.and_then(|n| n.color.as_ref()));
+    let pal = &s.theme().palette;
     let color = if let Some(i) = s.ink.selected_indices().next() {
         let color = s.ink.strokes()[i].color.parse().ok();
-        tint(color.as_ref(), stroke_color(s))
+        tint_with(color.as_ref(), pal, stroke_color(s))
     } else {
-        tint(active_color, stroke_color(s))
+        tint_with(active_color, pal, stroke_color(s))
     };
     let mut strip =
         ui.rail("selection-tools", "选中项操作")
             .child(ui.palette(s, "selection-color", color));
     let mut count = 2; // 颜色和删除始终可用。
     if let Some(e) = edge {
+        let style = scene::EdgeStyle::of(e);
+        let dash_icon = match style.dash {
+            scene::EdgeDash::Solid => &icons::EDGE_SOLID,
+            scene::EdgeDash::Dashed => &icons::EDGE_DASHED,
+            scene::EdgeDash::Dotted => &icons::EDGE_DOTTED,
+        };
+        let dash_label = match style.dash {
+            scene::EdgeDash::Solid => "线型：实线（点击切换）",
+            scene::EdgeDash::Dashed => "线型：虚线（点击切换）",
+            scene::EdgeDash::Dotted => "线型：点线（点击切换）",
+        };
         strip = strip
             .child(ui.button(
                 "selection-edit",
@@ -802,6 +816,41 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 &icons::EDIT,
                 None,
                 Action::Edit,
+            ))
+            .child(ui.button(
+                "edge-shape-curve",
+                "连线形状：曲线",
+                &icons::EDGE_CURVE,
+                Some(style.shape == scene::EdgeShape::Curve),
+                Action::EdgeShape(scene::EdgeShape::Curve),
+            ))
+            .child(ui.button(
+                "edge-shape-straight",
+                "连线形状：直线",
+                &icons::EDGE_STRAIGHT,
+                Some(style.shape == scene::EdgeShape::Straight),
+                Action::EdgeShape(scene::EdgeShape::Straight),
+            ))
+            .child(ui.button(
+                "edge-shape-elbow",
+                "连线形状：折线",
+                &icons::EDGE_ELBOW,
+                Some(style.shape == scene::EdgeShape::Elbow),
+                Action::EdgeShape(scene::EdgeShape::Elbow),
+            ))
+            .child(ui.button(
+                "edge-shape-wavy",
+                "连线形状：波浪线",
+                &icons::EDGE_WAVY,
+                Some(style.shape == scene::EdgeShape::Wavy),
+                Action::EdgeShape(scene::EdgeShape::Wavy),
+            ))
+            .child(ui.button(
+                "edge-dash",
+                dash_label,
+                dash_icon,
+                Some(style.dash != scene::EdgeDash::Solid),
+                Action::EdgeDash(None),
             ))
             .child(ui.button(
                 "arrow-start",
@@ -817,7 +866,7 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 Some(e.to_end() == End::Arrow),
                 Action::ArrowEnd,
             ));
-        count += 3;
+        count += 8;
     } else {
         if can_arrange {
             strip = strip.child(
@@ -842,10 +891,30 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
             count += 1;
         }
         if group {
+            let folded = first.is_some_and(|i| s.scene.collapsed(i));
+            strip = strip.child(ui.button(
+                "selection-fold-group",
+                if folded {
+                    "展开群组并显示内部卡片"
+                } else {
+                    "折叠群组并隐藏内部卡片"
+                },
+                &icons::FOLD_CARD,
+                Some(folded),
+                Action::FoldGroup,
+            ));
+            count += 1;
+        }
+        let can_ungroup_ink = !group && s.ink.has_grouped_selection();
+        if group || can_ungroup_ink {
             strip = strip.child(
                 ui.cell(
                     "selection-ungroup",
-                    "取消分组（保留内容）  Ctrl+Shift+G",
+                    if can_ungroup_ink {
+                        "拆散笔迹组合  Ctrl+Shift+G"
+                    } else {
+                        "取消分组（保留内容）  Ctrl+Shift+G"
+                    },
                     None,
                 )
                 .on_press(State::ungroup_selection)
@@ -909,10 +978,16 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 ));
             count += 2;
         }
-        if multi {
+        let pure_ink_group = first.is_none() && s.ink.can_group_selection();
+        let can_group = multi || (first.is_some() && strokes) || pure_ink_group;
+        if can_group {
             strip = strip.child(ui.button(
                 "selection-group",
-                "将所选节点编组  Ctrl+G",
+                if pure_ink_group {
+                    "将所选笔迹组合为一幅图  Ctrl+G"
+                } else {
+                    "将所选对象编组  Ctrl+G"
+                },
                 &icons::GROUP,
                 None,
                 Action::GroupSelection,
@@ -920,6 +995,13 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
             count += 1;
         }
         strip = strip
+            .child(ui.button(
+                "selection-hide",
+                "隐藏所选图层",
+                &icons::EYE_OFF,
+                None,
+                Action::HideSelection,
+            ))
             .child(ui.button(
                 "selection-duplicate",
                 "创建副本  Ctrl+D",
@@ -941,7 +1023,7 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 None,
                 Action::Back,
             ));
-        count += 3;
+        count += 4;
     }
     let (x, y) = selection_placement::position(s, w, h, ui, count)?;
     let strip = strip.absolute(x, y).child(
@@ -1213,7 +1295,8 @@ fn help(w: f32, h: f32, ui: Layout) -> El {
         ("打开画布或添加媒体", "拖入文件 / Ctrl+O / Ctrl+I"),
         ("移动画布", "空格拖动 / 中键 / 右键"),
         ("缩放 / 适合窗口", "滚轮或双指捏合 / F"),
-        ("框选 / 多选 / 编组", "拖动空白 / Shift 点选 / Ctrl+G"),
+        ("框选 / 多选 / 编组", "拖动空白 / Shift 或 Ctrl 点选 / Ctrl+G"),
+        ("拖动自动连线 / 断开连线", "Ctrl+拖动连附近 / Shift+拖动断连线"),
         ("排列 / 取消分组", "Ctrl+Shift+L / Ctrl+Shift+G"),
         (
             "四向对齐 / 水平或垂直等距",
@@ -1444,6 +1527,11 @@ pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
         }
         if let Some(search) = search_bar(s, w, ui) {
             root = root.child(search);
+        }
+        if s.layers_open {
+            root = root.child(layers_panel::view(s, (w, h), ui));
+        } else {
+            root = root.child(layers_panel::trigger(s, ui));
         }
         if w >= 1100. {
             root = root.child(status(s, h, ui));

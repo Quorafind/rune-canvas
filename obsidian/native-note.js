@@ -226,6 +226,32 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
           event.preventDefault();
           event.stopPropagation();
           blur();
+          return;
+        }
+        if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
+          if (doc.querySelector?.(".suggestion-container")) return;
+          if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            blur();
+            return;
+          }
+          if (hooks.shouldEnterFinish?.()) {
+            if (!event.shiftKey && !event.altKey) {
+              event.preventDefault();
+              event.stopPropagation();
+              blur();
+              return;
+            }
+            if (event.shiftKey && !event.altKey) {
+              const activeCm = widget.editMode?.cm;
+              if (activeCm?.state && typeof activeCm.dispatch === "function") {
+                event.preventDefault();
+                event.stopPropagation();
+                activeCm.dispatch(activeCm.state.replaceSelection("\n"), { scrollIntoView: true });
+              }
+            }
+          }
         }
       }, { signal, capture: true });
       // 在 CM6 挂载后主动请求一次尺寸重测，确保外层 CSS scale 立即生效。

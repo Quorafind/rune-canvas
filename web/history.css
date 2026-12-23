@@ -47,6 +47,11 @@
   --hs-shadow:0 16px 44px rgba(0,0,0,.55),0 3px 14px rgba(0,0,0,.28);
   color-scheme:dark;
 }
+.rc-studio.rc-studio[data-rc-theme] .rc-history {
+  --hs-surface:var(--rc-card); --hs-ink:var(--rc-ink); --hs-muted:var(--rc-dim);
+  --hs-line:var(--rc-line); --hs-soft:var(--rc-paper); --hs-hover:var(--rc-hover);
+  --hs-active:var(--rc-accent);
+}
 .rc-studio .rc-history .rc-hs-header,
 .rc-studio .rc-history .rc-hs-footer {
   display:flex;

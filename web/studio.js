@@ -1,7 +1,10 @@
 import { append, ask, chrome, icon } from './ui/chrome.js'
 import { createSearchPanel, openQuickLinkPicker } from './ui/search-panel.js'
+import { layersPanel } from './ui/layers-panel.js'
 import { delayCall, stopDelay } from './timers.js'
-import { Camera, anchor, bounds, clamp, colorOf, contains, uid } from './ui/geometry.js'
+import { Camera, anchor, bounds, clamp, colorOf, contains, isDarkSurface, uid } from './ui/geometry.js'
+import { EDGE_DASHES, EDGE_DASH_LABELS, EDGE_SHAPE_LABELS, edgeStyleOf, normalizeEdgeStyle } from './ui/edge-path.js'
+import { applyThemeToRoot, getTheme, normalizeTheme, resolveThemeId, themePalette } from './themes.js'
 import { createView, markdown, isBase } from './ui/view.js'
 import { showContextMenu } from './ui/context-menu.js'
 import { canvasMenuItems, wireDropMenuItems } from './ui/menu-items.js'
@@ -30,11 +33,11 @@ const brushDefaults = {pen:[4,1],pencil:[2,.82],highlighter:[18,.34],eraser:[24,
 const letters = {v:'select',h:'hand',p:'pen',b:'pencil',m:'highlighter',e:'eraser',r:'rectangle',o:'ellipse',d:'diamond',l:'line',a:'arrow',t:'note',g:'group',f:'fit',c:'palette','?':'help','+':'plus','=':'plus','-':'minus','0':'one'}
 const modKeys = {n:'new',o:'open',s:'save',a:'select-all',k:'link',i:'import',z:'undo',y:'redo',g:'group-selection',d:'duplicate',c:'copy',v:'paste',x:'cut'}
 
-function recolor(n,c) {
+function recolor(n,c,activePalette) {
   const next={...n}
   if(c)next.color=c
   else delete next.color
-  if(isShape(next)) next.excalidraw={...next.excalidraw,strokeColor:colorOf(c,'#213130')}
+  if(isShape(next)) next.excalidraw={...next.excalidraw,strokeColor:colorOf(c,'#213130',activePalette)}
   return next
 }
 
@@ -53,8 +56,9 @@ export function mount(root,host,core,navigation={}) {
     board:{},title:host.title||'未命名',format:host.format||'canvas',camera:new Camera(),
     w:root.clientWidth,h:root.clientHeight, tool:'select',color:'#22675e',width:4,opacity:1,
     shapeStyle:{backgroundColor:'transparent',fillStyle:'solid',strokeStyle:'solid',roughness:1,roundness:null},
-    polyline:null,pendingWire:null,altHover:null,
-    selected:new Set(),selectedInk:new Set(),edge:null,active:null,hidden:new Map(),collapsed:new Map(),
+    polyline:null,pendingWire:null,altHover:null,hovered:null,
+    themeId:'default',palette:themePalette('default'),
+    selected:new Set(),selectedInk:new Set(),edge:null,active:null,hidden:new Map(),hiddenInk:new Set(),collapsed:new Map(),collapsedCounts:new Map(),
     mmCounts:new Map(),mmParents:new Map(),spacePanned:false,touchMode:false,
     searchHits:new Set(),searchCurrent:null,colorBrush:false,connected:null,
     drafts:new Map(), originals:new Map(), saving:false,locked:false,pinned:false,
@@ -65,7 +69,7 @@ export function mount(root,host,core,navigation={}) {
   }
   const past=[],future=[]
   let dirty=false,revision=0,savedRevision=0,sequence=0,docGeneration=0,clipboard=null
-  let frame=null,lastFrame=0,full=true,recorder=null,editGroup=null,loading=false
+  let frame=null,frameTimer=null,lastFrame=0,full=true,recorder=null,editGroup=null,loading=false
   let shouldFit=true
   let layoutRequest=0,historyRequest=0,defaults=normalizePreferences(host.preferences),overrides={}
   let restored=false,composing=false
@@ -75,13 +79,25 @@ export function mount(root,host,core,navigation={}) {
   let expanded=null,returnScale=0,enteredAt=0,assetDirty=false
   if(inline)root.classList.add('rc-inline-view')
   if(host.openNested)host.nestedChanged=()=>{assetDirty=dirty=true;assetVersion++;notify()}
+  function syncTheme() {
+    const nextId = resolveThemeId(s.board?.runeTheme, s.preferences?.colorTheme)
+    const nextDark = isDarkSurface(root)
+    const changed = nextId !== s.themeId || nextDark !== s.dark
+    s.themeId = nextId
+    s.dark = nextDark
+    s.palette = themePalette(nextId)
+    applyThemeToRoot(root, nextId, nextDark)
+    return changed
+  }
   function updatePreferences(values){
     const previous=s.preferences
     defaults=normalizePreferences(values)
     s.preferences={...defaults,...overrides}
+    const themeChanged=syncTheme()
     view.updateChildren(s.preferences)
     host.onPreferencesChange?.({...s.preferences},previous)
-    repaint()
+    if(themeChanged)view.refreshTheme()
+    else repaint()
   }
   const view=createView(root,s,host,core,{repaint,error,editText,leftEdit,child,baseSource,openBase:node=>edit(node)})
   async function baseSource(node){
@@ -183,6 +199,95 @@ export function mount(root,host,core,navigation={}) {
       repaint()
     },
   })
+  const layersUi = layersPanel(root, {
+    onClose() { layersUi.setOpen(false); chromeUpdate() },
+    onSelect(item, { additive = false } = {}) {
+      if (s.locked) return
+      view.blur()
+      if (!additive) clear()
+      if (item.kind === 'node') {
+        if (s.hidden.has(item.id)) {
+          ui.notice(item.ownHidden ? '该图层已隐藏，点击眼睛图标可恢复显示' : '该图层位于已折叠或隐藏的群组中')
+        } else if (additive && s.selected.has(item.id)) {
+          s.selected.delete(item.id)
+        } else {
+          s.selected.add(item.id)
+        }
+      } else {
+        const allVisible = item.ids.every(id => !s.hiddenInk.has(id))
+        if (!allVisible) {
+          ui.notice('该笔迹图层已隐藏，点击眼睛图标可恢复显示')
+        } else if (additive && item.ids.every(id => s.selectedInk.has(id))) {
+          for (const id of item.ids) s.selectedInk.delete(id)
+        } else {
+          for (const id of item.ids) s.selectedInk.add(id)
+        }
+      }
+      repaint()
+    },
+    onFocus(item) {
+      if (s.locked) return
+      view.blur()
+      if (item.kind === 'node') {
+        const node = s.nodes.find(n => n.id === item.id)
+        if (!node) return
+        // 双击定位隐藏在折叠群组里的卡片时，自动展开其外层折叠群组
+        const foldedAncestors = []
+        for (const g of s.nodes) {
+          if (g.type === 'group' && g.runeGroupFolded && g.id !== node.id && contains(g, node)) {
+            foldedAncestors.push(g.id)
+          }
+        }
+        if (foldedAncestors.length) {
+          const idSet = new Set(foldedAncestors)
+          change({
+            nodes: s.nodes.map(n => {
+              if (!idSet.has(n.id)) return n
+              const copy = { ...n }
+              delete copy.runeGroupFolded
+              return copy
+            }),
+          })
+        }
+        if (s.hidden.has(node.id)) {
+          shouldFit = false
+          s.camera.focus(node, s.w, s.h)
+          ui.notice('已定位到已隐藏图层，点击眼睛图标可重新显示')
+          repaint()
+          return
+        }
+        clear()
+        s.selected.add(node.id)
+        focusNode(node.id)
+        repaint()
+      } else {
+        const list = s.strokes.filter(st => item.ids.includes(st.id))
+        const box = bounds(list.map(st => view.ink.bounds(st)))
+        if (!box) return
+        shouldFit = false
+        s.camera.focus(box, s.w, s.h)
+        if (item.ids.every(id => !s.hiddenInk.has(id))) {
+          clear()
+          for (const id of item.ids) s.selectedInk.add(id)
+        }
+        repaint()
+      }
+    },
+    onToggleHide(item) {
+      if (s.locked) return
+      if (item.kind === 'node') toggleNodeHidden([item.id])
+      else toggleInkHidden(item.ids)
+    },
+    onToggleFold(groupId) {
+      if (!s.locked) fold(groupId)
+    },
+    onShowAll() {
+      if (!s.locked) showAllHidden()
+    },
+    onMoveOrder(item, delta) {
+      if (!s.locked) stepLayerOrder(item, delta)
+    },
+  })
   const ui=chrome(root,action,Boolean(host.pin),typeof host.package==='function',{
     global:host.openSettings,
     nested:Boolean(leave||host.nested),
@@ -191,8 +296,9 @@ export function mount(root,host,core,navigation={}) {
       for(const key of Object.keys(patch))if(Object.hasOwn(defaults,key))overrides[key]=values[key]
       updatePreferences(defaults)
     },
+    boardTheme(nextTheme){ void action('board-theme', nextTheme) },
     reset(){overrides={};updatePreferences(defaults)}
-  }, historyHooks, Boolean(host.revealFile), [searchUi.element],
+  }, historyHooks, Boolean(host.revealFile), [searchUi.element, layersUi.element],
     typeof host.startDrag === 'function' ? ev => host.startDrag(ev, selectedNodes()) : null)
   async function refreshHistory(showLoading=false){
     if(!host.history||!ui.history||signal.aborted)return
@@ -273,7 +379,14 @@ export function mount(root,host,core,navigation={}) {
     }catch(e){error(e)}
     finally{if(!signal.aborted)ui.history.setBusy(false)}
   }
-  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,toggleMindmapCollapse,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,touchFeedback,touchUndo,touchRedo,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
+  function subtreeIds(baseSet) {
+    const out = new Set(baseSet)
+    for (const id of baseSet) {
+      for (const sub of collectSubtreeIds(core, s.board, id)) out.add(sub)
+    }
+    return out
+  }
+  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,toggleMindmapCollapse,mindmapEnabled:()=>mindmapConfig().enabled,subtreeIds,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,touchFeedback,touchUndo,touchRedo,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
   if(leave&&!inline){
     const back=append(root,'rc-sub-back','← 返回上一级  ·  第 '+depth+' 层','button')
     back.dataset.interactive=''
@@ -366,10 +479,20 @@ export function mount(root,host,core,navigation={}) {
     contextMenu?.hide?.()
     ui.toggle('')
     const edge=s.edges.find(e=>e.id===event.target?.closest?.('[data-edge]')?.dataset.edge)
-    const stroke=edge?null:view.ink.hit(s.strokes,at,5/s.camera.z)
+    const stroke=edge?null:view.ink.hit(s.strokes,at,5/s.camera.z,s.hiddenInk)
     const node=stroke==null&&!edge?view.hit(at):null
     if(edge){clear();s.edge=edge.id}
-    else if(stroke!=null){if(!s.selectedInk.has(stroke)){clear();s.selectedInk.add(stroke)}}
+    else if(stroke!=null){
+      if(!s.selectedInk.has(stroke)){
+        clear()
+        const hitStroke=s.strokes.find(st=>st.id===stroke)
+        if(hitStroke?.groupId){
+          for(const st of s.strokes)if(st.groupId===hitStroke.groupId&&!st.hidden&&!s.hiddenInk.has(st.id))s.selectedInk.add(st.id)
+        }else{
+          s.selectedInk.add(stroke)
+        }
+      }
+    }
     else if(node){if(!s.selected.has(node.id)){clear();s.selected.add(node.id)}}
     else clear()
     const generation=docGeneration
@@ -383,7 +506,11 @@ export function mount(root,host,core,navigation={}) {
       collapsed:Boolean(singleNode?.collapsed),
       canSplitHeadings:Boolean(singleNode&&!isShape(singleNode)&&!specOf(singleNode)&&(singleNode.type==='text'||markdown(singleNode))),
     }
-    const items=canvasMenuItems({edge,target:node,count:chosen.length+s.selectedInk.size,
+    const items=canvasMenuItems({edge,edgeStyle:edge?edgeStyleOf(edge):null,target:node,count:chosen.length+s.selectedInk.size,
+      selectedNodes:chosen.length,selectedInk:s.selectedInk.size,
+      selectedInkGroup:hasInkGroupSelection(),canGroupInk:canGroupInk(),
+      hasHidden:hasAnyHidden(),layersOpen:layersUi.isOpen(),
+      groupFolded:Boolean(singleNode?.type==='group'&&s.collapsed.has(singleNode.id)),
       groups:chosen.filter(n=>n.type==='group').length,canPaste:!!clipboard,vault:!!host.pickVaultFile,
       canReveal:Boolean(host.revealFile),mindmap:mindmapMenu,
       canEdit:node&&!isDrawing(node)&&(node.type!=='file'||markdown(node)||isBase(node)||isCanvas(node)||specOf(node))},(name,val)=>{
@@ -487,20 +614,44 @@ export function mount(root,host,core,navigation={}) {
       preferences:s.preferences,
       title:s.title,format:s.format,saving:s.saving,loading,dirty,saveError,pinned:s.pinned,recording:!!recorder,
       tool:s.space?'hand':s.tool,selection:s.selected.size+s.selectedInk.size+(edge?1:0),
-      selectedNodes:s.selected.size,selectedGroups,selectedInk:s.selectedInk.size,edge,target,editing:s.active!=null,
+      selectedNodes:s.selected.size,selectedGroups,selectedInk:s.selectedInk.size,edge,edgeStyle:edge?edgeStyleOf(edge):null,
+      target,editing:s.active!=null||s.editingEdge!=null,
+      canGroupSelection:canGroupSelection(),canUngroupSelection:canUngroupSelection(),isPureInkGroup:canGroupInk(),
+      singleGroupFolded:Boolean(s.selected.size===1&&!s.selectedInk.size&&target?.type==='group'&&s.collapsed.has(target.id)),
+      canFoldGroup:Boolean(s.selected.size===1&&!s.selectedInk.size&&target?.type==='group'),
+      canHideSelection:Boolean(!edge&&(s.selected.size>0||s.selectedInk.size>0)),
+      layersOpen:layersUi.isOpen(),
+      hiddenCount:countOwnHidden(),
       canEdit:!!edge||s.selected.size===1&&target&&!isDrawing(target)&&(target.type!=='file'||markdown(target)||isBase(target)||isCanvas(target)),
       canFoldCard:selectedNodes().some(n=>n.type!=='group'&&!isShape(n)&&!isDrawing(n)),
       searchOpen:searchUi.isOpen,colorBrush:s.colorBrush,
       undo:!!past.length,redo:!!future.length,zoom:s.camera.z,
       nodeCount:s.nodes.length,edgeCount:s.edges.filter(e=>e.fromNode!==e.toNode).length,inkCount:s.strokes.length,
       color:s.color,width:s.width,opacity:s.opacity,
+      palette:s.palette,themeId:s.themeId,boardTheme:typeof s.board?.runeTheme==='string'?s.board.runeTheme:null,
       shapeStyleTarget,shapeStyle:s.shapeStyle,isShapeTool:primitives.includes(s.tool),
       mindmap:mindmapConfig()
+    })
+    layersUi.update({
+      nodes:s.nodes,
+      strokes:s.strokes,
+      selected:s.selected,
+      selectedInk:s.selectedInk,
+      palette:s.palette,
+      getStrokeBounds:st=>view.ink.bounds(st),
     })
   }
   function repaint(all=true) {
     full ||= all
-    if(frame===null&&!signal.aborted) frame=win.requestAnimationFrame(draw)
+    if(frame!==null||frameTimer!==null||signal.aborted)return
+    if(doc.hidden){
+      frameTimer=delayCall(doc,()=>{
+        frameTimer=null
+        draw(win.performance?.now?.()??Date.now())
+      },16)
+    }else{
+      frame=win.requestAnimationFrame(draw)
+    }
   }
   function syncConnected() {
     if (!s.preferences.highlightConnected || !s.selected.size || s.edge != null || !core.connectedSubgraph) {
@@ -552,7 +703,7 @@ export function mount(root,host,core,navigation={}) {
   }
   function brushTarget(node, edgeId) {
     if (edgeId != null) {
-      const nextEdges = s.edges.map(e => e.id === edgeId ? recolor(e, s.color) : e)
+      const nextEdges = s.edges.map(e => e.id === edgeId ? recolor(e, s.color, s.palette) : e)
       clear()
       s.edge = edgeId
       change({ edges: nextEdges })
@@ -561,10 +712,10 @@ export function mount(root,host,core,navigation={}) {
     if (!node) return
     const outSet = new Set(core.connectedSubgraph ? (core.connectedSubgraph(s.board, [node.id])?.outgoingEdges || []) : [])
     const patch = {
-      nodes: s.nodes.map(n => n.id === node.id ? recolor(n, s.color) : n),
+      nodes: s.nodes.map(n => n.id === node.id ? recolor(n, s.color, s.palette) : n),
     }
     if (outSet.size && s.edges.length) {
-      patch.edges = s.edges.map(e => outSet.has(e.id) ? recolor(e, s.color) : e)
+      patch.edges = s.edges.map(e => outSet.has(e.id) ? recolor(e, s.color, s.palette) : e)
     }
     clear()
     s.selected.add(node.id)
@@ -931,7 +1082,7 @@ export function mount(root,host,core,navigation={}) {
           height: Math.max(1, box.height * s.camera.z * ky),
         }
       : null
-    const hitStrokeId = view.ink.hit(s.strokes, world, 8 / s.camera.z)
+    const hitStrokeId = view.ink.hit(s.strokes, world, 8 / s.camera.z, s.hiddenInk)
     if (hitStrokeId != null) {
       const stroke = s.strokes.find(st => st.id === hitStrokeId)
       if (stroke) {
@@ -1121,7 +1272,7 @@ export function mount(root,host,core,navigation={}) {
     if(moving)repaint(false)
   }
   function clear() { s.selected.clear();s.selectedInk.clear();s.edge=null }
-  function hideMenu() { if(ui.opened!=='palette')ui.toggle('') }
+  function hideMenu() { if(ui.opened)ui.toggle('') }
   function selectedNodes(){return s.nodes.filter(n=>s.selected.has(n.id))}
   function members(){
     const ids=new Set(s.selected)
@@ -1161,36 +1312,197 @@ export function mount(root,host,core,navigation={}) {
     if([...s.selected].some(sel=>s.hidden.has(sel))){clear();s.selected.add(id)}
     commit(prev)
   }
+  function countOwnHidden(){
+    let n=0
+    for(const node of s.nodes)if(node.runeHidden)n++
+    for(const st of s.strokes)if(st.hidden)n++
+    return n
+  }
+  function hasAnyHidden(){return countOwnHidden()>0}
   function fold(id) {
     const n=s.nodes.find(item=>item.id===id)
     if(n?.type!=='group')return
-    if(s.collapsed.has(id))s.collapsed.delete(id)
-    else s.collapsed.set(id,new Set(s.nodes.filter(item=>item!==n&&contains(n,item)).map(item=>item.id)))
-    refreshFolds()
-    clear();s.selected.add(id);repaint()
+    const nextFolded=!n.runeGroupFolded
+    const nextNodes=s.nodes.map(item=>{
+      if(item.id!==id)return item
+      const copy={...item}
+      if(nextFolded)copy.runeGroupFolded=true
+      else delete copy.runeGroupFolded
+      return copy
+    })
+    change({nodes:nextNodes})
+    if(nextFolded){
+      clear()
+      if(!s.hidden.has(id))s.selected.add(id)
+    }
+    repaint()
+  }
+  function toggleNodeHidden(ids, forceValue=null) {
+    const set=new Set(ids)
+    if(!set.size)return
+    const targets=s.nodes.filter(n=>set.has(n.id))
+    if(!targets.length)return
+    const hide=forceValue!=null?Boolean(forceValue):targets.some(n=>!n.runeHidden)
+    const nextNodes=s.nodes.map(n=>{
+      if(!set.has(n.id))return n
+      const copy={...n}
+      if(hide)copy.runeHidden=true
+      else delete copy.runeHidden
+      return copy
+    })
+    change({nodes:nextNodes})
+    repaint()
+  }
+  function toggleInkHidden(strokeIds, forceValue=null) {
+    const set=new Set(strokeIds)
+    if(!set.size)return
+    const targets=s.strokes.filter(st=>set.has(st.id))
+    if(!targets.length)return
+    const hide=forceValue!=null?Boolean(forceValue):targets.some(st=>!st.hidden)
+    const nextInk=s.strokes.map(st=>{
+      if(!set.has(st.id))return st
+      const copy={...st}
+      if(hide)copy.hidden=true
+      else delete copy.hidden
+      return copy
+    })
+    change({runeInk:nextInk})
+    repaint()
+  }
+  function showAllHidden() {
+    let nodeChanged=false, inkChanged=false
+    const nextNodes=s.nodes.map(n=>{
+      if(!n.runeHidden)return n
+      nodeChanged=true
+      const copy={...n}
+      delete copy.runeHidden
+      return copy
+    })
+    const nextInk=s.strokes.map(st=>{
+      if(!st.hidden)return st
+      inkChanged=true
+      const copy={...st}
+      delete copy.hidden
+      return copy
+    })
+    if(!nodeChanged&&!inkChanged){ui.notice('当前没有已隐藏的图层');return}
+    const patch={}
+    if(nodeChanged)patch.nodes=nextNodes
+    if(inkChanged)patch.runeInk=nextInk
+    change(patch)
+    ui.notice('已恢复显示全部隐藏图层')
+  }
+  function stepLayerOrder(item, delta) {
+    if(!item||!delta)return
+    if(item.kind==='node'){
+      const list=s.nodes.slice()
+      const idx=list.findIndex(n=>n.id===item.id)
+      const target=idx+delta
+      if(idx<0||target<0||target>=list.length)return
+      ;[list[idx],list[target]]=[list[target],list[idx]]
+      change({nodes:list})
+    }else if(item.kind==='ink'){
+      const ids=new Set(item.ids)
+      const list=s.strokes.slice()
+      const indices=[]
+      for(let i=0;i<list.length;i++)if(ids.has(list[i].id))indices.push(i)
+      if(!indices.length)return
+      if(delta>0){
+        const hi=indices[indices.length-1]
+        if(hi+1>=list.length)return
+        const nextStroke=list[hi+1]
+        const moved=indices.map(i=>list[i])
+        const remaining=list.filter((_,i)=>!indices.includes(i))
+        const insertAt=remaining.indexOf(nextStroke)+1
+        remaining.splice(insertAt,0,...moved)
+        change({runeInk:remaining})
+      }else{
+        const lo=indices[0]
+        if(lo-1<0)return
+        const prevStroke=list[lo-1]
+        const moved=indices.map(i=>list[i])
+        const remaining=list.filter((_,i)=>!indices.includes(i))
+        const insertAt=remaining.indexOf(prevStroke)
+        remaining.splice(insertAt,0,...moved)
+        change({runeInk:remaining})
+      }
+    }
   }
   function refreshFolds() {
     s.foldVersion=(s.foldVersion||0)+1
-    const ids=new Set(s.nodes.map(n=>n.id))
+    s.collapsed.clear()
+    s.collapsedCounts.clear()
     s.hidden.clear()
-    // 先折叠子组，再由外层组接管组内全部连线。
-    for(const [group,children] of s.collapsed) {
-      if(!ids.has(group)){s.collapsed.delete(group);continue}
-      for(const child of children)if(child!==group)s.hidden.set(child,group)
+    s.hiddenInk.clear()
+    const groups=s.nodes.filter(n=>n.type==='group')
+    const area=r=>Math.max(0,r.width)*Math.max(0,r.height)
+    // 1) 显式隐藏的节点（node.runeHidden）及其作为群组所包含的全部子卡片与笔迹
+    const hiddenGroups=[]
+    for(const n of s.nodes){
+      if(n.runeHidden){
+        s.hidden.set(n.id,null)
+        if(n.type==='group')hiddenGroups.push(n)
+      }
     }
-    // 再叠加脑图节点级子树折叠（通过 WASM canvas-kit 生成森林，兼容 node.collapsed 字段）。
+    if(hiddenGroups.length){
+      for(const n of s.nodes){
+        if(s.hidden.has(n.id))continue
+        if(hiddenGroups.some(g=>g.id!==n.id&&contains(g,n)))s.hidden.set(n.id,null)
+      }
+    }
+    // 2) 持久化群组折叠（group.runeGroupFolded）：按外层群组优先，确保嵌套群组折叠时连线代理到最外层可见群组
+    const foldedGroups=groups.filter(g=>Boolean(g.runeGroupFolded)).sort((a,b)=>area(b)-area(a))
+    for(const g of foldedGroups){
+      const children=new Set()
+      for(const item of s.nodes){
+        if(item!==g&&contains(g,item))children.add(item.id)
+      }
+      s.collapsed.set(g.id,children)
+      let strokeCount=0
+      for(const st of s.strokes){
+        if(contains(g,view.ink.bounds(st))){
+          strokeCount++
+          s.hiddenInk.add(st.id)
+        }
+      }
+      s.collapsedCounts.set(g.id,children.size+strokeCount)
+      const proxy=s.hidden.has(g.id)?s.hidden.get(g.id):g.id
+      for(const childId of children){
+        if(!s.hidden.has(childId))s.hidden.set(childId,proxy)
+      }
+    }
+    // 3) 显式隐藏笔迹与被隐藏群组包含的笔迹
+    for(const st of s.strokes){
+      if(st.hidden||hiddenGroups.some(g=>contains(g,view.ink.bounds(st)))){
+        s.hiddenInk.add(st.id)
+      }
+    }
+    // 4) 再叠加脑图节点级子树折叠（通过 WASM canvas-kit 生成森林，兼容 node.collapsed 字段）
     const mm=computeCollapsedState(core,s.board)
     s.mmCounts=mm.counts
     s.mmParents=mm.parents
     for(const [child,ancestor] of mm.hidden){
-      if(!s.hidden.has(child))s.hidden.set(child,ancestor)
+      if(!s.hidden.has(child)){
+        const proxy=s.hidden.has(ancestor)?s.hidden.get(ancestor):ancestor
+        s.hidden.set(child,proxy)
+      }
+    }
+    // 5) 清理已不可见的选区与活动连线
+    for(const id of [...s.selected])if(s.hidden.has(id))s.selected.delete(id)
+    for(const id of [...s.selectedInk])if(s.hiddenInk.has(id))s.selectedInk.delete(id)
+    if(s.edge!=null){
+      const edge=s.edges.find(e=>e.id===s.edge)
+      if(!edge||!view.getCurve(edge))s.edge=null
     }
   }
   const viewportCenter=()=>({x:s.w/2,y:s.h/2})
   const middle=()=>s.camera.world(viewportCenter())
   function fit() {
     shouldFit=true
-    const box=bounds([...s.nodes.filter(n=>!s.hidden.has(n.id)).map(n=>s.display(n)),...s.strokes.map(view.ink.bounds)])
+    const box=bounds([
+      ...s.nodes.filter(n=>!s.hidden.has(n.id)).map(n=>s.display(n)),
+      ...s.strokes.filter(st=>!st.hidden&&!s.hiddenInk.has(st.id)).map(view.ink.bounds),
+    ])
     s.camera.fit(box,s.w,s.h)
     if(inline&&box){
       const scale=Math.max(.015625,Math.min((s.w-28)/Math.max(1,box.width),(s.h-24)/Math.max(1,box.height),1))
@@ -1226,6 +1538,7 @@ export function mount(root,host,core,navigation={}) {
     revision=++sequence
     future.length=0
     refreshFolds()
+    syncTheme()
     notify()
   }
   function change(values){
@@ -1242,7 +1555,7 @@ export function mount(root,host,core,navigation={}) {
     s.board=item.board
     s.drafts=item.drafts
     revision=item.revision
-    clear();refreshFolds();notify()
+    clear();refreshFolds();syncTheme();notify()
     if(nestedMove){
       const token=docGeneration
       const isInject=nestedMove.direction==='in'
@@ -1312,9 +1625,53 @@ export function mount(root,host,core,navigation={}) {
       return token===docGeneration&&!signal.aborted?result:null
     }finally{s.locked=false;view.stage.focus({preventScroll:true})}
   }
+  function selectedStrokes(){return s.strokes.filter(st=>s.selectedInk.has(st.id))}
+  function hasInkGroupSelection(){return selectedStrokes().some(st=>Boolean(st.groupId))}
+  function canGroupInk(){
+    if(s.selected.size||s.selectedInk.size<2)return false
+    const list=selectedStrokes()
+    if(list.length<2)return false
+    const firstGroup=list[0].groupId
+    return !(firstGroup&&list.every(st=>st.groupId===firstGroup))
+  }
+  function canGroupSelection(){
+    if(s.edge!=null)return false
+    if(canGroupInk())return true
+    return s.selected.size>=2 || (s.selected.size>=1&&s.selectedInk.size>=1)
+  }
+  function canUngroupSelection(){
+    if(s.edge!=null)return false
+    return selectedNodes().some(n=>n.type==='group'&&!(n.locked||n.excalidraw?.locked)) || hasInkGroupSelection()
+  }
   function edgeChange(patch){
     if(s.edge==null)return
-    change({edges:s.edges.map(e=>e.id===s.edge?{...e,...patch}:e)})
+    change({edges:s.edges.map(e=>{
+      if(e.id!==s.edge)return e
+      const next={...e,...patch}
+      if(Object.hasOwn(patch,'runeStyle')&&patch.runeStyle===undefined)delete next.runeStyle
+      if(Object.hasOwn(patch,'label')&&!patch.label)delete next.label
+      return next
+    })})
+  }
+  function applyEdgeStyle(patch){
+    const edge=s.edges.find(e=>e.id===s.edge)
+    if(!edge)return
+    const cur=edgeStyleOf(edge)
+    const nextShape=patch.shape??cur.shape
+    const nextDash=patch.cycleDash
+      ? EDGE_DASHES[(EDGE_DASHES.indexOf(cur.dash)+1)%EDGE_DASHES.length]
+      : (patch.dash??cur.dash)
+    const normalized=normalizeEdgeStyle({shape:nextShape,dash:nextDash})
+    const update={runeStyle:normalized}
+    if(edge.excalidraw){
+      const raw={...edge.excalidraw}
+      if(patch.shape!=null)delete raw.elbowed
+      if(patch.dash!=null||patch.cycleDash)delete raw.strokeStyle
+      update.excalidraw=raw
+    }
+    edgeChange(update)
+    if(patch.shape!=null)ui.notice('连线形状已切换为「'+(EDGE_SHAPE_LABELS[nextShape]||nextShape)+'」')
+    else if(patch.dash!=null||patch.cycleDash)ui.notice('连线线型已切换为「'+(EDGE_DASH_LABELS[nextDash]||nextDash)+'」')
   }
   async function editSpecial(node,initial,at) {
     if(s.locked||signal.aborted)return
@@ -1358,6 +1715,11 @@ export function mount(root,host,core,navigation={}) {
     if(s.edge!=null){
       const edge=s.edges.find(e=>e.id===s.edge)
       if(!edge)return
+      const targetEdgeId=edge.id
+      if(view.editEdgeLabel?.(targetEdgeId,edge.label||'',nextLabel=>{
+        if(s.edge!==targetEdgeId){clear();s.edge=targetEdgeId}
+        edgeChange({label:nextLabel})
+      }))return
       const result=await prompt('连线标签',edge.label||'')
       if(result!==null)edgeChange({label:result})
     }else if(node){
@@ -1444,11 +1806,11 @@ export function mount(root,host,core,navigation={}) {
     return n
   }
   function makeShape(id,x,y,w,h){
-    const n=core.makeShape(id,s.tool,x,y,w,h,colorOf(s.color))
+    const n=core.makeShape(id,s.tool,x,y,w,h,colorOf(s.color,'#22675e',s.palette))
     return applyDefaultShapeStyle(n, s.tool)
   }
   function makePolyline(id,kind,points,opts={}){
-    const n=core.makePolyline(id,kind,points,{...opts,color:colorOf(s.color)})
+    const n=core.makePolyline(id,kind,points,{...opts,color:colorOf(s.color,'#22675e',s.palette)})
     return applyDefaultShapeStyle(n, kind)
   }
   function getShapePoints(nodeId){
@@ -1502,28 +1864,60 @@ export function mount(root,host,core,navigation={}) {
     })
     change({nodes:nextNodes})
   }
-  function groupSelection(){
-    const box=bounds(selectedNodes())
+  function groupSelection(forceCanvasGroup=false){
+    const strokes=selectedStrokes()
+    if(!forceCanvasGroup&&!s.selected.size&&strokes.length>=2){
+      const groupId='ink-grp-'+uid()
+      const ids=new Set(strokes.map(st=>st.id))
+      const nextInk=s.strokes.map(st=>ids.has(st.id)?{...st,groupId}:st)
+      change({runeInk:nextInk})
+      ui.notice('已将 '+strokes.length+' 条笔迹组合为一幅图（Ctrl+Shift+G 可拆散）')
+      return
+    }
+    const boxes=[...selectedNodes().map(n=>s.display(n)),...strokes.map(st=>view.ink.bounds(st))]
+    const box=bounds(boxes)
     if(!box)return
-    add({...newItem('group',box.width+48,box.height+78),x:box.x-24,y:box.y-54,label:'新分组'},true)
+    add({...newItem('group',Math.round(box.width)+48,Math.round(box.height)+78),x:Math.round(box.x)-24,y:Math.round(box.y)-54,label:'新分组'},true)
   }
   function groupContents(ungroup) {
     const groups=selectedNodes().filter(n=>n.type==='group' && !(ungroup&&(n.locked||n.excalidraw?.locked)))
-    if(!groups.length)return
+    if(!groups.length){
+      if(ungroup&&hasInkGroupSelection()){
+        const targetGroups=new Set(selectedStrokes().map(st=>st.groupId).filter(Boolean))
+        const keepSelected=new Set(s.selectedInk)
+        const nextInk=s.strokes.map(st=>{
+          if(!st.groupId||!targetGroups.has(st.groupId))return st
+          keepSelected.add(st.id)
+          const copy={...st}
+          delete copy.groupId
+          return copy
+        })
+        s.selectedInk=keepSelected
+        change({runeInk:nextInk})
+        ui.notice('已拆散笔迹组合，修改后可重新按 Ctrl+G 组合')
+      }
+      return
+    }
     const ids=new Set(groups.map(n=>n.id))
     const {selected,strokes}=contents(s,groups,view.ink)
     if(!ungroup&&!selected.size&&!strokes.size){ui.notice('组内没有可选内容');return}
-    for(const id of ids)s.collapsed.delete(id)
-    refreshFolds()
-    if(!ungroup)clear()
-    for(const id of selected)if(!s.hidden.has(id))s.selected.add(id)
-    for(const id of strokes)s.selectedInk.add(id)
-    for(const id of ids)s.selected.delete(id)
-    if(ungroup){
-      const patch={nodes:s.nodes.filter(n=>!ids.has(n.id))}
-      if(s.board.edges)patch.edges=s.edges.filter(e=>!ids.has(e.fromNode)&&!ids.has(e.toNode))
-      change(patch)
+    const hadFolded=groups.some(g=>g.runeGroupFolded)
+    if(!ungroup){
+      if(hadFolded){
+        change({nodes:s.nodes.map(n=>{if(!ids.has(n.id)||!n.runeGroupFolded)return n;const c={...n};delete c.runeGroupFolded;return c})})
+      }
+      clear()
+      for(const id of selected)if(!s.hidden.has(id))s.selected.add(id)
+      for(const id of strokes)if(!s.hiddenInk.has(id))s.selectedInk.add(id)
+      repaint()
+      return
     }
+    for(const id of ids)s.selected.delete(id)
+    const patch={nodes:s.nodes.filter(n=>!ids.has(n.id))}
+    if(s.board.edges)patch.edges=s.edges.filter(e=>!ids.has(e.fromNode)&&!ids.has(e.toNode))
+    change(patch)
+    for(const id of selected)if(!s.hidden.has(id))s.selected.add(id)
+    for(const id of strokes)if(!s.hiddenInk.has(id))s.selectedInk.add(id)
     repaint()
   }
   async function arrange(options) {
@@ -1532,7 +1926,10 @@ export function mount(root,host,core,navigation={}) {
     const patch=await arrangeSelection(s,view.ink,core,options,
       ()=>id===layoutRequest&&token===docGeneration&&!signal.aborted&&!s.locked)
     if(!patch)return
-    if(group&&s.collapsed.delete(group.id))refreshFolds()
+    if(group?.runeGroupFolded){
+      const baseNodes=patch.nodes??s.nodes
+      patch.nodes=baseNodes.map(n=>{if(n.id!==group.id)return n;const c={...n};delete c.runeGroupFolded;return c})
+    }
     change(patch)
   }
   function applyStyle(key,value){
@@ -1541,17 +1938,17 @@ export function mount(root,host,core,navigation={}) {
     const update={}
     if(s.selected.size) update.nodes=s.nodes.map(n=>{
       if(!s.selected.has(n.id))return n
-      if(key==='color')return recolor(n,value)
+      if(key==='color')return recolor(n,value,s.palette)
       if(!isShape(n))return n
       const style=key==='width'?{strokeWidth:value}:{opacity:value*100}
       return {...n,excalidraw:{...n.excalidraw,...style}}
     })
     if(key==='color'&&s.selected.size&&mindmapConfig().inheritColor&&s.edges.length){
-      const nextEdges=s.edges.map(e=>s.selected.has(e.fromNode)?recolor(e,value):e)
+      const nextEdges=s.edges.map(e=>s.selected.has(e.fromNode)?recolor(e,value,s.palette):e)
       if(nextEdges.some((e,i)=>e!==s.edges[i]))update.edges=nextEdges
     }
-    if(s.selectedInk.size)update.runeInk=s.strokes.map(st=>s.selectedInk.has(st.id)?{...st,[key]:key==='color'?colorOf(value,'#213130'):value}:st)
-    if(s.edge!=null&&key==='color') update.edges=s.edges.map(e=>e.id===s.edge?recolor(e,value):e)
+    if(s.selectedInk.size)update.runeInk=s.strokes.map(st=>s.selectedInk.has(st.id)?{...st,[key]:key==='color'?colorOf(value,'#213130',s.palette):value}:st)
+    if(s.edge!=null&&key==='color') update.edges=s.edges.map(e=>e.id===s.edge?recolor(e,value,s.palette):e)
     if(Object.keys(update).length)change(update)
     repaint()
   }
@@ -1584,7 +1981,16 @@ export function mount(root,host,core,navigation={}) {
     const x=box?Math.round(at.x-box.x-box.width/2):30,y=box?Math.round(at.y-box.y-box.height/2):30
     const copies=contents.nodes.map(n=>({...n,id:ids.get(n.id),x:n.x+x,y:n.y+y}))
     const edges=contents.edges.map(e=>({...e,id:uid(),fromNode:ids.get(e.fromNode),toNode:ids.get(e.toNode)}))
-    const strokes=contents.strokes.map(st=>({...transform(st,{x,y}),id:uid()}))
+    const inkGroupMap=new Map()
+    const strokes=contents.strokes.map(st=>{
+      const moved={...transform(st,{x,y}),id:uid()}
+      if(st.groupId){
+        let nextGroup=inkGroupMap.get(st.groupId)
+        if(!nextGroup){nextGroup='ink-grp-'+uid();inkGroupMap.set(st.groupId,nextGroup)}
+        moved.groupId=nextGroup
+      }
+      return moved
+    })
     clear()
     s.selected=new Set(copies.map(n=>n.id));s.selectedInk=new Set(strokes.map(st=>st.id))
     const patch={}
@@ -1673,6 +2079,7 @@ export function mount(root,host,core,navigation={}) {
   function load(board,title=host.title||'未命名',format='canvas',draft={},unsaved=false){
     clearPendingWire()
     s.altHover=null
+    s.hovered=null
     contextMenu?.hide?.()
     if(signal.aborted)return
     if(recorder)throw new Error('请先停止录音')
@@ -1689,6 +2096,7 @@ export function mount(root,host,core,navigation={}) {
     s.drafts=new Map(Object.entries(draft||{}));s.originals.clear()
     s.collapsed.clear();s.hidden.clear()
     refreshFolds()
+    syncTheme()
     past.length=future.length=0
     clipboard=null;editGroup=null;dirty=unsaved;revision=++sequence;s.tool='select'
     savedRevision=unsaved?null:revision
@@ -1814,6 +2222,7 @@ export function mount(root,host,core,navigation={}) {
   function switchTool(name) {
     clearPendingWire()
     if(s.altHover)s.altHover=null
+    if(s.hovered)s.hovered=null
     gestures.finishPolyline?.()
     gestures.cancel()
     view.ink.cursor(null)
@@ -1848,6 +2257,37 @@ export function mount(root,host,core,navigation={}) {
         else if(dirty)await save()
         return
       }
+      if(name==='layers'){
+        layersUi.setOpen(!layersUi.isOpen())
+        chromeUpdate()
+        return
+      }
+      if(name==='show-all-hidden'){
+        showAllHidden()
+        return
+      }
+      if(name==='fold-group'){
+        const target=value?s.nodes.find(n=>n.id===value):selectedNodes().find(n=>n.type==='group')
+        if(target)fold(target.id)
+        return
+      }
+      if(name==='hide-selection'){
+        if(s.selected.size&&s.selectedInk.size){
+          const nodeSet=new Set(s.selected), inkSet=new Set(s.selectedInk)
+          change({
+            nodes:s.nodes.map(n=>nodeSet.has(n.id)?{...n,runeHidden:true}:n),
+            runeInk:s.strokes.map(st=>inkSet.has(st.id)?{...st,hidden:true}:st),
+          })
+          ui.notice('已隐藏所选内容（可在左侧图层面板恢复）')
+        }else if(s.selected.size){
+          toggleNodeHidden([...s.selected],true)
+          ui.notice('已隐藏所选卡片（可在左侧图层面板恢复）')
+        }else if(s.selectedInk.size){
+          toggleInkHidden([...s.selectedInk],true)
+          ui.notice('已隐藏所选笔迹（可在左侧图层面板恢复）')
+        }
+        return
+      }
       if(name==='search'){
         ui.toggle('')
         view.blur()
@@ -1869,6 +2309,27 @@ export function mount(root,host,core,navigation={}) {
         return
       }
       if(['menu','help','palette','shapes','connectors','brushes','settings','history'].includes(name)||name==='arrange'&&!value?.mode) {ui.toggle(name);return}
+      if(name==='board-theme'){
+        if(!value||value==='follow'){
+          if(s.board?.runeTheme!=null){
+            const prev=s.board
+            const next={...prev}
+            delete next.runeTheme
+            s.board=next
+            commit(prev)
+            view.refreshTheme()
+            ui.notice('当前画布已恢复跟随全局配色主题')
+          }
+        }else{
+          const nextId=normalizeTheme(value)
+          if(s.board?.runeTheme!==nextId){
+            change({runeTheme:nextId})
+            view.refreshTheme()
+            ui.notice('已将当前画布切换为「'+getTheme(nextId).name+'」主题')
+          }
+        }
+        return
+      }
       if(name==='shape-style'){applyShapeProp(value);return}
       if(ui.opened!=='palette')ui.toggle('')
       view.blur()
@@ -1914,8 +2375,11 @@ export function mount(root,host,core,navigation={}) {
           if(edge)edgeChange(name==='start'?{fromEnd:edge.fromEnd==='arrow'?'none':'arrow'}:{toEnd:edge.toEnd==='none'?'arrow':'none'})
           break
         }
+        case 'edge-shape':applyEdgeStyle({shape:value});break
+        case 'edge-dash':applyEdgeStyle(value?{dash:value}:{cycleDash:true});break
         case 'width':case 'opacity':case 'color':applyStyle(name,value);break
-        case 'group-selection':groupSelection();break
+        case 'group-selection':groupSelection(false);break
+        case 'group-frame':groupSelection(true);break
         case 'ungroup':groupContents(true);break
         case 'select-contents':groupContents(false);break
         case 'arrange':await arrange(value);break
@@ -2150,7 +2614,7 @@ export function mount(root,host,core,navigation={}) {
         case 'select-all':{
           clear()
           for(const n of s.nodes)if(!s.hidden.has(n.id))s.selected.add(n.id)
-          for(const st of s.strokes)s.selectedInk.add(st.id)
+          for(const st of s.strokes)if(!st.hidden&&!s.hiddenInk.has(st.id))s.selectedInk.add(st.id)
           repaint()
           break
         }
@@ -2195,6 +2659,11 @@ export function mount(root,host,core,navigation={}) {
       if(!e.shiftKey&&key==='m'){
         e.preventDefault();e.stopPropagation()
         if(!e.repeat)void action('mindmap-toggle')
+        return
+      }
+      if(!e.shiftKey&&key==='l'){
+        e.preventDefault();e.stopPropagation()
+        if(!e.repeat)void action('layers')
         return
       }
       const distOrder=({h:'distribute-x',v:'distribute-y'})[key]
@@ -2375,6 +2844,7 @@ export function mount(root,host,core,navigation={}) {
   listen(root,'paste',e=>{
     if(expanded)return
     if(e.target.closest('[data-interactive]')||!e.clipboardData?.files.length)return
+    if(typeof host.handlePaste==='function'&&host.handlePaste(e))return
     e.preventDefault()
     receiveFiles(Array.from(e.clipboardData.files)).catch(error)
   })
@@ -2385,8 +2855,10 @@ export function mount(root,host,core,navigation={}) {
     contextMenu?.hide?.()
     lifetime.abort();observer.disconnect()
     if(frame!==null)win.cancelAnimationFrame(frame)
+    stopDelay(doc,frameTimer);frameTimer=null
     recorder?.destroy()
     searchUi.destroy()
+    layersUi.destroy()
     view.destroy();ui.destroy()
     root.replaceChildren()
     root.classList.remove('rc-studio')
@@ -2405,7 +2877,7 @@ export function mount(root,host,core,navigation={}) {
     },
     isRecovered:()=>restored,isOwnDirty:()=>dirty,flushEdit:()=>view.blur(),
     rename(nextTitle,nextFormat=s.format){s.title=nextTitle;s.format=nextFormat;chromeUpdate()},
-    refreshTheme(){view.refreshTheme?.();expanded?.studio?.refreshTheme?.();repaint()},
+    refreshTheme(){syncTheme();view.refreshTheme?.();expanded?.studio?.refreshTheme?.();repaint()},
     waitSaving:()=>activeSavePromise,
     cancelGesture:()=>{gestures.cancelPolyline?.();gestures.cancel()},
     reportSaveError,

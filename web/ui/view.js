@@ -1,5 +1,6 @@
 import {append,svg,icon} from './chrome.js'
 import {anchor,curve,arrow,sides,contains,bounds,clamp,colorOf,gridStep,visualBounds,isDarkSurface} from './geometry.js'
+import {arrowPointsFromDir,buildEdgeGeometry,hasCustomEdgeStyle} from './edge-path.js'
 import {createNote} from '../notes.js'
 import {createMedia,mediaKind} from '../media.js'
 import {renderShape,isShape,hitShape,isEditablePolyline,shapeWorldPoints} from '../shapes.js'
@@ -126,7 +127,70 @@ export function createView(root,s,host,core,actions) {
     if (!clean) return '空白卡片'
     return clean.length > 32 ? clean.slice(0, 32) + '…' : clean
   }
+  let edgeEditor=null
+  function placeEdgeEditor() {
+    if(!edgeEditor)return
+    const edge=s.edges.find(e=>e.id===edgeEditor.id)
+    if(!edge){closeEdgeEditor(false);return}
+    const b=getCurve(edge)
+    if(!b){closeEdgeEditor(false);return}
+    const geo=buildEdgeGeometry(b,edge)
+    const {x,y,z}=s.camera
+    const sx=clamp(geo.mid.x*z+x, 84, Math.max(84, (s.w||600)-84))
+    const sy=clamp(geo.mid.y*z+y, 32, Math.max(32, (s.h||400)-32))
+    edgeEditor.box.style.left=Math.round(sx)+'px'
+    edgeEditor.box.style.top=Math.round(sy)+'px'
+  }
+  function closeEdgeEditor(commit=false) {
+    if(!edgeEditor)return
+    const cur=edgeEditor
+    edgeEditor=null
+    s.editingEdge=null
+    cur.box.remove()
+    if(commit&&cur.input.value!==cur.initial)cur.onCommit?.(cur.input.value)
+    else actions.repaint?.(true)
+  }
+  function editEdgeLabel(id,initial,onCommit) {
+    blur()
+    const edge=s.edges.find(e=>e.id===id)
+    if(!edge)return false
+    s.editingEdge=id
+    const box=append(stage,'rc-edge-editor')
+    box.dataset.interactive=''
+    const input=append(box,'rc-edge-input',null,'input')
+    input.type='text'
+    input.value=initial||''
+    input.placeholder='输入连线标签…'
+    input.setAttribute('aria-label','编辑连线标签')
+    let composing=false
+    const stop=e=>e.stopPropagation()
+    box.addEventListener('pointerdown',stop)
+    box.addEventListener('mousedown',stop)
+    box.addEventListener('dblclick',stop)
+    input.addEventListener('compositionstart',()=>{composing=true})
+    input.addEventListener('compositionend',()=>{composing=false})
+    input.addEventListener('keydown',e=>{
+      e.stopPropagation()
+      if(e.key==='Enter'&&!composing){
+        e.preventDefault()
+        closeEdgeEditor(true)
+        stage.focus?.({preventScroll:true})
+      }else if(e.key==='Escape'&&!composing){
+        e.preventDefault()
+        closeEdgeEditor(false)
+        stage.focus?.({preventScroll:true})
+      }
+    })
+    input.addEventListener('blur',()=>{ if(edgeEditor?.input===input)closeEdgeEditor(true) })
+    edgeEditor={id,initial:initial||'',box,input,onCommit}
+    placeEdgeEditor()
+    actions.repaint?.(true)
+    input.focus?.({preventScroll:true})
+    input.select?.()
+    return true
+  }
   function reset() {
+    closeEdgeEditor(false)
     clearBatch()
     layout=layoutNodes=indexedNodes=undefined
     syncCam=wireCam=null;syncPending=wiresStale=false
@@ -162,6 +226,7 @@ export function createView(root,s,host,core,actions) {
     return true
   }
   function blur() {
+    closeEdgeEditor(true)
     if(s.active!=null) entries.get(s.active)?.note?.blur()
     s.active=null
   }
@@ -172,6 +237,12 @@ export function createView(root,s,host,core,actions) {
       parent.replaceChildren()
       const hooks={
         core,
+        shouldEnterFinish:()=>{
+          const mode=s.preferences?.editEnterMode||'newline'
+          if(mode==='finish')return true
+          if(mode==='mindmap-finish')return Boolean(s.board?.runeMindmap?.enabled??s.preferences?.mindmapMode)
+          return false
+        },
         onChange:value=>actions.editText(node.id,value),
         onBlur() {
           entry.el.classList.remove('rc-editing')
@@ -258,6 +329,8 @@ export function createView(root,s,host,core,actions) {
       entry.flip=append(bar,'rc-fold-toggle')
       entry.flip.dataset.fold=node.id
       entry.title=append(bar,'',node.label||'分组','span')
+      entry.foldCount=append(bar,'rc-fold-count','','span')
+      entry.foldCount.hidden=true
     } else if(node.type==='link') {
       const area=append(body,'rc-link-card')
       append(area,'rc-ico').append(icon(doc,'link',22))
@@ -282,8 +355,8 @@ export function createView(root,s,host,core,actions) {
     el.style.height=Math.max(1,r.height)+'px'
   }
   function syncShape(entry,node,r){
-    const stamp=JSON.stringify([r.width,r.height,node.color,node.text,node.excalidraw,node.excalidrawBoundText,isDarkSurface(root)])
-    if(stamp!==entry.stamp){entry.stamp=stamp;renderShape(entry.body,node,core)}
+    const stamp=JSON.stringify([r.width,r.height,node.color,node.text,node.excalidraw,node.excalidrawBoundText,isDarkSurface(root),s.themeId])
+    if(stamp!==entry.stamp){entry.stamp=stamp;renderShape(entry.body,node,core,s.palette)}
   }
   function updateEntry(entry,node,r){
     const {el}=entry, group=node.type==='group', spec=specOf(node)
@@ -363,7 +436,7 @@ export function createView(root,s,host,core,actions) {
       syncShape(entry,node,r)
       return
     }
-    const color=colorOf(node.color,group?'#478881':'')
+    const color=colorOf(node.color,group?'#478881':'',s.palette)
     el.style.setProperty('--outline',color?'color-mix(in srgb,'+color+' 52%,var(--rc-line))':'var(--rc-line)')
     el.style.backgroundColor=isDrawing(node)?'transparent':group ? 'color-mix(in srgb,'+(color||'#478881')+' 10%,transparent)' :
       node.color ? 'color-mix(in srgb,'+color+' 10%,var(--rc-card,white))' : 'var(--rc-card,white)'
@@ -373,6 +446,11 @@ export function createView(root,s,host,core,actions) {
       if(folded!==entry.folded) {
         entry.folded=folded
         entry.flip.replaceChildren(icon(doc,folded?'right':'down',16))
+      }
+      if(entry.foldCount){
+        const count=folded?(s.collapsedCounts?.get(node.id)??s.collapsed.get(node.id)?.size??0):0
+        entry.foldCount.hidden=!folded||count<=0
+        if(!entry.foldCount.hidden)entry.foldCount.textContent=count+' 项'
       }
     }
     if(entry.stripe){entry.stripe.hidden=!node.color;entry.stripe.style.backgroundColor=color}
@@ -453,64 +531,33 @@ export function createView(root,s,host,core,actions) {
     syncRune=runeActive
     syncPending=false
   }
-  function resolve(id) {return byId.get(s.hidden.get(id)??id)}
+  function resolve(id) {
+    if(s.hidden.has(id)){
+      const proxy=s.hidden.get(id)
+      return proxy?byId.get(proxy):null
+    }
+    return byId.get(id)
+  }
   function getCurve(edge) {
     const a=resolve(edge.fromNode), b=resolve(edge.toNode)
     if(!a||!b||a.id===b.id)return null
     return curve(s.display(a),s.display(b),a.id===edge.fromNode?edge.fromSide:null,b.id===edge.toNode?edge.toSide:null)
   }
-  function nativeEdgePath(b, raw) {
-    if (!raw) return null
-    const pts = Array.isArray(raw.points)
-      ? raw.points.filter(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]))
-      : []
-    let worldPts = null
-    if (pts.length > 2) {
-      const start = pts[0], end = pts.at(-1)
-      const dx0 = end[0] - start[0], dy0 = end[1] - start[1]
-      const dx1 = b.q.x - b.p.x, dy1 = b.q.y - b.p.y
-      const sx = Math.abs(dx0) > 1e-3 ? dx1 / dx0 : 1
-      const sy = Math.abs(dy0) > 1e-3 ? dy1 / dy0 : 1
-      worldPts = pts.map(([px, py], i) => {
-        if (i === 0) return [b.p.x, b.p.y]
-        if (i === pts.length - 1) return [b.q.x, b.q.y]
-        return [b.p.x + (px - start[0]) * sx, b.p.y + (py - start[1]) * sy]
-      })
-    } else if (raw.elbowed) {
-      const midX = (b.p.x + b.q.x) / 2
-      worldPts = [[b.p.x, b.p.y], [midX, b.p.y], [midX, b.q.y], [b.q.x, b.q.y]]
-    }
-    if (!worldPts) return null
-    const d = worldPts.map(([x, y], i) => (i ? 'L' : 'M') + Math.round(x * 100) / 100 + ' ' + Math.round(y * 100) / 100).join(' ')
-    const mid = worldPts[Math.floor(worldPts.length / 2)]
-    return { d, mid: { x: mid[0], y: mid[1] }, pts: worldPts }
-  }
-  function hasNativeStyle(edge) {
-    const raw = edge?.excalidraw
-    if (!raw) return false
-    return Boolean(
-      raw.elbowed ||
-      (Array.isArray(raw.points) && raw.points.length > 2) ||
-      (raw.strokeStyle && raw.strokeStyle !== 'solid') ||
-      (raw.startArrowhead && !['arrow', 'none'].includes(raw.startArrowhead)) ||
-      (raw.endArrowhead && !['arrow', 'none'].includes(raw.endArrowhead))
-    )
-  }
   function drawWire(layer,b,edge,active=false,visual=true) {
     const raw=edge.excalidraw
-    const native=hasNativeStyle(edge)
-    const routed=native?nativeEdgePath(b,raw):null
-    const d=routed?.d??b.path
-    const mid=routed?.mid??b.mid
+    const native=hasCustomEdgeStyle(edge)
+    const geo=buildEdgeGeometry(b,edge)
+    const d=geo.d
+    const mid=geo.mid
     const connEdges=s.connected?.edges
     const hasFocus=Boolean(connEdges&&connEdges.size>0)
     const searchHitEdge=edge.id!=null&&s.searchCurrent?.kind==='edge'&&s.searchCurrent.id===edge.id
     const focused=searchHitEdge||(hasFocus&&edge.id!=null&&connEdges.has(edge.id))
     const dimmed=hasFocus&&!active&&!focused
-    const tint=(active||focused)?'var(--rc-accent, #22675e)':colorOf(edge.color,'var(--rc-dim, #899d99)')
+    const tint=(active||focused)?'var(--rc-accent, #22675e)':colorOf(edge.color,'var(--rc-dim, #899d99)',s.palette)
     const scale=clamp(Math.sqrt(s.camera.z),.55,2)/s.camera.z
     const width=raw&&Number.isFinite(raw.strokeWidth)?clamp(raw.strokeWidth,.5,24):null
-    const dash=raw?.strokeStyle==='dashed'?(8*scale+' '+(6*scale)):raw?.strokeStyle==='dotted'?(scale+' '+(4*scale)):null
+    const dash=geo.dash==='dashed'?(8*scale+' '+(6*scale)):geo.dash==='dotted'?(scale+' '+(4.5*scale)):null
     const wireClass=focused?'rc-wire-focus':dimmed?'rc-wire-dim':''
     if(edge.id!=null){
       const hit=svg(doc,'path',{d,class:'rc-link-hit',fill:'none',stroke:'transparent','stroke-width':(s.touchMode?26:14)/s.camera.z})
@@ -526,15 +573,15 @@ export function createView(root,s,host,core,actions) {
       const cls=[native?'rc-native-wire':'',wireClass].filter(Boolean).join(' ')
       if(cls)pathAttrs.class=cls
       layer.append(svg(doc,'path',pathAttrs))
-      for(const [p,side,on] of [[b.p,b.start,edge.fromEnd==='arrow'],[b.q,b.end,edge.toEnd!=='none']]) {
+      for(const [p,dir,on] of [[b.p,geo.startDir,edge.fromEnd==='arrow'],[b.q,geo.endDir,edge.toEnd!=='none']]) {
         if(on){
-          const poly=svg(doc,'polygon',{points:arrow(p,side,10*scale),fill:tint})
+          const poly=svg(doc,'polygon',{points:arrowPointsFromDir(p,dir[0],dir[1],10*scale),fill:tint})
           if(cls)poly.setAttribute('class',cls)
           layer.append(poly)
         }
       }
     }
-    if(edge.label){
+    if(edge.label&&s.editingEdge!==edge.id){
       const compact=s.preferences?.compactEdgeLabels&&!active&&!focused&&edge.label.length>14
       const displayLabel=compact?edge.label.slice(0,12)+'…':edge.label
       const w=18+Array.from(displayLabel).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)
@@ -555,7 +602,7 @@ export function createView(root,s,host,core,actions) {
     else r.dataset.resize=id
     layer.append(r)
   }
-  function knob(layer,p,id,side,focus=false,edge=null,end=''){
+  function knob(layer,p,id,side,focus=false,edge=null,end='',hoverOnly=false){
     const unit=1/s.camera.z
     const radius=(s.touchMode?(focus?10:7.5):(focus?8:5))*unit
     if(s.touchMode){
@@ -564,7 +611,7 @@ export function createView(root,s,host,core,actions) {
       if(edge){halo.dataset.rewire=edge.id;halo.dataset.end=end}
       layer.append(halo)
     }
-    const c=svg(doc,'circle',{cx:p.x,cy:p.y,r:radius,fill:focus?'var(--rc-accent, #22675e)':'var(--rc-card, white)',stroke:'var(--rc-accent, #22675e)','stroke-width':1.8*unit,class:'rc-knob'})
+    const c=svg(doc,'circle',{cx:p.x,cy:p.y,r:radius,fill:focus?'var(--rc-accent, #22675e)':'var(--rc-card, white)',stroke:'var(--rc-accent, #22675e)','stroke-width':1.8*unit,class:hoverOnly?'rc-knob rc-knob-hover':'rc-knob'})
     c.dataset.port=id; c.dataset.side=side
     if(edge){c.dataset.rewire=edge.id;c.dataset.end=end}
     layer.append(c)
@@ -573,10 +620,13 @@ export function createView(root,s,host,core,actions) {
     const {box}=guides
     const group=svg(doc,'g',{class:'rc-guides','pointer-events':'none'})
     const badges=[]
-    const accent='var(--rc-accent, #22675e)',tint='#a569bd'
-    const line=(x1,y1,x2,y2,stroke,dashed=false)=>{
+    const accent='var(--rc-accent, #22675e)',tint='#a569bd',centerTint='#2898e0'
+    const line=(x1,y1,x2,y2,stroke,dashed=false,dash='4 3')=>{
       const el=svg(doc,'line',{x1,y1,x2,y2,stroke,'stroke-width':unit})
-      if(dashed)el.setAttribute('stroke-dasharray',4*unit+' '+3*unit)
+      if(dashed){
+        const [a,b]=dash.split(' ').map(Number)
+        el.setAttribute('stroke-dasharray',a*unit+' '+b*unit)
+      }
       group.append(el)
     }
     // 线和端点使用世界坐标，标签保持恒定的屏幕字号和留白。
@@ -592,12 +642,11 @@ export function createView(root,s,host,core,actions) {
       tag.append(svg(doc,'rect',{x:-width/2,y:-10,width,height:20,rx:6,fill:color}),label)
       badges.push(tag)
     }
-    for(const axis of ['x','y']){
-      const guide=guides[axis]
-      if(!guide)continue
+    function renderGuide(axis,guide){
       const vertical=axis==='x'
       const cross=vertical?'y':'x',size=vertical?'height':'width'
-      const {at,refs}=guide
+      const {at,refs,kind}=guide
+      const isCenter=kind==='center'
       const from=box[cross],to=from+box[size]
       let low=from,high=to
       for(const other of refs){
@@ -607,16 +656,34 @@ export function createView(root,s,host,core,actions) {
         if(end-start<.5)continue
         const mid=(start+end)/2
         const label=String(Math.round((end-start)*10)/10)
-        if(vertical)badge(label,at+24*unit,mid,tint,'gap')
-        else badge(label,mid,at-14*unit,tint,'gap')
+        const markerColor=isCenter?centerTint:tint
+        if(vertical)badge(label,at+24*unit,mid,markerColor,'gap')
+        else badge(label,mid,at-14*unit,markerColor,'gap')
         for(const k of [start,end]){
-          if(vertical)line(at-4*unit,k,at+4*unit,k,tint)
-          else line(k,at-4*unit,k,at+4*unit,tint)
+          if(vertical)line(at-4*unit,k,at+4*unit,k,markerColor)
+          else line(k,at-4*unit,k,at+4*unit,markerColor)
         }
       }
-      const stroke=refs.length?tint:accent
-      if(vertical)line(at,low-12*unit,at,high+12*unit,stroke,true)
-      else line(low-12*unit,at,high+12*unit,at,stroke,true)
+      const stroke=isCenter?centerTint:refs.length?tint:accent
+      if(vertical)line(at,low-12*unit,at,high+12*unit,stroke,true,isCenter?'5.5 3.5':'4 3')
+      else line(low-12*unit,at,high+12*unit,at,stroke,true,isCenter?'5.5 3.5':'4 3')
+      if(isCenter){
+        const cx=box.x+box.width/2, cy=box.y+box.height/2
+        const pts=[vertical?[at,cy]:[cx,at],...refs.map(o=>vertical?[at,o.y+o.height/2]:[o.x+o.width/2,at])]
+        for(const [px,py] of pts){
+          group.append(svg(doc,'circle',{
+            cx:px,cy:py,r:3*unit,fill:'var(--rc-card, white)',stroke:centerTint,'stroke-width':1.5*unit,class:'rc-guide-center-dot'
+          }))
+        }
+      }
+    }
+    for(const axis of ['x','y']){
+      const guide=guides[axis]
+      if(!guide)continue
+      renderGuide(axis,guide)
+      if(Array.isArray(guide.extra)){
+        for(const extra of guide.extra)renderGuide(axis,extra)
+      }
     }
     const below=box.y+box.height+22*unit
     const y=s.camera.screen({x:0,y:below}).y<s.h-14?below:box.y-22*unit
@@ -632,6 +699,8 @@ export function createView(root,s,host,core,actions) {
     const wireReuse=g?.kind==='wire'&&g.moved&&g.wiresDrawn&&lastScale===s.camera.z
     // Rune 激活且缩放/平移进行中时，视觉连线由 WebGPU 实时绘制，停稳后再刷新 SVG 命中层。
     const skipWires=wireReuse||(!full&&moving&&runeActive&&g?.kind!=='wire')
+    const detaching=g?.kind==='move'&&g.moved?g.detachEdges:null
+    const replacing=g?.kind==='move'&&g.moved&&g.autoLink?.replaceEdgeIds?.size?g.autoLink.replaceEdgeIds:null
     if(!skipWires){
       for(const edge of s.edges){
         if(edge===g?.edge&&g.moved)continue
@@ -639,6 +708,14 @@ export function createView(root,s,host,core,actions) {
         if(!b)continue
         const selected=edge.id===s.edge
         if(!selected&&!edgeInViewport(b,s.camera,s.w,s.h))continue
+        const willCut=Boolean(detaching?.has(edge.id)||replacing?.has(edge.id))
+        if(willCut){
+          controls.append(svg(doc,'path',{
+            d:b.path,fill:'none',stroke:'var(--rc-danger, #ae4e42)','stroke-width':2.4*unit,
+            'stroke-dasharray':6*unit+' '+4*unit,'stroke-linecap':'round',class:'rc-detach-wire','pointer-events':'none'
+          }))
+          continue
+        }
         drawWire(lines,b,edge,selected,!runeActive)
         if(selected){
           knob(controls,b.p,edge.fromNode,b.start,false,edge,'from')
@@ -676,14 +753,21 @@ export function createView(root,s,host,core,actions) {
         }))
       }
     }
-    const controlsFor=g?.kind==='wire'?(g.nearby??[g.fixed]):s.selected
+    const showHovered=s.hovered&&!g&&s.tool==='select'&&!s.space&&!s.locked&&!s.polyline&&s.active!==s.hovered
+    const controlsFor=g?.kind==='wire'
+      ?(g.nearby??[g.fixed])
+      :showHovered&&!s.selected.has(s.hovered)
+        ?[...s.selected,s.hovered]
+        :s.selected
     for(const id of controlsFor){
       const n=byId.get(id)
       if(!n||s.hidden.has(id)||s.active===id)continue
       const r=s.display(n)
-      if(batch?.has(id))controls.append(svg(doc,'rect',{...rectAttrs(r,unit),fill:'none',stroke:'var(--rc-accent, #22675e)','stroke-width':2*unit}))
-      for(const side of sides)knob(controls,anchor(r,side),id,side,g?.magnet?.id===id&&g.magnet.side===side)
-      if(s.selected.has(id)&&!s.collapsed.has(id)&&!n.runeFolded)resize(controls,r.x+r.width,r.y+r.height,id)
+      const isSelected=s.selected.has(id)
+      const hoverOnly=!isSelected&&g?.kind!=='wire'
+      if(isSelected&&batch?.has(id))controls.append(svg(doc,'rect',{...rectAttrs(r,unit),fill:'none',stroke:'var(--rc-accent, #22675e)','stroke-width':2*unit}))
+      for(const side of sides)knob(controls,anchor(r,side),id,side,g?.magnet?.id===id&&g.magnet.side===side,null,'',hoverOnly)
+      if(isSelected&&!s.collapsed.has(id)&&!n.runeFolded)resize(controls,r.x+r.width,r.y+r.height,id)
     }
     // 单选折线/箭头/多边形时渲染顶点拖拽手柄与线段中点插点手柄。
     if(s.selected.size===1&&!s.selectedInk.size&&(!g||g.kind==='vertex')){
@@ -725,7 +809,7 @@ export function createView(root,s,host,core,actions) {
     if(s.polyline&&s.polyline.points.length){
       const poly=s.polyline
       const pts=poly.points
-      const stroke=colorOf(s.color,'var(--rc-accent, #22675e)')
+      const stroke=colorOf(s.color,'var(--rc-accent, #22675e)',s.palette)
       const sw=Math.max(s.width||2,1.5*unit)
       if(pts.length>=2){
         const fixedD=pts.map(([x,y],i)=>(i?'L':'M')+x+' '+y).join(' ')
@@ -844,12 +928,57 @@ export function createView(root,s,host,core,actions) {
       hl.append(badge)
       controls.append(hl)
     }
+    if(g?.kind==='move'&&g.moved&&g.autoLink){
+      const al=g.autoLink
+      const src=byId.get(al.targetId), dst=byId.get(al.movingId)
+      if(src&&dst){
+        const sr=s.display(src), dr=s.display(dst)
+        const b=curve(sr,dr,al.fromSide,al.toSide)
+        const accent='var(--rc-accent, #22675e)'
+        const grp=svg(doc,'g',{class:'rc-autolink-preview','pointer-events':'none'})
+        grp.append(svg(doc,'rect',{
+          x:sr.x,y:sr.y,width:Math.max(4,sr.width),height:Math.max(4,sr.height),rx:14,
+          fill:accent,'fill-opacity':.1,stroke:accent,'stroke-width':2.2*unit
+        }))
+        if(b){
+          grp.append(svg(doc,'path',{
+            d:b.path,fill:'none',stroke:accent,'stroke-width':2.4*unit,
+            'stroke-dasharray':6*unit+' '+4*unit,'stroke-linecap':'round'
+          }))
+          grp.append(svg(doc,'polygon',{points:arrow(b.q,b.end,10*unit),fill:accent}))
+          grp.append(svg(doc,'circle',{cx:b.p.x,cy:b.p.y,r:5.5*unit,fill:accent,stroke:'var(--rc-card, white)','stroke-width':1.6*unit}))
+          grp.append(svg(doc,'circle',{cx:b.q.x,cy:b.q.y,r:5.5*unit,fill:accent,stroke:'var(--rc-card, white)','stroke-width':1.6*unit}))
+        }
+        const label=(al.replaceEdgeIds?.size?'松手改接到 ':'松手连接到 ')+al.title
+        const pillW=Math.max(116,Array.from(label).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)+20)
+        const badge=svg(doc,'g',{transform:`translate(${dr.x+dr.width/2} ${dr.y-18*unit}) scale(${unit})`})
+        badge.append(svg(doc,'rect',{x:-pillW/2,y:-12,width:pillW,height:24,rx:8,fill:accent}))
+        const bt=svg(doc,'text',{'text-anchor':'middle',y:4,fill:'white','font-size':12,'font-weight':600})
+        bt.textContent=label
+        badge.append(bt)
+        grp.append(badge)
+        controls.append(grp)
+      }
+    }else if(detaching?.size){
+      const movingBox=g.guides?.box||bounds([...(g.activeMembers||g.members||[])].map(id=>byId.get(id)).filter(Boolean).map(n=>s.display(n)))
+      if(movingBox){
+        const danger='var(--rc-danger, #ae4e42)'
+        const label=g.detachMindmap?'松手脱离父节点':`松手断开 ${detaching.size} 条连线`
+        const pillW=Math.max(112,Array.from(label).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)+20)
+        const badge=svg(doc,'g',{class:'rc-detach-badge','pointer-events':'none',transform:`translate(${movingBox.x+movingBox.width/2} ${movingBox.y-18*unit}) scale(${unit})`})
+        badge.append(svg(doc,'rect',{x:-pillW/2,y:-12,width:pillW,height:24,rx:8,fill:danger}))
+        const bt=svg(doc,'text',{'text-anchor':'middle',y:4,fill:'white','font-size':12,'font-weight':600})
+        bt.textContent=label
+        badge.append(bt)
+        controls.append(badge)
+      }
+    }
     if(g?.guides&&s.preferences?.smartGuides!==false)drawGuides(controls,g.guides,unit)
     if(!skipWires)wires.replaceChildren(lines)
     if(g?.kind==='wire'&&g.moved)g.wiresDrawn=true
     floating.replaceChildren(controls)
   }
-  let previousX,previousY,previousGrid,gridOn,hadOverlay=false
+  let previousX,previousY,previousGrid,gridOn,hadOverlay=false,lastHovered=null
   const mediaUpdates=[]
   function camera(moving) {
     const {x,y,z}=s.camera
@@ -865,6 +994,7 @@ export function createView(root,s,host,core,actions) {
     if(gridOn!==enabled)stage.style.backgroundImage=enabled?'':'none'
     if(step!==previousGrid)stage.style.backgroundSize=step+'px '+step+'px'
     if(moved||step!==previousGrid)stage.style.backgroundPosition=(x-step*.5)+'px '+(y-step*.5)+'px'
+    if(edgeEditor)placeEdgeEditor()
     previousX=x;previousY=y;previousGrid=step;gridOn=enabled
     mediaUpdates.length=0
     let videoCount=0
@@ -914,7 +1044,7 @@ export function createView(root,s,host,core,actions) {
       const drag=s.gesture?.geometry
       const redrawInk=!drag||currentDrag!==drag||drag.strokes.length
       arrange(false)
-      if(redrawInk)ink.render(s.strokes,s.selectedInk)
+      if(redrawInk)ink.render(s.strokes,s.selectedInk,s.hiddenInk)
     }else if(shouldVirtualize()){
       const margins=viewportMargins(s.w,s.h)
       const runeNow=Boolean(surface?.active?.())
@@ -930,17 +1060,19 @@ export function createView(root,s,host,core,actions) {
     atlas?.draw(s.camera,s.w,s.h,doc.defaultView.devicePixelRatio||1,moving)
     const edgesShifted=s.edges.length>0&&s.w>0&&s.h>0&&
       cameraNeedsSync(wireCam,s.camera,s.w,s.h,viewportMargins(s.w,s.h))
-    const hasOverlay=Boolean(s.polyline||s.pendingWire||s.altHover||s.gesture?.dropTarget||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract')
+    const hasOverlay=Boolean(s.polyline||s.pendingWire||s.altHover||s.hovered||s.gesture?.dropTarget||s.gesture?.autoLink||s.gesture?.detachEdges?.size||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract')
+    const hoverChanged=s.hovered!==lastHovered
     // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏、连线端点或叠加层显隐变化时重建 SVG。
-    if(full||hasOverlay||hadOverlay||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
+    if(full||hasOverlay||hadOverlay||hoverChanged||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
        (s.edges.length||s.selected.size||s.selectedInk.size||s.gesture?.guides))){
       drawEdges(full,moving)
       hadOverlay=hasOverlay
+      lastHovered=s.hovered??null
     }
     lastScale=s.camera.z
     cursor()
   }
-  return {stage,world,ink,reset,draw,edit,blur,resolve,hit,getCurve,cursor,
+  return {stage,world,ink,reset,draw,edit,editEdgeLabel,blur,resolve,hit,getCurve,cursor,
     destroy(){surface?.destroy();reset();videoPool.destroy()},
     enter(id){
       let entry=entries.get(id)

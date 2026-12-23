@@ -45,6 +45,10 @@
   --ctx-shadow:0 16px 42px rgba(0,0,0,.55),0 3px 12px rgba(0,0,0,.28);
   color-scheme:dark;
 }
+.rc-studio.rc-studio[data-rc-theme] .rc-context-menu {
+  --ctx-paper:var(--rc-card); --ctx-text:var(--rc-ink); --ctx-icon:var(--rc-dim);
+  --ctx-line:var(--rc-line); --ctx-hover:var(--rc-hover); --ctx-accent:var(--rc-accent);
+}
 .rc-studio .rc-context-menu .rc-context-item {
   display:flex;
   align-items:center;

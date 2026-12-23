@@ -1,7 +1,9 @@
 // 画布模型使用世界单位，端点吸附、笔触预览与手柄命中半径使用屏幕像素。
-export const palette = ['#d45151', '#dc8746', '#c69b29', '#43916c', '#348eaf', '#8a64c1']
-export const colorOf = (value, fallback = '#22675e') =>
-  /^[1-6]$/.test(value) ? palette[+value - 1] :
+import { DEFAULT_PALETTE } from '../themes.js'
+
+export const palette = DEFAULT_PALETTE
+export const colorOf = (value, fallback = '#22675e', activePalette = palette) =>
+  /^[1-6]$/.test(value) ? (activePalette || palette)[+value - 1] :
   /^#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})$/i.test(value) ? value : fallback
 
 export function isDarkSurface(el) {
@@ -100,6 +102,11 @@ export const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
 export const center = r => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
 export const contains = (a, b) => a.x <= b.x && a.y <= b.y &&
   a.x + a.width >= b.x + (b.width || 0) && a.y + a.height >= b.y + (b.height || 0)
+export function rectDistance(a, b) {
+  const dx = Math.max(0, b.x - (a.x + a.width), a.x - (b.x + b.width))
+  const dy = Math.max(0, b.y - (a.y + a.height), a.y - (b.y + b.height))
+  return Math.hypot(dx, dy)
+}
 export const rect = (a, b) => ({
   x: Math.min(a.x, b.x), y: Math.min(a.y, b.y),
   width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y)
@@ -220,13 +227,13 @@ function lowerBound(list, at, cross = -Infinity) {
 }
 
 // 对象外缘对外缘、中心对中心。只有缩放手柄所在的右边和下边能改变尺寸。
-export function objectGuide(index, key, box, resize, tolerance) {
+export function objectGuide(index, key, box, resize, tolerance, kindFilter = null) {
   if (!index) return
   const {edge, center} = index[key]
   const size = key === 'x' ? box.width : box.height
   const cross = key === 'x' ? box.y + box.height / 2 : box.x + box.width / 2
   let best
-  function check(list, value) {
+  function check(list, value, kind) {
     const pos = lowerBound(list, value)
     for (let i = pos - 1; i <= pos; i++) {
       if (i < 0 || i >= list.length) continue
@@ -241,16 +248,32 @@ export function objectGuide(index, key, box, resize, tolerance) {
         distance = Math.min(distance, Math.abs(list[j].cross - cross))
       }
       if (!best || gap < best.gap || gap === best.gap && distance < best.distance) {
-        best = {at, delta, gap, distance, refs}
+        best = {at, delta, gap, distance, refs, kind}
       }
     }
   }
   if (!resize) {
-    check(edge, box[key])
-    check(center, box[key] + size / 2)
+    if (kindFilter !== 'center') check(edge, box[key], 'edge')
+    if (kindFilter !== 'edge') check(center, box[key] + size / 2, 'center')
   }
-  check(edge, box[key] + size)
+  if (kindFilter !== 'center') check(edge, box[key] + size, 'edge')
   return best
+}
+
+// 最终渲染参考线时允许同一轴上“边缘对齐”与“中心对齐”同时展示，
+// 并容忍奇偶尺寸节点取整到整数坐标时中心对齐产生的 0.5px 固有舍入差。
+export function objectGuideSet(index, key, box, resize, edgeTol, centerTol = Math.max(edgeTol, 0.501)) {
+  if (!index) return
+  const edgeMatch = objectGuide(index, key, box, resize, edgeTol, 'edge')
+  const centerMatch = resize ? undefined : objectGuide(index, key, box, false, centerTol, 'center')
+  if (!edgeMatch) return centerMatch
+  if (!centerMatch) return edgeMatch
+  const primary = centerMatch.gap < edgeMatch.gap ||
+    (centerMatch.gap === edgeMatch.gap && centerMatch.distance < edgeMatch.distance)
+    ? centerMatch : edgeMatch
+  const secondary = primary === centerMatch ? edgeMatch : centerMatch
+  if (secondary.gap <= 0.501) return { ...primary, extra: [secondary] }
+  return primary
 }
 
 // 解析式积分临界阻尼弹簧。锚点由手势和视口缩放偏好决定。
