@@ -143,14 +143,58 @@ fn edge(v: &Value, from: &str, to: &str, label: Option<&Value>) -> Result<Edge, 
         if v["strokeColor"] != hex(e.color.as_ref()) {
             e.color = color(v);
         }
-        if v["points"].as_array().is_some_and(|pts| pts.len() > 2)
-            || v["elbowed"] == true
-            || v["strokeStyle"]
-                .as_str()
-                .is_some_and(|style| style != "solid")
-            || ["startArrowhead", "endArrowhead"]
-                .iter()
-                .any(|k| v[*k].as_str().is_some_and(|a| a != "arrow"))
+        if v["elbowed"] == true && e.extra.get("lineType").is_none() {
+            e.extra.insert("lineType".into(), json!("cs-line-elbow"));
+        }
+        if let Some(style) = v["strokeStyle"].as_str() {
+            let expected_dash = match e.extra.get("lineStyle").and_then(Value::as_str) {
+                Some("cs-line-dashed" | "cs-line-dashed-round" | "cs-line-dotted-line") => "dashed",
+                Some("cs-line-dotted") => "dotted",
+                _ => "solid",
+            };
+            if style != expected_dash {
+                match style {
+                    "dashed" => {
+                        e.extra.insert("lineStyle".into(), json!("cs-line-dashed"));
+                    }
+                    "dotted" => {
+                        e.extra.insert("lineStyle".into(), json!("cs-line-dotted"));
+                    }
+                    _ => {
+                        e.extra.remove("lineStyle");
+                    }
+                }
+            }
+        }
+        if let Some(sw) = v["strokeWidth"].as_f64() {
+            let expected_w = match e.extra.get("lineThickness").and_then(Value::as_str) {
+                Some("cs-line-thick") => 3.0,
+                Some("cs-line-thicker") => 4.5,
+                _ => 2.0,
+            };
+            if (sw - expected_w).abs() > 0.5 {
+                if sw >= 4.0 {
+                    e.extra.insert("lineThickness".into(), json!("cs-line-thicker"));
+                } else if sw >= 2.8 {
+                    e.extra.insert("lineThickness".into(), json!("cs-line-thick"));
+                } else {
+                    e.extra.remove("lineThickness");
+                }
+            }
+        }
+        let has_csm_edge = e.extra.contains_key("lineType")
+            || e.extra.contains_key("lineStyle")
+            || e.extra.contains_key("lineThickness")
+            || e.extra.contains_key("runeStyle");
+        if !has_csm_edge
+            && (v["points"].as_array().is_some_and(|pts| pts.len() > 2)
+                || v["elbowed"] == true
+                || v["strokeStyle"]
+                    .as_str()
+                    .is_some_and(|style| style != "solid")
+                || ["startArrowhead", "endArrowhead"]
+                    .iter()
+                    .any(|k| v[*k].as_str().is_some_and(|a| a != "arrow")))
         {
             let mut raw = v.clone();
             if let Some(data) = raw["customData"].as_object_mut() {
@@ -208,6 +252,14 @@ fn node(v: &Value, label: Option<&Value>, file: Option<&str>) -> Result<Node, St
         match &mut n.kind {
             NodeKind::Text { text: s } if kind(v) == "text" => *s = text_update(s, v),
             NodeKind::Text { text: s } if let Some(l) = label => *s = text_update(s, l),
+            NodeKind::Text { text: s }
+                if matches!(
+                    kind(v),
+                    "rectangle" | "stickynote" | "diamond" | "ellipse" | "arrow" | "line"
+                ) =>
+            {
+                s.clear()
+            }
             NodeKind::Group { label, .. } => *label = v["name"].as_str().map(str::to_owned),
             NodeKind::Link { url } => {
                 if let Some(href) = v["link"].as_str() {

@@ -180,6 +180,7 @@ impl State {
         if d.phase == Phase::Down {
             self.context_menu = None;
             self.pending_wire = None;
+            self.pending_region = None;
             self.input.click_candidate = self.input.tool == Tool::Select
                 && tx.button() == PointerButton::Primary
                 && !self.input.space
@@ -237,6 +238,24 @@ impl State {
                 self.commit(false, ink);
                 return;
             }
+            if let Some((_start, end)) = self.input.region_box.as_mut() {
+                *end = at;
+                if d.phase == Phase::Up {
+                    let (a, b) = self.input.region_box.take().unwrap();
+                    let rect = animation::Rect::new(
+                        a.x.min(b.x),
+                        a.y.min(b.y),
+                        (b.x - a.x).abs(),
+                        (b.y - a.y).abs(),
+                    );
+                    if !d.cancelled() && rect.width >= 12. / zoom && rect.height >= 12. / zoom {
+                        self.pending_region = Some(rect);
+                        self.context_menu = Some(p);
+                        self.input.last_click = None;
+                    }
+                }
+                return;
+            }
             if self.input.sketch.is_some() {
                 self.extend_shape(at, d.press_mods().shift);
                 if d.phase == Phase::Up {
@@ -284,6 +303,27 @@ impl State {
                         return;
                     }
                     if self.color_brush && self.input.tool == Tool::Select && self.brush_color_at(at, zoom) {
+                        if self.input.click_candidate {
+                            if let Some(edge_idx) = self.scene.selected_edge() {
+                                let double = self.input.last_click.take().is_some_and(|last| {
+                                    last.edge == Some(edge_idx)
+                                        && last.screen.distance(p) <= 6.
+                                        && (0.0..=0.42).contains(&(d.time() - last.time))
+                                });
+                                if double {
+                                    self.begin_edit_edge(edge_idx, tx);
+                                } else {
+                                    self.input.last_click = Some(Click {
+                                        node: None,
+                                        edge: Some(edge_idx),
+                                        screen: p,
+                                        time: d.time(),
+                                    });
+                                }
+                            } else if let Some(node_idx) = self.scene.hit_at(at, zoom) {
+                                self.clicked(Some(node_idx), p, at, d.time(), tx);
+                            }
+                        }
                         return;
                     }
                     if crate::drawing::down(self, at, d, tx) {
@@ -291,6 +331,18 @@ impl State {
                     }
                     if self.input.tool.shape().is_some() {
                         self.input.sketch = Some((at, at));
+                        return;
+                    }
+                    if d.press_mods().cmd
+                        && !d.press_mods().shift
+                        && !d.press_mods().alt
+                        && self.input.tool == Tool::Select
+                        && !self.scene.control_at(at, zoom)
+                        && self.ink.hit(at, 4. / zoom).is_none()
+                        && self.scene.hit_at(at, zoom).is_none()
+                        && self.scene.hit_edge(at, zoom).is_none()
+                    {
+                        self.input.region_box = Some((at, at));
                         return;
                     }
                     let additive = d.press_mods().shift || d.press_mods().cmd;
@@ -508,6 +560,7 @@ impl State {
             if e.key == Key::Escape {
                 self.context_menu = None;
                 self.pending_wire = None;
+                self.pending_region = None;
                 return true;
             }
             return false;
@@ -541,7 +594,10 @@ impl State {
                     self.help = false;
                 } else if self.menu_open {
                     self.menu_open = false;
-                } else if self.editing.index.is_some() {
+                } else if self.editing.index.is_some()
+                    || self.editing_edge.is_some()
+                    || self.editing_shape.is_some()
+                {
                     self.finish_edit();
                     tx.blur();
                 } else if self.dragging() {
@@ -564,7 +620,12 @@ impl State {
                 }
                 return true;
             }
-            _ if self.editing.index.is_some() => return false,
+            _ if self.editing.index.is_some()
+                || self.editing_edge.is_some()
+                || self.editing_shape.is_some() =>
+            {
+                return false;
+            }
             Key::Tab if !e.mods.cmd && !e.mods.alt => {
                 if let Some(i) = self.single_selected_index()
                     && !self.ink.has_selection()

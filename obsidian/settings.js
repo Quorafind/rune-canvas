@@ -1,5 +1,6 @@
 import { Notice, PluginSettingTab, Setting } from "obsidian";
 import { defaults, normalizePreferences } from "../web/preferences.js";
+import { formatDefaultEdgeMenuJson, parseCanvasStyleMenuConfig } from "../web/edge-style-menu.js";
 import { THEMES } from "../web/themes.js";
 
 const themeOptions = Object.fromEntries(THEMES.map((t) => [t.id, `${t.name}（${t.desc}）`]));
@@ -62,6 +63,8 @@ const sections = [
       finish: "始终 Enter 结束，Shift+Enter 换行",
     }],
     ["pasteViaObsidianEditor", "粘贴附件尝试触发 Obsidian 编辑器粘贴流程", "在画布空白处粘贴图片等附件时，先派发 editor-paste 供 ImageConverter 等插件压缩与重命名；未拦截时自动回退内置导入。"],
+    ["syncCanvasStyleMenu", "自动同步 Canvas Style Menu 连线样式配置", "开启后自动读取本库已安装的 canvas-style-menu 插件中 cat 为 edge 的连线菜单与 CSS 类配置；自定义 JSON 非空时以自定义为准。"],
+    ["edgeStyleMenuJson", "自定义连线样式配置（Canvas Style Menu JSON）", "兼容 Canvas Style Menu 的 menuItems / subMenuItems JSON（cat: \"edge\"），留空则自动跟随插件或使用内置预设。", "textarea"],
   ]],
 ];
 
@@ -131,6 +134,35 @@ class CanvasSettings extends PluginSettingTab {
           input.blur();
         };
       });
+    } else if (options === "textarea") {
+      setting.addButton?.((button) => {
+        button.setButtonText("载入默认模板").onClick(() => {
+          const tpl = formatDefaultEdgeMenuJson();
+          this.controls.get(key)?.setValue(tpl);
+          return save(tpl);
+        });
+      });
+      const setup = (control) => {
+        const input = control.inputEl;
+        input.rows = 6;
+        input.spellcheck = false;
+        input.placeholder = "留空使用自动同步/内置预设；可粘贴 Canvas Style Menu 的 menuItems/subMenuItems JSON";
+        input.setAttribute?.("aria-label", name);
+        input.classList?.add?.("rc-settings-json");
+        control.setValue(String(values[key] ?? ""));
+        this.controls.set(key, control);
+        input.onchange = () => {
+          const text = String(input.value ?? "");
+          if (text.trim() && !parseCanvasStyleMenuConfig(text)) {
+            new Notice("连线样式 JSON 无效，或缺少 cat: \"edge\" 的 menuItems，未保存。");
+            control.setValue(String(this.values()[key] ?? ""));
+            return;
+          }
+          return save(text);
+        };
+      };
+      if (typeof setting.addTextArea === "function") setting.addTextArea(setup);
+      else setting.addText(setup);
     } else if (options) {
       setting.addDropdown((control) => {
         this.controls.set(key, control);

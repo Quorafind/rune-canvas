@@ -383,6 +383,24 @@ class CanvasView extends ItemView {
         return false;
       });
     }
+    this.scope.register(["Mod"], "Enter", (event) => {
+      if (event?.defaultPrevented || event?.isComposing) return;
+      if (event?.target?.closest?.(".rc-shape-input,.rc-edge-input")) {
+        if (!this.isReady()) return false;
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        this.studio?.flushEdit?.();
+        this.root?.querySelector?.(".rc-stage")?.focus?.({ preventScroll: true });
+        return false;
+      }
+      if (event?.target?.closest?.(".rc-prompt-input")) {
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        event.target.closest?.("form")?.requestSubmit?.();
+        return false;
+      }
+      return undefined;
+    });
     const isEditingTarget = (event) => Boolean(event?.target?.closest?.(
       "input,textarea,[contenteditable=true],[contenteditable=plaintext-only],.rc-native-editing,.rc-arrange,.rc-quick-settings,.rc-history,.rc-context-menu,.rc-base-content"
     ));
@@ -696,6 +714,7 @@ class CanvasView extends ItemView {
       mountNote: (parent,node,initial,hooks)=>mountNativeNote(this,parent,node,initial,hooks),
       contextMenu:(event,items,onClose)=>showCanvasMenu(this.app,event,items,onClose),
       preferences: this.plugin.preferences,
+      getEdgeStyleMenuConfig: () => this.plugin.getCanvasStyleMenuSettings?.() ?? null,
       openSettings: () => this.plugin.openSettings(),
       onManualSave: () => {
         this.auto.reset();
@@ -768,6 +787,12 @@ class CanvasView extends ItemView {
       importFiles: async (files) => {
         if (!this.isReady()) throw new Error("请等待画布加载完成");
         return this.document.importFiles(files, report);
+      },
+      saveScreenshot: async (blob, suggestedName) => {
+        const name = suggestedName || `canvas-shot-${Date.now()}.png`;
+        const file = new File([blob], name, { type: "image/png" });
+        const items = await this.document.importFiles([file], report);
+        return items[0]?.file ?? null;
       },
       handlePaste: (event) => bridgeEditorPaste(this, event, {
         onInsert: (items) => this.studio?.insertFiles?.(items),
@@ -1048,8 +1073,36 @@ export default class RuneCanvasPlugin extends Plugin {
     }
   }
 
+  getCanvasStyleMenuSettings() {
+    const live = this.app.plugins?.plugins?.["canvas-style-menu"]?.settings;
+    if (live && typeof live === "object") return live;
+    return this.csmSettingsCache ?? null;
+  }
+
+  async loadCanvasStyleMenuCache() {
+    try {
+      const adapter = this.app.vault?.adapter;
+      if (!adapter?.read) return;
+      const configDir = this.app.vault?.configDir;
+      if (!configDir) return;
+      const path = `${configDir}/plugins/canvas-style-menu/data.json`;
+      if (typeof adapter.exists === "function" && !(await adapter.exists(path))) return;
+      const raw = await adapter.read(path);
+      if (typeof raw !== "string" || !raw.trim()) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        this.csmSettingsCache = parsed;
+        for (const { view } of this.app.workspace.getLeavesOfType(VIEW)) {
+          if (view instanceof CanvasView) view.studio?.refreshEdgeStyleMenu?.();
+        }
+      }
+    } catch { /* 未安装或配置文件不可读时静默回退内置默认配置 */ }
+  }
+
   async onload() {
     this.savedData = await this.loadData() ?? {};
+    this.csmSettingsCache = null;
+    void this.loadCanvasStyleMenuCache();
     this.preferences = normalizePreferences(this.savedData.preferences);
     this.history = createVaultHistory(this);
     installSettings(this);

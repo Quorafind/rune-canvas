@@ -17,7 +17,10 @@ use canvas_schema::{Canvas, NodeKind, Side as SchemaSide};
 pub use commands::Clipboard;
 use history::Change;
 use link::{Anchor, Wire};
-pub use route::{EDGE_STYLE_KEY, EdgeDash, EdgeShape, EdgeStyle, polyline_midpoint, round_corners};
+pub use route::{
+    CSM_LINE_STYLE_KEY, CSM_LINE_THICKNESS_KEY, CSM_LINE_TYPE_KEY, EDGE_STYLE_KEY, EdgeDash,
+    EdgeShape, EdgeStyle, EdgeThickness, polyline_midpoint, round_corners,
+};
 pub use snap::{GuideKind, GuideLine, SnapSettings};
 use transform::{Transform, bounds, encloses};
 

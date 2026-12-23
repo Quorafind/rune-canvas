@@ -154,10 +154,11 @@ export function installTooltips(root, signal) {
     if (hover.el.getAttribute('aria-describedby') === tip.id) hover.el.removeAttribute('aria-describedby')
   }
   function leave() {
-    if (!hover) return
-    hide()
-    hover = null
-    observe?.disconnect()
+    if (hover) {
+      hide()
+      hover = null
+      observe?.disconnect()
+    }
     labels.restore()
   }
   function show() {
@@ -180,7 +181,11 @@ export function installTooltips(root, signal) {
     if (disposed) return
     if (event.pointerType === 'touch' || event.buttons) return leave()
     const el = event.target?.closest?.(controls)
-    if (!el || !root.contains(el)) return leave()
+    if (!el || !root.contains(el)) {
+      leave()
+      if (obsidian && event.target && root.contains(event.target)) labels.cover(event.target)
+      return
+    }
     if (hover?.el === el) {
       labels.cover(event.target)
       return

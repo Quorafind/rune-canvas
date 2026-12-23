@@ -23,6 +23,51 @@ export function isEditablePolyline(node) {
     return isShape(node) && (node.excalidraw.type === "line" || node.excalidraw.type === "arrow");
 }
 
+/** 判断图形是否支持双击原地居中编辑文字（覆盖矩形、圆角矩形、便签、椭圆、菱形、多边形/三角形/云朵等闭合图形及自由文本/折线）。 */
+export function isTextBoxShape(node) {
+    if (!isShape(node)) return false;
+    const type = node.excalidraw?.type;
+    return type !== "draw" && type !== "freedraw";
+}
+
+/** 计算图形内部居中文字编辑框的局部几何与排版样式，与 SVG 渲染 1:1 对齐。 */
+export function shapeTextMetrics(node, core, activePalette, dark = false) {
+    if (!isTextBoxShape(node)) return null;
+    const g = geometry(node, core);
+    const { raw, w, h, linear } = g;
+    const standalone = raw.type === "text";
+    const style = standalone ? raw : node.excalidrawBoundText ?? {};
+    const fontSize = clamp(finite(style.fontSize, 20), 1, 1024);
+    const lineHeight = clamp(finite(style.lineHeight, 1.25), 0.5, 4);
+    const fontFamily = fonts[finite(style.fontFamily)] ?? "Inter, 'Microsoft YaHei', sans-serif";
+    const ratio = raw.type === "diamond" ? 0.55 : raw.type === "ellipse" ? 0.71 : 1;
+    const pad = standalone || ratio < 1 ? 0 : 8;
+    const width = Math.max(48, Math.round(w * ratio - 2 * pad));
+    const height = Math.max(Math.ceil(fontSize * lineHeight) + 8, Math.round(h * ratio - 2 * pad));
+    const center = linear && g.points.length
+        ? along(g.points, finite(style.labelPosition, 0.5))
+        : [w / 2, h / 2];
+    const textAlign = linear ? "center" : style.textAlign ?? (standalone ? "left" : "center");
+    const verticalAlign = linear ? "middle" : style.verticalAlign ?? (standalone ? "top" : "middle");
+    const stroke = adaptDarkColor(color(node.color, color(raw.strokeColor, "#213130", activePalette), activePalette), dark, "stroke");
+    const textColor = standalone ? stroke : adaptDarkColor(color(style.strokeColor, "#213130"), dark, "stroke");
+    return {
+        cx: center[0],
+        cy: center[1],
+        width,
+        height,
+        fontSize,
+        lineHeight,
+        fontFamily,
+        textAlign,
+        verticalAlign,
+        color: textColor,
+        angle: finite(raw.angle),
+        linear,
+        standalone,
+    };
+}
+
 /** 提取 line / arrow 形状的可编辑世界坐标顶点列表与是否闭合。 */
 export function shapeWorldPoints(node, core) {
     if (!isEditablePolyline(node)) return null;
@@ -358,7 +403,7 @@ function label(layer, node, g, stroke, dark) {
     });
 }
 
-export function renderShape(parent, node, core, activePalette) {
+export function renderShape(parent, node, core, activePalette, options = {}) {
     if (!isShape(node)) return false;
     const dark = isDarkSurface(parent);
     const g = geometry(node, core);
@@ -375,7 +420,7 @@ export function renderShape(parent, node, core, activePalette) {
     const stroke = adaptDarkColor(color(node.color, color(raw.strokeColor, "#213130", activePalette), activePalette), dark, "stroke");
     if (g.ink) add(layer, "path", { d: "M" + g.points.map(point).join(" ") + "Z", fill: stroke });
     else if (g.segments.length) drawOutline(layer, g, stroke, dark);
-    if (typeof node.text === "string" && node.text) label(layer, node, g, stroke, dark);
+    if (!options?.hideText && typeof node.text === "string" && node.text) label(layer, node, g, stroke, dark);
     geometryCache.set(node, { raw, w, h, points: g.points, label: g.label, closed: g.closed });
     parent.replaceChildren(svg);
     return true;

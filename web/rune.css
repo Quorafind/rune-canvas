@@ -8,8 +8,8 @@
 }
 .rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-nodes>.rc-node:not(.rc-shape,.rc-file,.rc-embed)::after,
 .rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-nodes>.rc-node>.rc-node-body>.rc-text-accent,
-.rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-wires>path:not(.rc-link-hit,.rc-native-wire),
-.rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-wires>polygon:not(.rc-native-wire){display:none}
+.rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-wires .rc-edge-group:not(.rc-wire-focus)>path:not(.rc-link-hit,.rc-native-wire),
+.rc-studio.rc-studio .rc-stage.rc-rune-active>.rc-world>.rc-wires .rc-edge-group:not(.rc-wire-focus)>polygon:not(.rc-native-wire){display:none}
 .rc-studio .rc-draw-node,.rc-studio .rc-draw-node .rc-node-body{border-radius:0;box-shadow:none;overflow:visible}
 .rc-studio .rc-draw-node:not(.rc-selected)::after{border:0}
 .rc-studio svg.rc-draw-file{display:block;max-width:none;overflow:visible;pointer-events:none}

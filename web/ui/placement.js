@@ -1,4 +1,5 @@
 import { bounds, clamp, curve } from './geometry.js'
+import { buildEdgeGeometry } from './edge-path.js'
 
 // 旋转后的外接矩形仍以世界坐标表示，平移与缩放不需要重新查询 DOM。
 function outline(rect, angle) {
@@ -30,7 +31,9 @@ export function selectionBounds(s, view) {
     const edge = s.edges.find(item => item.id === s.edge)
     const path = edge && wireCurve(s, view, edge)
     if (!path) return null
-    const {mid,p,q} = path
+    const geo = buildEdgeGeometry(path, edge)
+    const {p,q} = path
+    const mid = geo.mid || path.mid
     const label = edge.label ? 11 : 0
     return { x:mid.x, y:mid.y - label, width:0, height:label * 2, ports:[p,q] }
   }

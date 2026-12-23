@@ -130,6 +130,14 @@ impl Stroke {
         }
     }
 
+    /// 设置笔迹的逻辑组合标识与隐藏状态（供序列化/Excalidraw 导入复用）。
+    pub fn with_meta(mut self, group_id: Option<String>, hidden: bool) -> Self {
+        let data = Arc::make_mut(&mut self.data);
+        data.group_id = group_id;
+        data.hidden = hidden;
+        self
+    }
+
     fn geometry(&self) -> &Geometry {
         self.geometry.get_or_init(|| Geometry::build(self))
     }

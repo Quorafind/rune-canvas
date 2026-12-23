@@ -12,6 +12,7 @@ export const defaults=Object.freeze({
   autoResizeNodes:false,highlightConnected:true,compactEdgeLabels:false,
   editEnterMode:'newline',pasteViaObsidianEditor:true,
   colorTheme:'default',
+  syncCanvasStyleMenu:true,edgeStyleMenuJson:'',
 })
 
 const ranges={
@@ -34,6 +35,8 @@ export function normalizePreferences(input) {
     else if(ranges[key]&&Number.isFinite(value)){
       const [min,max]=ranges[key]
       prefs[key]=Math.max(min,Math.min(max,Math.round(value)))
+    }else if(key==='edgeStyleMenuJson'){
+      if(typeof value==='string')prefs[key]=value
     }else if(choices[key]?.includes(value))prefs[key]=value
   }
   return prefs

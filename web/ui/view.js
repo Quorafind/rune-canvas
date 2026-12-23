@@ -1,9 +1,10 @@
 import {append,svg,icon} from './chrome.js'
 import {anchor,curve,arrow,sides,contains,bounds,clamp,colorOf,gridStep,visualBounds,isDarkSurface} from './geometry.js'
-import {arrowPointsFromDir,buildEdgeGeometry,hasCustomEdgeStyle} from './edge-path.js'
+import {arrowPointsFromDir,buildEdgeGeometry,edgeDashArray,edgeWidthMultiplier,hasCustomEdgeStyle} from './edge-path.js'
+import {edgeStyleClasses} from '../edge-style-menu.js'
 import {createNote} from '../notes.js'
 import {createMedia,mediaKind} from '../media.js'
-import {renderShape,isShape,hitShape,isEditablePolyline,shapeWorldPoints} from '../shapes.js'
+import {renderShape,isShape,hitShape,isEditablePolyline,shapeWorldPoints,isTextBoxShape,shapeTextMetrics} from '../shapes.js'
 import {createInk} from '../ink.js'
 import {createEmbed,specOf} from '../embedded.js'
 import {clearPdfCache} from '../pdf.js'
@@ -32,9 +33,8 @@ export function createView(root,s,host,core,actions) {
   const doc=root.ownerDocument
   const stage=append(root,'rc-stage')
   stage.tabIndex=0
-  stage.setAttribute('aria-label','无限画布')
   const world=append(stage,'rc-world')
-  const wires=layer(world,'rc-wires')
+  const wires=layer(world,'rc-wires canvas-edges')
   const nodes=append(world,'rc-nodes')
   const inkLayer=layer(world,'rc-ink-layer')
   const ink=createInk(inkLayer,core)
@@ -127,6 +127,16 @@ export function createView(root,s,host,core,actions) {
     if (!clean) return '空白卡片'
     return clean.length > 32 ? clean.slice(0, 32) + '…' : clean
   }
+  const nowMs=()=>doc.defaultView?.performance?.now?.()??Date.now()
+  function shouldEnterFinish() {
+    const mode=s.preferences?.editEnterMode||'newline'
+    if(mode==='finish')return true
+    if(mode==='mindmap-finish')return Boolean(s.board?.runeMindmap?.enabled??s.preferences?.mindmapMode)
+    return false
+  }
+  function isTransientBlurTarget(el) {
+    return !el||el===doc.body||el===stage||Boolean(el.closest?.('.rc-choice,.rc-csm-pop'))
+  }
   let edgeEditor=null
   function placeEdgeEditor() {
     if(!edgeEditor)return
@@ -147,6 +157,7 @@ export function createView(root,s,host,core,actions) {
     edgeEditor=null
     s.editingEdge=null
     cur.box.remove()
+    actions.onEditStateChange?.()
     if(commit&&cur.input.value!==cur.initial)cur.onCommit?.(cur.input.value)
     else actions.repaint?.(true)
   }
@@ -155,6 +166,7 @@ export function createView(root,s,host,core,actions) {
     const edge=s.edges.find(e=>e.id===id)
     if(!edge)return false
     s.editingEdge=id
+    actions.onEditStateChange?.()
     const box=append(stage,'rc-edge-editor')
     box.dataset.interactive=''
     const input=append(box,'rc-edge-input',null,'input')
@@ -163,6 +175,7 @@ export function createView(root,s,host,core,actions) {
     input.placeholder='输入连线标签…'
     input.setAttribute('aria-label','编辑连线标签')
     let composing=false
+    const openedAt=nowMs()
     const stop=e=>e.stopPropagation()
     box.addEventListener('pointerdown',stop)
     box.addEventListener('mousedown',stop)
@@ -181,16 +194,148 @@ export function createView(root,s,host,core,actions) {
         stage.focus?.({preventScroll:true})
       }
     })
-    input.addEventListener('blur',()=>{ if(edgeEditor?.input===input)closeEdgeEditor(true) })
+    input.addEventListener('blur',e=>{
+      if(edgeEditor?.input!==input)return
+      if(nowMs()-openedAt<160&&isTransientBlurTarget(e?.relatedTarget||doc.activeElement)){
+        queueMicrotask(()=>{
+          if(edgeEditor?.input===input)input.focus?.({preventScroll:true})
+        })
+        return
+      }
+      closeEdgeEditor(true)
+    })
     edgeEditor={id,initial:initial||'',box,input,onCommit}
     placeEdgeEditor()
     actions.repaint?.(true)
     input.focus?.({preventScroll:true})
     input.select?.()
+    queueMicrotask(()=>{
+      if(edgeEditor?.input===input&&doc.activeElement!==input){
+        input.focus?.({preventScroll:true})
+        input.select?.()
+      }
+    })
+    return true
+  }
+  let shapeEditor=null
+  function resizeShapeInput(editor) {
+    if(!editor)return
+    const {input,metrics}=editor
+    const minH=Math.ceil(metrics.fontSize*metrics.lineHeight)
+    input.style.removeProperty('height')
+    const needed=Math.max(minH, input.scrollHeight||minH)
+    input.style.height=Math.min(Math.max(metrics.height,minH), needed)+'px'
+  }
+  function placeShapeEditor() {
+    if(!shapeEditor)return
+    const node=s.nodes.find(n=>n.id===shapeEditor.id)
+    if(!node||!isTextBoxShape(node)){closeShapeEditor(false);return}
+    const m=shapeTextMetrics(node,core,s.palette,isDarkSurface(root))
+    if(!m){closeShapeEditor(false);return}
+    shapeEditor.metrics=m
+    const {x,y,z}=s.camera
+    const sx=(node.x+m.cx)*z+x
+    const sy=(node.y+m.cy)*z+y
+    const {box,input}=shapeEditor
+    box.style.left=sx+'px'
+    box.style.top=sy+'px'
+    box.style.width=m.width+'px'
+    box.style.height=m.height+'px'
+    box.style.transform=`translate(-50%,-50%) rotate(${m.angle}rad) scale(${z})`
+    box.style.alignItems=m.verticalAlign==='top'?'flex-start':m.verticalAlign==='bottom'?'flex-end':'center'
+    input.style.fontSize=m.fontSize+'px'
+    input.style.lineHeight=String(m.lineHeight)
+    input.style.fontFamily=m.fontFamily
+    input.style.textAlign=m.textAlign
+    input.style.color=m.color
+    resizeShapeInput(shapeEditor)
+  }
+  function closeShapeEditor(commit=false) {
+    if(!shapeEditor)return
+    const cur=shapeEditor
+    shapeEditor=null
+    s.editingShape=null
+    cur.box.remove()
+    actions.onEditStateChange?.()
+    if(commit){
+      const normalized=cur.initial.replace(/\r\n?/g,'\n')
+      if(cur.input.value!==normalized){
+        const out=cur.initial.includes('\r\n')?cur.input.value.replaceAll('\n','\r\n'):cur.input.value
+        cur.onCommit?.(out)
+        return
+      }
+    }
+    actions.repaint?.(true)
+  }
+  function editShapeText(id,initial,onCommit) {
+    blur()
+    const node=s.nodes.find(n=>n.id===id)
+    if(!node||!isTextBoxShape(node))return false
+    const m=shapeTextMetrics(node,core,s.palette,isDarkSurface(root))
+    if(!m)return false
+    s.editingShape=id
+    actions.onEditStateChange?.()
+    const box=append(stage,'rc-shape-editor')
+    box.dataset.interactive=''
+    if(m.linear)box.classList.add('rc-shape-editor-linear')
+    const input=append(box,'rc-shape-input',null,'textarea')
+    input.rows=1
+    input.value=(initial||'').replace(/\r\n?/g,'\n')
+    input.placeholder='输入文字…'
+    input.setAttribute('aria-label','编辑图形文字')
+    let composing=false
+    const openedAt=nowMs()
+    const stop=e=>e.stopPropagation()
+    box.addEventListener('pointerdown',stop)
+    box.addEventListener('mousedown',stop)
+    box.addEventListener('dblclick',stop)
+    input.addEventListener('compositionstart',()=>{composing=true})
+    input.addEventListener('compositionend',()=>{composing=false})
+    input.addEventListener('input',()=>{ if(shapeEditor?.input===input)resizeShapeInput(shapeEditor) })
+    input.addEventListener('keydown',e=>{
+      e.stopPropagation()
+      if(e.key==='Escape'&&!composing){
+        e.preventDefault()
+        closeShapeEditor(false)
+        stage.focus?.({preventScroll:true})
+        return
+      }
+      if(e.key==='Enter'&&!composing){
+        const mod=e.ctrlKey||e.metaKey
+        const finish=mod||(!e.shiftKey&&shouldEnterFinish())
+        if(finish){
+          e.preventDefault()
+          closeShapeEditor(true)
+          stage.focus?.({preventScroll:true})
+        }
+      }
+    })
+    input.addEventListener('blur',e=>{
+      if(shapeEditor?.input!==input)return
+      if(nowMs()-openedAt<160&&isTransientBlurTarget(e?.relatedTarget||doc.activeElement)){
+        queueMicrotask(()=>{
+          if(shapeEditor?.input===input)input.focus?.({preventScroll:true})
+        })
+        return
+      }
+      closeShapeEditor(true)
+    })
+    shapeEditor={id,initial:initial||'',box,input,metrics:m,onCommit}
+    placeShapeEditor()
+    actions.repaint?.(true)
+    input.focus?.({preventScroll:true})
+    input.select?.()
+    queueMicrotask(()=>{
+      if(shapeEditor?.input===input&&doc.activeElement!==input){
+        input.focus?.({preventScroll:true})
+        input.select?.()
+      }
+    })
     return true
   }
   function reset() {
     closeEdgeEditor(false)
+    closeShapeEditor(false)
     clearBatch()
     layout=layoutNodes=indexedNodes=undefined
     syncCam=wireCam=null;syncPending=wiresStale=false
@@ -227,6 +372,7 @@ export function createView(root,s,host,core,actions) {
   }
   function blur() {
     closeEdgeEditor(true)
+    closeShapeEditor(true)
     if(s.active!=null) entries.get(s.active)?.note?.blur()
     s.active=null
   }
@@ -355,8 +501,9 @@ export function createView(root,s,host,core,actions) {
     el.style.height=Math.max(1,r.height)+'px'
   }
   function syncShape(entry,node,r){
-    const stamp=JSON.stringify([r.width,r.height,node.color,node.text,node.excalidraw,node.excalidrawBoundText,isDarkSurface(root),s.themeId])
-    if(stamp!==entry.stamp){entry.stamp=stamp;renderShape(entry.body,node,core,s.palette)}
+    const hideText=s.editingShape===node.id
+    const stamp=JSON.stringify([r.width,r.height,node.color,node.text,node.excalidraw,node.excalidrawBoundText,isDarkSurface(root),s.themeId,hideText])
+    if(stamp!==entry.stamp){entry.stamp=stamp;renderShape(entry.body,node,core,s.palette,{hideText})}
   }
   function updateEntry(entry,node,r){
     const {el}=entry, group=node.type==='group', spec=specOf(node)
@@ -497,7 +644,8 @@ export function createView(root,s,host,core,actions) {
       ctx.lodKind=lodKindOf(node,lodHelpers)
       if(!shouldMountNode(node,ctx)){remove(e);entries.delete(id)}
     }
-    let previous=null
+    let previous=null, mountedThisFrame=0, mountBudgetExceeded=false
+    const arrangeStart=virtualize?nowMs():0
     for(const node of s.nodes){
       if(batch?.has(node.id))continue
       let entry=entries.get(node.id)
@@ -510,6 +658,11 @@ export function createView(root,s,host,core,actions) {
         ctx.keepAlive=false
         ctx.lodKind=lodKindOf(node,lodHelpers)
         if(!shouldMountNode(node,ctx))continue
+        // 大画布展开包含大量卡片的群组时分帧挂载 DOM，确保首帧连线无阻塞即时出现。
+        if(s.active!==node.id&&mountedThisFrame>=16&&nowMs()-arrangeStart>=12){
+          mountBudgetExceeded=true
+          continue
+        }
       }
       const fresh=!entry
       if(viewportOnly&&!fresh){
@@ -519,7 +672,11 @@ export function createView(root,s,host,core,actions) {
       const spec=specOf(node)
       const signature=JSON.stringify([node.type,node.file,node.url,spec?spec.type:node.subpath,node.background,node.backgroundStyle,!spec&&isShape(node)])
       if(entry && entry.signature!==signature) {remove(entry);entries.delete(node.id);entry=null}
-      if(!entry){entry=makeEntry(node,signature,spec);entries.set(node.id,entry)}
+      if(!entry){
+        entry=makeEntry(node,signature,spec)
+        entries.set(node.id,entry)
+        mountedThisFrame++
+      }
       const {el}=entry
       const pred=previous ? previous.nextElementSibling : nodes.firstElementChild
       // 不重复挂载 video，层级变更时才挪动已有元素。
@@ -529,9 +686,11 @@ export function createView(root,s,host,core,actions) {
     }
     syncCam={x:s.camera.x,y:s.camera.y,z:s.camera.z,w:s.w,h:s.h}
     syncRune=runeActive
-    syncPending=false
+    syncPending=mountBudgetExceeded
+    if(mountBudgetExceeded)actions.repaint?.(true)
   }
   function resolve(id) {
+    syncById()
     if(s.hidden.has(id)){
       const proxy=s.hidden.get(id)
       return proxy?byId.get(proxy):null
@@ -557,27 +716,37 @@ export function createView(root,s,host,core,actions) {
     const tint=(active||focused)?'var(--rc-accent, #22675e)':colorOf(edge.color,'var(--rc-dim, #899d99)',s.palette)
     const scale=clamp(Math.sqrt(s.camera.z),.55,2)/s.camera.z
     const width=raw&&Number.isFinite(raw.strokeWidth)?clamp(raw.strokeWidth,.5,24):null
-    const dash=geo.dash==='dashed'?(8*scale+' '+(6*scale)):geo.dash==='dotted'?(scale+' '+(4.5*scale)):null
+    const mult=edgeWidthMultiplier(geo.thickness)
+    const dash=edgeDashArray(geo.dash,scale)
     const wireClass=focused?'rc-wire-focus':dimmed?'rc-wire-dim':''
+    const csmClasses=edgeStyleClasses(edge,s.edgeMenuConfig)
+    const groupCls=['rc-edge-group',...csmClasses,wireClass].filter(Boolean).join(' ')
+    const group=svg(doc,'g',{class:groupCls})
+    group.style?.setProperty?.('--canvas-color',tint)
     if(edge.id!=null){
       const hit=svg(doc,'path',{d,class:'rc-link-hit',fill:'none',stroke:'transparent','stroke-width':(s.touchMode?26:14)/s.camera.z})
       hit.dataset.edge=edge.id
-      layer.append(hit)
+      group.append(hit)
     }
-    if(visual||native||focused){
+    if(visual||native||focused||csmClasses.length){
+      const strokeW=width?Math.max(width,scale*(active||focused?2.5:1.6)):scale*(active?2.8:focused?2.5:1.85)*mult
       const pathAttrs={
-        d,stroke:tint,'stroke-width':width?Math.max(width,scale*(active||focused?2.5:1.6)):scale*(active?2.8:focused?2.5:1.85),
-        fill:'none','stroke-linecap':'round','stroke-linejoin':'round'
+        d,stroke:tint,'stroke-width':strokeW,
+        fill:'none','stroke-linecap':geo.dash==='dashed'?'butt':'round','stroke-linejoin':'round'
       }
       if(dash)pathAttrs['stroke-dasharray']=dash
-      const cls=[native?'rc-native-wire':'',wireClass].filter(Boolean).join(' ')
-      if(cls)pathAttrs.class=cls
-      layer.append(svg(doc,'path',pathAttrs))
+      // 透明度仅由外层 .rc-edge-group 统一承载，避免父子叠加导致 rc-wire-dim 变成 0.22²≈4.8% 隐形。
+      const cls=['canvas-display-path',native?'rc-native-wire':'',focused?'rc-wire-focus':''].filter(Boolean).join(' ')
+      pathAttrs.class=cls
+      const displayPath=svg(doc,'path',pathAttrs)
+      displayPath.style?.setProperty?.('--rc-wire-stroke',tint)
+      displayPath.style?.setProperty?.('--rc-wire-width',strokeW+'px')
+      group.append(displayPath)
+      const arrowSize=10*scale*Math.min(1.6,1+(mult-1)*0.28)
       for(const [p,dir,on] of [[b.p,geo.startDir,edge.fromEnd==='arrow'],[b.q,geo.endDir,edge.toEnd!=='none']]) {
         if(on){
-          const poly=svg(doc,'polygon',{points:arrowPointsFromDir(p,dir[0],dir[1],10*scale),fill:tint})
-          if(cls)poly.setAttribute('class',cls)
-          layer.append(poly)
+          const poly=svg(doc,'polygon',{points:arrowPointsFromDir(p,dir[0],dir[1],arrowSize),fill:tint})
+          group.append(poly)
         }
       }
     }
@@ -586,14 +755,14 @@ export function createView(root,s,host,core,actions) {
       const displayLabel=compact?edge.label.slice(0,12)+'…':edge.label
       const w=18+Array.from(displayLabel).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)
       const g=svg(doc,'g',{transform:'translate('+mid.x+' '+mid.y+')','pointer-events':'all',cursor:'pointer'})
-      if(wireClass)g.setAttribute('class',wireClass)
       if(edge.id!=null)g.dataset.edge=edge.id
       g.append(svg(doc,'rect',{x:-w/2,y:-11,width:w,height:22,rx:8,fill:'var(--rc-paper, #f6f7f4)',stroke:tint,'stroke-opacity':focused?.85:.45}))
       const label=svg(doc,'text',{'text-anchor':'middle',y:4,fill:tint,'font-size':12,'font-weight':600})
       label.textContent=displayLabel
       g.append(label)
-      layer.append(g)
+      group.append(g)
     }
+    layer.append(group)
   }
   function resize(layer,x,y,id,isInk=false){
     const n=(s.touchMode?18:10)/s.camera.z
@@ -858,7 +1027,27 @@ export function createView(root,s,host,core,actions) {
       controls.append(svg(doc,'rect',{...rectAttrs(inkBox,4*unit),fill:'none',stroke:'var(--rc-accent, #22675e)','stroke-width':unit}))
       resize(controls,inkBox.x+inkBox.width+4*unit,inkBox.y+inkBox.height+4*unit,'',true)
     }
-    if(g?.marquee)controls.append(svg(doc,'rect',{...rectAttrs(g.marquee),fill:'var(--rc-accent, #22675e)','fill-opacity':.12,stroke:'var(--rc-accent, #22675e)','stroke-width':unit}))
+    if(g?.marquee){
+      const isRegion=g.kind==='region-box'
+      const attrs={
+        ...rectAttrs(g.marquee),
+        fill:'var(--rc-accent, #22675e)',
+        'fill-opacity':isRegion?.1:.12,
+        stroke:'var(--rc-accent, #22675e)',
+        'stroke-width':isRegion?1.8*unit:unit,
+        class:isRegion?'rc-region-box':'',
+      }
+      if(isRegion)attrs['stroke-dasharray']=6*unit+' '+4*unit
+      controls.append(svg(doc,'rect',attrs))
+    } else if(s.pendingRegion){
+      const r=s.pendingRegion
+      controls.append(svg(doc,'rect',{
+        ...rectAttrs(r),fill:'var(--rc-accent, #22675e)','fill-opacity':.1,
+        stroke:'var(--rc-accent, #22675e)','stroke-width':1.8*unit,
+        'stroke-dasharray':6*unit+' '+4*unit,class:'rc-region-box'
+      }))
+      drawGuides(controls,{box:r},unit)
+    }
     if(s.altHover?.parentBox&&!g){
       const hb=s.altHover.parentBox
       const stroke=s.altHover.copy?'var(--rc-warn, #bf713d)':'var(--rc-accent, #22675e)'
@@ -995,6 +1184,7 @@ export function createView(root,s,host,core,actions) {
     if(step!==previousGrid)stage.style.backgroundSize=step+'px '+step+'px'
     if(moved||step!==previousGrid)stage.style.backgroundPosition=(x-step*.5)+'px '+(y-step*.5)+'px'
     if(edgeEditor)placeEdgeEditor()
+    if(shapeEditor)placeShapeEditor()
     previousX=x;previousY=y;previousGrid=step;gridOn=enabled
     mediaUpdates.length=0
     let videoCount=0
@@ -1060,7 +1250,7 @@ export function createView(root,s,host,core,actions) {
     atlas?.draw(s.camera,s.w,s.h,doc.defaultView.devicePixelRatio||1,moving)
     const edgesShifted=s.edges.length>0&&s.w>0&&s.h>0&&
       cameraNeedsSync(wireCam,s.camera,s.w,s.h,viewportMargins(s.w,s.h))
-    const hasOverlay=Boolean(s.polyline||s.pendingWire||s.altHover||s.hovered||s.gesture?.dropTarget||s.gesture?.autoLink||s.gesture?.detachEdges?.size||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract')
+    const hasOverlay=Boolean(s.polyline||s.pendingWire||s.pendingRegion||s.altHover||s.hovered||s.gesture?.dropTarget||s.gesture?.autoLink||s.gesture?.detachEdges?.size||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract'||s.gesture?.kind==='region-box')
     const hoverChanged=s.hovered!==lastHovered
     // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏、连线端点或叠加层显隐变化时重建 SVG。
     if(full||hasOverlay||hadOverlay||hoverChanged||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
@@ -1072,7 +1262,7 @@ export function createView(root,s,host,core,actions) {
     lastScale=s.camera.z
     cursor()
   }
-  return {stage,world,ink,reset,draw,edit,editEdgeLabel,blur,resolve,hit,getCurve,cursor,
+  return {stage,world,ink,reset,draw,edit,editEdgeLabel,editShapeText,blur,resolve,hit,getCurve,cursor,
     destroy(){surface?.destroy();reset();videoPool.destroy()},
     enter(id){
       let entry=entries.get(id)

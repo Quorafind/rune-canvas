@@ -51,6 +51,7 @@ pub struct Input {
     pub hovered: Option<usize>,
     pub hover: HashMap<usize, Spring>,
     pub sketch: Option<(Point, Point)>,
+    pub region_box: Option<(Point, Point)>,
 }
 
 pub struct Click {
@@ -64,6 +65,12 @@ pub struct Click {
 pub struct EdgeLabelEdit {
     pub index: usize,
     pub buffer: TextEdit,
+}
+
+pub struct ShapeTextEdit {
+    pub index: usize,
+    pub buffer: TextEdit,
+    pub initial: String,
 }
 
 #[derive(Default)]
@@ -161,6 +168,7 @@ pub struct State {
     pub drag_link: DragLinkState,
     pub edit_enter_mode: EditEnterMode,
     pub pending_wire: Option<PendingWire>,
+    pub pending_region: Option<Rect>,
     pub embed_editor: Option<crate::embed_editor::Editor>,
     pub diagrams: crate::diagrams::Diagrams,
     pub pages: crate::pages::Pages,
@@ -229,6 +237,7 @@ pub struct State {
     pub input: Input,
     pub editing: Editing,
     pub editing_edge: Option<EdgeLabelEdit>,
+    pub editing_shape: Option<ShapeTextEdit>,
     pub previews: HashMap<String, Preview>,
     pub media: Media,
     media_view: Option<MediaView>,
@@ -312,6 +321,7 @@ impl State {
             drag_link: DragLinkState::default(),
             edit_enter_mode: EditEnterMode::Newline,
             pending_wire: None,
+            pending_region: None,
             embed_editor: None,
             diagrams: Default::default(),
             pages: Default::default(),
@@ -380,6 +390,7 @@ impl State {
             input: Input::default(),
             editing: Editing::default(),
             editing_edge: None,
+            editing_shape: None,
             parser: PreviewPool::new(2),
             pending: HashMap::new(),
             previews: HashMap::new(),
@@ -762,6 +773,12 @@ impl State {
             crate::embed_editor::open(self, Some(index), spec, tx);
             return;
         }
+        if let Some(node) = self.scene.canvas.nodes().get(index)
+            && crate::shapes::is_textbox_shape(node)
+        {
+            self.begin_edit_shape(index, tx);
+            return;
+        }
         let Some(source) = self.source(index) else {
             return;
         };
@@ -793,6 +810,35 @@ impl State {
                 if self
                     .scene
                     .set_edge_label((!value.is_empty()).then_some(value))
+                {
+                    self.commit(true, false);
+                }
+            }
+        }
+        if let Some(edit) = self.editing_shape.take() {
+            if edit.index < self.scene.canvas.nodes().len() && edit.buffer.text != edit.initial {
+                let next_text = edit.buffer.text.clone();
+                let node_id = self.scene.canvas.nodes()[edit.index].id.clone();
+                let mut next = self.scene.canvas.clone();
+                if let Some(node) = next.nodes_mut().get_mut(edit.index) {
+                    if let NodeKind::Text { text } = &mut node.kind {
+                        *text = next_text.clone();
+                    }
+                    if next_text.is_empty() {
+                        node.extra.remove("excalidrawBoundText");
+                    } else if let Some(serde_json::Value::Object(map)) =
+                        node.extra.get_mut("excalidrawBoundText")
+                    {
+                        map.insert("text".into(), serde_json::Value::String(next_text.clone()));
+                        map.insert(
+                            "originalText".into(),
+                            serde_json::Value::String(next_text),
+                        );
+                    }
+                }
+                if self
+                    .scene
+                    .replace_canvas_with_selection(next, std::slice::from_ref(&node_id))
                 {
                     self.commit(true, false);
                 }
@@ -869,6 +915,17 @@ impl State {
     }
 
     pub(crate) fn add_node_maybe_wired(&mut self, mut node: Node, behind: bool) -> usize {
+        if let Some(region) = self.pending_region.take() {
+            let (min_w, min_h) = if matches!(node.kind, NodeKind::Group { .. }) {
+                (120, 80)
+            } else {
+                (80, 48)
+            };
+            node.x = region.x.round() as i64;
+            node.y = region.y.round() as i64;
+            node.width = (region.width.round() as i64).max(min_w);
+            node.height = (region.height.round() as i64).max(min_h);
+        }
         if let Some(pw) = self.pending_wire.take()
             && self.scene.index_of(&pw.from_id).is_some()
         {

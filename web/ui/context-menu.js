@@ -10,7 +10,10 @@ const aliases = {
   'trash-2':'delete','arrow-left':'start','arrow-right':'end','chevron-right':'right',
   'edge-curve':'edge-curve','edge-straight':'edge-straight','edge-elbow':'edge-elbow','edge-wavy':'edge-wavy',
   'edge-dash-solid':'edge-dash-solid','edge-dash-dashed':'edge-dash-dashed','edge-dash-dotted':'edge-dash-dotted',
+  'edge-thick':'edge-thick','edge-thicker':'edge-thicker',
+  camera:'camera',download:'download',
   'eye-off':'eye-off',
+  sparkles:'sparkles',
 }
 const paths = {
   eye:'M2 12S5.5 6 12 6S22 12 22 12S18.5 18 12 18S2 12 2 12Z M12 9.5A2.5 2.5 0 1 0 12 14.5A2.5 2.5 0 1 0 12 9.5',

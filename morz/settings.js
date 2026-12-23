@@ -208,6 +208,18 @@ export function defineMorzSettings(ctx) {
         "可自定义 Enter 结束编辑、Shift+Enter 换行（推荐脑图高频使用场景）。"
       ),
     },
+    {
+      key: "edgeStyleMenuJson",
+      group: enhanceGroup,
+      label: t("settings.edgeStyleMenuJson", "Custom edge style menu JSON (Canvas Style Menu)", "自定义连线样式菜单 JSON（兼容 Canvas Style Menu）"),
+      type: "text",
+      advanced: true,
+      help: t(
+        "settings.edgeStyleMenuJson.help",
+        "Optional JSON matching Obsidian Canvas Style Menu (menuItems/subMenuItems with cat:'edge'). Leave empty to use built-in presets.",
+        "可选填兼容 Canvas Style Menu 的 menuItems/subMenuItems JSON（cat:'edge'），留空使用内置预设。"
+      ),
+    },
 
     {
       key: "mindmapMode",

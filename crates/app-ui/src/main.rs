@@ -70,6 +70,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(editor) = actions::edge_label_view(s, w, h) {
         root = root.child(editor);
     }
+    if let Some(editor) = actions::shape_text_view(s, w, h) {
+        root = root.child(editor);
+    }
     if let Some(panel) = embed_editor::view(s, w, h) {
         root = root.child(panel);
     }

@@ -101,7 +101,7 @@ fn styled_edge(
     color: Color,
 ) -> (Shape, Point) {
     let style = scene::EdgeStyle::of(edge);
-    if style.shape == scene::EdgeShape::Curve && style.dash == scene::EdgeDash::Solid {
+    if style.is_default() {
         return crate::shapes::edge(s, shape, b, edge, color);
     }
     let map = |p| s.camera.world_to_screen(p);
@@ -117,11 +117,25 @@ fn styled_edge(
         return (shape, map(b.sample(0.5)));
     }
     let zoom = s.camera.zoom().sqrt().clamp(0.55, 2.);
-    let width = 1.85 * zoom as f32;
+    let mult = style.thickness.width_scale();
+    let width = 1.85 * zoom as f32 * mult;
     let dash_style = match style.dash {
         scene::EdgeDash::Solid => None,
-        scene::EdgeDash::Dashed => Some(StrokeStyle::new().with_dash_array([8. * zoom as f32, 6. * zoom as f32])),
-        scene::EdgeDash::Dotted => Some(StrokeStyle::new().with_dash_array([1.2 * zoom as f32, 4.5 * zoom as f32])),
+        scene::EdgeDash::Dashed => {
+            Some(StrokeStyle::new().with_dash_array([10. * zoom as f32, 6. * zoom as f32]))
+        }
+        scene::EdgeDash::DashedRound => {
+            Some(StrokeStyle::new().with_dash_array([15. * zoom as f32, 9. * zoom as f32]))
+        }
+        scene::EdgeDash::Dotted => {
+            Some(StrokeStyle::new().with_dash_array([1.4 * zoom as f32, 5. * zoom as f32]))
+        }
+        scene::EdgeDash::DottedLine => Some(StrokeStyle::new().with_dash_array([
+            18. * zoom as f32,
+            5. * zoom as f32,
+            3. * zoom as f32,
+            5. * zoom as f32,
+        ])),
     };
     let mut out = if let Some(ds) = dash_style {
         shape.stroke_styled(screen_pts.clone(), false, width, ds, color)
@@ -146,11 +160,12 @@ fn styled_edge(
     } else {
         (b.from_side.normal(), b.to_side.normal())
     };
+    let arrow_sz = 10. * zoom * (1.0 + (f64::from(mult) - 1.0) * 0.28).min(1.6);
     if start_on {
-        out = arrow(out, p_scr, start_dir, 10. * zoom, color);
+        out = arrow(out, p_scr, start_dir, arrow_sz, color);
     }
     if end_on {
-        out = arrow(out, q_scr, end_dir, 10. * zoom, color);
+        out = arrow(out, q_scr, end_dir, arrow_sz, color);
     }
     let mid_world = if let Some(ref pts) = route
         && style.shape != scene::EdgeShape::Wavy
@@ -314,9 +329,11 @@ fn node(s: &State, i: usize) -> El {
         .absolute(rect.x as f32, rect.y as f32)
         .key(format!("node-{}", n.id));
     }
+    let editing_this_shape = s.editing_shape.as_ref().is_some_and(|e| e.index == i);
     if s.editing.index != Some(i)
         && !crate::embeds::special(n)
-        && let Some(rendered) = crate::shapes::draw_with_palette(n, w, h, z, &th.palette)
+        && let Some(rendered) =
+            crate::shapes::draw_with_palette_opts(n, w, h, z, &th.palette, editing_this_shape)
     {
         return rendered
             .absolute(rect.x as f32, rect.y as f32)
@@ -638,6 +655,41 @@ fn overlay(s: &State) -> El {
                     xy(p),
                 ],
                 1.3,
+                active,
+            );
+    }
+    let region_preview = s.input.region_box.map(|(a, b)| {
+        animation::Rect::new(
+            a.x.min(b.x),
+            a.y.min(b.y),
+            (b.x - a.x).abs(),
+            (b.y - a.y).abs(),
+        )
+    }).or(s.pending_region);
+    if let Some(rect) = region_preview {
+        let p = s.camera.world_to_screen(Point::new(rect.x, rect.y));
+        let q = p + Point::new(rect.width, rect.height) * zoom;
+        layer = layer
+            .rect(
+                [
+                    p.x as f32,
+                    p.y as f32,
+                    (q.x - p.x) as f32,
+                    (q.y - p.y) as f32,
+                ],
+                active.alpha(0.11),
+            )
+            .stroke_styled(
+                vec![
+                    xy(p),
+                    [q.x as f32, p.y as f32],
+                    xy(q),
+                    [p.x as f32, q.y as f32],
+                    xy(p),
+                ],
+                false,
+                1.8,
+                StrokeStyle::new().with_dash_array([6., 4.]),
                 active,
             );
     }

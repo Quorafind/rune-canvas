@@ -128,6 +128,18 @@ impl Item {
 
 fn items(s: &State) -> Vec<Item> {
     use Action::*;
+    if s.pending_region.is_some() {
+        return vec![
+            item("context-region-save-png", "保存选中区域截图 (PNG)", &icons::CAMERA, "PNG", RegionSavePng),
+            item("context-note", "新建文本卡片", &icons::TYPE, "T", Note).separated(),
+            item("context-group", "新建分组", &icons::GROUP, "G", Group),
+            item("context-link", "添加网页链接…", &icons::LINK, "Ctrl+K", Link),
+            item("context-import", "引入文件或媒体…", &icons::IMPORT, "Ctrl+I", Import).separated(),
+            item("context-formula", "插入公式…", &icons::TYPE, "LaTeX", Formula).separated(),
+            item("context-mermaid", "插入 Mermaid 图表…", &icons::FLOW_RIGHT, "", Mermaid),
+            item("context-pdf", "插入 PDF 页面…", &icons::FILE, "", Pdf),
+        ];
+    }
     if s.pending_wire.is_some() {
         return vec![
             item("context-note", "新建文本卡片", &icons::TYPE, "T", Note),
@@ -204,17 +216,33 @@ fn items(s: &State) -> Vec<Item> {
                 match style.dash {
                     scene::EdgeDash::Solid => "切换线型（当前：实线）",
                     scene::EdgeDash::Dashed => "切换线型（当前：虚线）",
+                    scene::EdgeDash::DashedRound => "切换线型（当前：圆头虚线）",
                     scene::EdgeDash::Dotted => "切换线型（当前：点线）",
+                    scene::EdgeDash::DottedLine => "切换线型（当前：点划线）",
                 },
                 match style.dash {
                     scene::EdgeDash::Solid => &icons::EDGE_SOLID,
-                    scene::EdgeDash::Dashed => &icons::EDGE_DASHED,
-                    scene::EdgeDash::Dotted => &icons::EDGE_DOTTED,
+                    scene::EdgeDash::Dashed | scene::EdgeDash::DashedRound => &icons::EDGE_DASHED,
+                    scene::EdgeDash::Dotted | scene::EdgeDash::DottedLine => &icons::EDGE_DOTTED,
                 },
                 "",
                 EdgeDash(None),
             )
             .separated(),
+            item(
+                "context-edge-thickness",
+                match style.thickness {
+                    scene::EdgeThickness::Normal => "切换粗细（当前：标准）",
+                    scene::EdgeThickness::Thick => "切换粗细（当前：加粗）",
+                    scene::EdgeThickness::Thicker => "切换粗细（当前：特粗）",
+                },
+                match style.thickness {
+                    scene::EdgeThickness::Thicker => &icons::EDGE_THICKER,
+                    _ => &icons::EDGE_THICK,
+                },
+                "",
+                EdgeThickness(None),
+            ),
             item(
                 "context-arrow-start",
                 if edge.from_end() == End::Arrow {

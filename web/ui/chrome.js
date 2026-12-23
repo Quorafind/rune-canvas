@@ -4,6 +4,7 @@ import { attachPlacement } from './placement.js'
 import { canArrange, createArrangement } from './arrange.js'
 import { quickSettings } from './quick-settings.js'
 import { historyPanel } from './history-panel.js'
+import { DEFAULT_CSM_EDGE_CONFIG, edgeAttrValue } from '../edge-style-menu.js'
 
 const glyphs = {
   brand:'M4 17V7L12 3L20 7V17L12 21Z M4 7L12 11L20 7 M12 11V21 M8 5L16 9',
@@ -68,11 +69,16 @@ const glyphs = {
   'edge-dash-solid':'M4 12H20',
   'edge-dash-dashed':'M4 12H8.5 M10.5 12H14.5 M16.5 12H20',
   'edge-dash-dotted':'M5 12H5.5 M9.5 12H10 M14 12H14.5 M18.5 12H19',
+  'edge-thick':'M4 9H20 M4 15H20',
+  'edge-thicker':'M4 7H20 M4 12H20 M4 17H20',
+  camera:'M4 8H7L9 5H15L17 8H20Q21 8 21 9V19Q21 20 20 20H4Q3 20 3 19V9Q3 8 4 8Z M12 10.5A3.5 3.5 0 1 0 12 17.5A3.5 3.5 0 1 0 12 10.5',
+  download:'M12 3V15 M7 10L12 15L17 10 M4 17V20H20V17',
   reveal:'M3 6H10L12 8H21V19H3Z M10.5 13.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0 M14.8 15.3L17 17.5',
   'drag-out':'M15 3H21V9 M10 14L21 3 M18 13V19Q18 21 16 21H5Q3 21 3 19V8Q3 6 5 6H11',
   mindmap:'M4 12H9 M9 12C11 12 11 6 14 6H18 M9 12C11 12 11 18 14 18H18 M2.5 10.5A1.5 1.5 0 1 0 2.5 13.5A1.5 1.5 0 1 0 2.5 10.5 M19.5 4.5A1.5 1.5 0 1 0 19.5 7.5A1.5 1.5 0 1 0 19.5 4.5 M19.5 16.5A1.5 1.5 0 1 0 19.5 19.5A1.5 1.5 0 1 0 19.5 16.5',
   layers:'M12 2L2 7L12 12L22 7L12 2Z M2 12L12 17L22 12 M2 17L12 22L22 17',
   'eye-off':'M3 3L21 21 M10.6 10.6A2.5 2.5 0 0 0 13.4 13.4 M9.4 6.3A10.7 10.7 0 0 1 12 6C18.5 6 22 12 22 12A18 18 0 0 1 18.7 15.8 M6.6 8.3A17.7 17.7 0 0 0 2 12S5.5 18 12 18A10.4 10.4 0 0 0 15.3 17.4',
+  sparkles:'M12 3L13.9 8.1L19 10L13.9 11.9L12 17L10.1 11.9L5 10L10.1 8.1Z M19 15L19.8 17.2L22 18L19.8 18.8L19 21L18.2 18.8L16 18L18.2 17.2Z M5 3L5.6 4.4L7 5L5.6 5.6L5 7L4.4 5.6L3 5L4.4 4.4Z',
   more:'M5 12h.5 M12 12h.5 M19 12h.5',
 }
 
@@ -116,6 +122,7 @@ const labels = {
   'edge-dash':'切换连线线型（实线 / 虚线 / 点线）',
   'group-selection':'将所选对象组合 · Ctrl+G',ungroup:'取消组合 · Ctrl+Shift+G',
   layers:'图层与分层面板 · Alt+L','fold-group':'折叠 / 展开群组','hide-selection':'隐藏所选图层',
+  'ai-menu':'AI 助手','ai-cancel':'取消 AI 生成',
   close:'关闭',more:'更多操作',
 }
 
@@ -126,7 +133,7 @@ const shapeTools = ['rectangle','rounded-rectangle','ellipse','diamond','triangl
 const connectorTools = ['arrow','line','elbow-arrow','curve-arrow','polygon']
 const drawBrushTools = ['pen','pencil','highlighter']
 
-export function chrome(root, dispatch, canPin, canPackage, settings, historyHooks, canReveal = false, extraObstacles = [], onDragOut = null) {
+export function chrome(root, dispatch, canPin, canPackage, settings, historyHooks, canReveal = false, extraObstacles = [], onDragOut = null, hasAi = false) {
   const doc = root.ownerDocument
   const refs = new Map()
   const register = (k, el) => { el.dataset.action=k; refs.set(k,el); return el }
@@ -212,6 +219,29 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   const mmExportBtn = button(mmBar, 'mindmap-export-md', '', '将脑图导出为 Markdown 大纲', 'rc-mm-act')
   mmExportBtn.textContent = '导大纲'
 
+  // 2.5) 连续刷色模式醒目提示条（避免用户遗忘刷色态导致误点着色）
+  const brushBanner = panel('brush-banner', 'rc-glass')
+  brushBanner.hidden = true
+  brushBanner.append(icon(doc, 'brush', 15))
+  append(brushBanner, 'rc-brush-banner-text', '连续刷色中 · 单击着色 · 双击仍可编辑', 'span')
+  const brushExitBtn = button(brushBanner, 'brush-banner-exit', 'close', '退出连续刷色模式 (Esc)', 'rc-brush-banner-exit')
+  append(brushExitBtn, '', '退出', 'span')
+
+  // 2.6) AI 生成流式进度条（仅当宿主注入 host.ai 时挂载，不影响 Obsidian / Web 端）
+  let aiBanner = null, aiBannerTitle = null, aiBannerModel = null, aiBannerDetail = null
+  if (hasAi) {
+    aiBanner = panel('ai-banner', 'rc-glass')
+    aiBanner.setAttribute('role', 'status')
+    aiBanner.setAttribute('aria-live', 'polite')
+    aiBanner.hidden = true
+    aiBanner.append(icon(doc, 'sparkles', 15))
+    aiBannerTitle = append(aiBanner, 'rc-ai-banner-title', '', 'span')
+    aiBannerModel = append(aiBanner, 'rc-ai-banner-model', '', 'span')
+    aiBannerDetail = append(aiBanner, 'rc-ai-banner-detail', '', 'span')
+    const aiCancelBtn = button(aiBanner, 'ai-cancel', 'close', '取消 AI 生成 (Esc)', 'rc-ai-banner-cancel')
+    append(aiCancelBtn, '', '取消', 'span')
+  }
+
   // 3) 右上管理栏
   const admin = panel('admin','rc-glass')
   const adminKeys = ['import','record']
@@ -248,7 +278,20 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   const choice = panel('choice','rc-glass')
   choice.setAttribute('role','toolbar')
   choice.setAttribute('aria-label','选中对象操作')
+  // 防止点击悬浮栏按钮后焦点滞留在样式按钮上，导致双击或按 Enter 时误触按钮
+  const preventChoiceFocus = ev => {
+    if (ev.target?.closest?.('[data-action="drag-out"]')) return
+    ev.preventDefault()
+  }
+  choice.addEventListener('pointerdown', preventChoiceFocus)
+  choice.addEventListener('mousedown', preventChoiceFocus)
   button(choice,'choice-color','palette','选择颜色 · C')
+  let aiTrigger = null
+  if (hasAi) {
+    aiTrigger = button(choice, 'ai-menu', 'sparkles', 'AI 助手', 'rc-ai-trigger')
+    aiTrigger.setAttribute('aria-haspopup', 'menu')
+    aiTrigger.hidden = true
+  }
   const arrangeTrigger=button(choice,'arrange','arrange','排列与布局 · Ctrl+Shift+L')
   arrangeTrigger.setAttribute('aria-haspopup','dialog')
   arrangeTrigger.setAttribute('aria-expanded','false')
@@ -267,10 +310,19 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     ['edit','pen'],['fold-group','fold-card'],['card-fold','fold-card'],['fit-content','fit-content'],
     ['hide-selection','eye-off'],
     ['duplicate','duplicate'],['group-selection','group'],['ungroup','ungroup'],['front','front'],['back','back'],
-    ['edge-shape-curve','edge-curve'],['edge-shape-straight','edge-straight'],
-    ['edge-shape-elbow','edge-elbow'],['edge-shape-wavy','edge-wavy'],['edge-dash','edge-dash-solid'],
-    ['start','start'],['end','end'],['delete','delete'],
   ]) button(choice,k,alias)
+  // 动态 Canvas Style Menu 连线样式分组按钮容器
+  const csmWrap = append(choice, 'rc-csm-group')
+  csmWrap.hidden = true
+  for (const [k, alias] of [['start','start'],['end','end'],['delete','delete']]) button(choice,k,alias)
+
+  // 连线 CSM 分组下拉弹出面板
+  const csmPop = panel('csm-pop', 'rc-glass')
+  csmPop.setAttribute('role', 'menu')
+  csmPop.setAttribute('aria-label', '连线样式选项')
+  csmPop.hidden = true
+  csmPop.addEventListener('pointerdown', ev => ev.preventDefault())
+  csmPop.addEventListener('mousedown', ev => ev.preventDefault())
 
   // 6) 文档菜单
   const menu = panel('menu','rc-glass')
@@ -429,7 +481,9 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   button(tipHead,'tips-close','close','关闭')
   for (const [left,right] of [
     ['缩放 / 平移','滚轮 / 空格拖动 / 中键'],['框选 / 多选','拖空白 / Shift 或 Ctrl 点选'],
+    ['拉框新建 / 区域截图','Ctrl+拖空白 弹出建卡与 PNG 截图菜单'],
     ['拖动自动连线 / 断开连线','Ctrl+拖动连附近 / Shift+拖动断连线'],
+    ['图形与连线原地编辑','双击方框/图形居中编辑 · 双击连线改标签'],
     ['触屏多指 / 长按','划空白平移 · 长按拖动或框选 · 双指撤销 / 三指重做'],
     ['画布内搜索 / 快速连线','Ctrl+F / Ctrl+Shift+K'],
     ['从子画布拖出卡片','Alt 拖出移入（Alt+Shift 复制）'],
@@ -464,16 +518,138 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     close(){toggle('');historyBtn?.focus?.({preventScroll:true})},
   }) : null
   const obstacles = [
-    docbar,modeSwitch,mmBar,admin,historyIsland,count,tools,zoom,
-    menu,colors,shapesPanel,connectorsPanel,brushPop,tips,notice,quick.element,
+    docbar,modeSwitch,mmBar,brushBanner,admin,historyIsland,count,tools,zoom,
+    menu,colors,shapesPanel,connectorsPanel,brushPop,csmPop,tips,notice,quick.element,
     ...extraObstacles,
   ]
+  if (aiBanner) obstacles.push(aiBanner)
   if (historyUi) obstacles.push(historyUi.element)
   const placement=attachPlacement(root,choice,obstacles,arrangement.element)
   const pressed = (k,v) => refs.get(k)?.setAttribute('aria-pressed',String(Boolean(v)))
-  const panes={menu,help:tips,palette:colors,shapes:shapesPanel,connectors:connectorsPanel,brushes:brushPop}
-  let open='',current=null,paletteAnchor=null
+  const panes={menu,help:tips,palette:colors,shapes:shapesPanel,connectors:connectorsPanel,brushes:brushPop,csm:csmPop}
+  let open='',current=null,paletteAnchor=null,csmAnchor=null,csmOpenType='',csmConfigSig='',csmButtons=new Map(),lastEdgeConfig=DEFAULT_CSM_EDGE_CONFIG,lastEdgeObj=null
   let lastShape='rectangle', lastConnector='arrow', lastBrush='pen', currentTool='select'
+
+  function resolveGlyphName(name, fallback = 'edge-curve') {
+    if (typeof name === 'string' && Object.hasOwn(glyphs, name)) return name
+    return fallback
+  }
+
+  function clearChildren(el) {
+    if (!el) return
+    if (typeof el.replaceChildren === 'function') {
+      el.replaceChildren()
+      return
+    }
+    while (el.firstChild) el.firstChild.remove()
+  }
+
+  function renderCsmPopover(type) {
+    const cfg = lastEdgeConfig || DEFAULT_CSM_EDGE_CONFIG
+    const item = (cfg.menuItems || []).find(m => m.type === type)
+    const subs = cfg.subMenuItems?.[type] || []
+    if (!item || !subs.length) return false
+    const currentVal = lastEdgeObj ? edgeAttrValue(lastEdgeObj, type) : ''
+    clearChildren(csmPop)
+    append(csmPop, 'rc-csm-pop-title', item.name)
+    const addOption = (caption, glyphName, active, onClick) => {
+      const btn = append(csmPop, 'rc-btn rc-csm-option', null, 'button')
+      btn.type = 'button'
+      btn.setAttribute('role', 'menuitemradio')
+      btn.setAttribute('aria-checked', String(Boolean(active)))
+      btn.setAttribute('aria-pressed', String(Boolean(active)))
+      btn.append(icon(doc, resolveGlyphName(glyphName, 'edge-curve'), 16))
+      append(btn, 'rc-csm-option-label', caption, 'span')
+      if (active) btn.append(icon(doc, 'check', 14))
+      btn.onclick = () => {
+        onClick()
+        toggle('')
+      }
+      return btn
+    }
+    addOption('默认', 'edge-curve', !currentVal, () => {
+      dispatch('edge-csm-style', { type, className: '', toggle: false, label: '默认' })
+    })
+    for (const sub of subs) {
+      addOption(sub.name, sub.icon || item.icon, currentVal === sub.class, () => {
+        dispatch('edge-csm-style', { type, className: sub.class, toggle: true, label: sub.name })
+      })
+    }
+    return true
+  }
+
+  function syncCsmButtons(cfg, edge) {
+    const safeCfg = cfg || DEFAULT_CSM_EDGE_CONFIG
+    lastEdgeConfig = safeCfg
+    lastEdgeObj = edge || null
+    const items = safeCfg.menuItems || []
+    const sig = JSON.stringify(items.map(m => [m.type, m.class, m.name, m.icon, (safeCfg.subMenuItems?.[m.type] || []).length]))
+    if (sig !== csmConfigSig) {
+      csmConfigSig = sig
+      csmButtons.clear()
+      clearChildren(csmWrap)
+      for (const m of items) {
+        const subs = safeCfg.subMenuItems?.[m.type] || []
+        const hasSub = subs.length > 0
+        const btn = append(csmWrap, 'rc-btn rc-csm-btn' + (hasSub ? ' rc-has-flyout' : ''), null, 'button')
+        btn.type = 'button'
+        btn.dataset.csmType = m.type
+        btn.append(icon(doc, resolveGlyphName(m.icon, 'edge-curve'), 17))
+        if (hasSub) {
+          btn.setAttribute('aria-haspopup', 'menu')
+          btn.setAttribute('aria-expanded', 'false')
+          append(btn, 'rc-flyout-caret', null, 'span')
+        }
+        btn.onclick = () => {
+          const curSubs = (lastEdgeConfig.subMenuItems?.[m.type]) || []
+          if (curSubs.length) {
+            if (open === 'csm' && csmOpenType === m.type) {
+              toggle('')
+            } else {
+              csmAnchor = btn
+              csmOpenType = m.type
+              if (renderCsmPopover(m.type)) {
+                open = ''
+                toggle('csm')
+              }
+            }
+          } else {
+            toggle('')
+            dispatch('edge-csm-style', { type: m.type, className: m.class, toggle: true, label: m.name })
+          }
+        }
+        btn.oncontextmenu = ev => {
+          ev.preventDefault()
+          ev.stopPropagation()
+          toggle('')
+          dispatch('edge-csm-style', { type: m.type, className: '', toggle: false, label: '默认' })
+        }
+        csmButtons.set(m.type, btn)
+      }
+    }
+    if (!edge) return
+    for (const m of items) {
+      const btn = csmButtons.get(m.type)
+      if (!btn) continue
+      const subs = safeCfg.subMenuItems?.[m.type] || []
+      const currentVal = edgeAttrValue(edge, m.type)
+      const activeSub = subs.find(sub => sub.class === currentVal)
+      const glyphName = resolveGlyphName(activeSub?.icon || m.icon, 'edge-curve')
+      if (btn.dataset.csmGlyph !== glyphName) {
+        btn.dataset.csmGlyph = glyphName
+        swapButtonGlyph(btn, glyphName)
+      }
+      const activeLabel = activeSub ? activeSub.name : (currentVal ? m.name : '默认')
+      const tip = `${m.name}：${activeLabel}（左键切换，右键恢复默认）`
+      if (btn.title !== tip) {
+        btn.title = tip
+        btn.setAttribute('aria-label', tip)
+      }
+      btn.setAttribute('aria-pressed', String(Boolean(currentVal)))
+      if (subs.length) btn.setAttribute('aria-expanded', String(open === 'csm' && csmOpenType === m.type))
+    }
+    if (open === 'csm' && csmOpenType) renderCsmPopover(csmOpenType)
+  }
 
   function swapButtonGlyph(btn, glyphName) {
     if (!btn || !glyphs[glyphName]) return
@@ -532,6 +708,9 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       positionFlyout(connectorsPanel, refs.get('connector-tool'), 332, 160, false)
     } else if (open === 'brushes') {
       positionFlyout(brushPop, refs.get('pen'), 196, 76, false)
+    } else if (open === 'csm') {
+      const anchor = (csmAnchor && !csmAnchor.closest?.('[hidden]') ? csmAnchor : null) || choice
+      positionFlyout(csmPop, anchor, 168, 220, true)
     }
   }
 
@@ -545,6 +724,11 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     if(name==='history'&&!historyUi)return
     open = name === open ? '' : name
     for(const [key,p] of Object.entries(panes)) { p.hidden = key !== open; pressed(key, key === open) }
+    if (open !== 'csm') {
+      csmOpenType = ''
+      csmAnchor = null
+      for (const btn of csmButtons.values()) btn.setAttribute('aria-expanded', 'false')
+    }
     if (open) positionOpenFlyout()
     else paletteAnchor = null
     const expanded=open==='arrange'
@@ -588,6 +772,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     b.onclick=()=>{
       if (key==='arrange'||key==='settings'||key==='history') toggle(key)
       else if (key==='shapes-close'||key==='conn-close'||key==='close'||key==='tips-close') toggle('')
+      else if (key==='brush-banner-exit') dispatch('color-brush')
       else if (key==='mode-canvas') dispatch('mindmap-toggle', false)
       else if (key==='mode-mindmap') dispatch('mindmap-toggle', true)
       else if (key==='shape-tool') {
@@ -609,9 +794,8 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       }
       else if(key==='drag-out') { /* 按住拖动通过 pointerdown 发起宿主拖拽 */ }
       else if(key==='choice-color'){ paletteAnchor=b; dispatch('palette') }
+      else if(key==='ai-menu'){ dispatch('ai-menu', b) }
       else if(key==='palette'){ paletteAnchor=b; dispatch('palette') }
-      else if(key.startsWith('edge-shape-')) dispatch('edge-shape',key.slice(11))
-      else if(key==='edge-dash') dispatch('edge-dash')
       else if(key.startsWith('menu-'))dispatch(key.slice(5))
       else if(key.startsWith('brush-')) dispatch(key.slice(6))
       else dispatch(key)
@@ -623,6 +807,18 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     closeArrange,
     history: historyUi,
     arrangeOptions:arrangement.values,
+    aiButton: () => aiTrigger,
+    setAiStatus(state) {
+      if (!aiBanner) return
+      const active = Boolean(state?.active)
+      aiBanner.hidden = !active
+      if (!active) return
+      aiBannerTitle.textContent = state.title || 'AI 生成中'
+      aiBannerModel.textContent = state.model || ''
+      aiBannerModel.hidden = !state.model
+      aiBannerDetail.textContent = state.detail || ''
+      aiBannerDetail.hidden = !state.detail
+    },
     place(s,view){
       current=s
       arrangement.track(s)
@@ -683,6 +879,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       modeCanvasBtn.setAttribute('aria-selected', String(!mmOn))
       modeMindmapBtn.setAttribute('aria-selected', String(mmOn))
       mmBar.hidden = !mmOn
+      brushBanner.hidden = !s.colorBrush
       root.classList.toggle('rc-mindmap-mode', mmOn)
       root.classList.toggle('rc-color-brush-mode', Boolean(s.colorBrush))
       if (mmOn) {
@@ -720,6 +917,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       refs.get('undo').disabled=!s.undo
       refs.get('redo').disabled=!s.redo
       choice.hidden=!s.selection || s.editing
+      if (choice.hidden && open === 'csm') toggle('')
       arrangeTrigger.hidden=!canArrange(s)
       arrangement.update(s)
       placement.invalidate()
@@ -729,6 +927,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       if(groupBtn.title!==groupTitle){groupBtn.title=groupTitle;groupBtn.setAttribute('aria-label',groupTitle)}
       refs.get('ungroup').hidden=!s.canUngroupSelection
       if (dragOutBtn) dragOutBtn.hidden = !(s.selectedNodes > 0 && !s.edge)
+      if (aiTrigger) aiTrigger.hidden = !s.hasAiActions
       const foldGroupBtn=refs.get('fold-group')
       foldGroupBtn.hidden=!s.canFoldGroup
       if(s.canFoldGroup){
@@ -743,28 +942,9 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       for(const key of ['front','back','duplicate']) refs.get(key).hidden=Boolean(s.edge)
       const attachment=s.target?.runeEmbed || /\.pdf(?:[#?]|$)/i.test(s.target?.file||'')
       refs.get('edit').hidden=!(s.canEdit || s.selection===1 && attachment)
-      const edgeShapes=['curve','straight','elbow','wavy']
-      const curEdgeShape=s.edgeStyle?.shape||'curve'
-      const curEdgeDash=s.edgeStyle?.dash||'solid'
-      for(const sh of edgeShapes){
-        const k='edge-shape-'+sh
-        refs.get(k).hidden=!s.edge
-        pressed(k, Boolean(s.edge&&curEdgeShape===sh))
-      }
-      const dashBtn=refs.get('edge-dash')
-      dashBtn.hidden=!s.edge
-      if(s.edge){
-        const dashGlyph='edge-dash-'+curEdgeDash
-        if(dashBtn.dataset.dashGlyph!==dashGlyph){
-          dashBtn.dataset.dashGlyph=dashGlyph
-          swapButtonGlyph(dashBtn,dashGlyph)
-        }
-        const dashNames={solid:'实线',dashed:'虚线',dotted:'点线'}
-        const dashTip='线型：'+(dashNames[curEdgeDash]||'实线')+'（点击切换）'
-        dashBtn.title=dashTip
-        dashBtn.setAttribute('aria-label',dashTip)
-        pressed('edge-dash',curEdgeDash!=='solid')
-      }
+      csmWrap.hidden=!s.edge
+      syncCsmButtons(s.edgeMenuConfig, s.edge)
+      if (!s.edge && open === 'csm') toggle('')
       for(const key of ['start','end']) refs.get(key).hidden=!s.edge
       pressed('start',s.edge?.fromEnd==='arrow')
       pressed('end',s.edge && s.edge.toEnd!=='none')

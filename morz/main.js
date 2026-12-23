@@ -4,6 +4,7 @@ import { normalizePreferences } from "../web/preferences.js";
 import { mount } from "../web/studio.js";
 import { hostGlobal } from "../web/timers.js";
 import { showContextMenu } from "../web/ui/context-menu.js";
+import { createMorzCanvasAi, resolveMorzAi } from "./ai.js";
 import { createMorzAutosave } from "./autosave.js";
 import { setMorzContext, tr } from "./context.js";
 import { createMorzHistory } from "./history.js";
@@ -200,6 +201,7 @@ class MorzCanvasInstance {
     this.core = null;
     this.document = null;
     this.studio = null;
+    this.ai = null;
     this.root = null;
     this.problem = null;
     this.auto = createMorzAutosave(this.ctx, this);
@@ -820,6 +822,17 @@ class MorzCanvasInstance {
         }
         return this.document.importFiles(files, (err) => this.report(err));
       },
+      saveScreenshot: async (blob, suggestedName) => {
+        if (!this.isReady()) {
+          throw new Error(tr(this.ctx, "load.wait", "Please wait until the canvas finishes loading", "请等待画布加载完成"));
+        }
+        const name = suggestedName || `canvas-shot-${Date.now()}.png`;
+        const file = typeof File === "function"
+          ? new File([blob], name, { type: "image/png" })
+          : { name, type: "image/png", size: blob.size, arrayBuffer: () => blob.arrayBuffer() };
+        const items = await this.document.importFiles([file], (err) => this.report(err));
+        return items[0]?.file ?? null;
+      },
       onManualSave: () => {
         this.auto.reset();
         if (this.studio?.isDirty?.()) this.auto.changed();
@@ -862,6 +875,10 @@ class MorzCanvasInstance {
       },
       notice: (message, isError = false) => this.notify(message, isError),
     };
+    if (resolveMorzAi(this.ctx)) {
+      this.ai = createMorzCanvasAi(this.ctx, { viewSignal: this.menuAbort.signal });
+      host.ai = this.ai;
+    }
     host.openNested = createMorzNestedHost(this.ctx, this, host);
     return host;
   }
@@ -869,6 +886,8 @@ class MorzCanvasInstance {
   async destroy() {
     if (this.closed) return;
     this.closed = true;
+    this.ai?.dispose?.();
+    this.ai = null;
     this.auto.destroy();
     if (this.reloadTimer !== undefined) {
       this.ctx.timers?.clear?.(this.reloadTimer);
@@ -1386,6 +1405,26 @@ class MorzPluginRuntime {
         name: t(`cmd.${id}`, en, zh),
         enabled: hasActiveCanvas,
         run: safeRun(() => this.activeInstance()?.studio?.action?.(id)),
+      });
+    }
+
+    const hasAi = () => Boolean(resolveMorzAi(this.ctx));
+    const canRunAi = () => hasAi() && hasActiveCanvas();
+    const aiCommands = [
+      ["ai-expand", "expand", "AI: Expand Child Branches", "AI：扩展选中卡片子节点"],
+      ["ai-summarize", "summarize", "AI: Summarize Selection", "AI：总结所选卡片或群组"],
+      ["ai-mindmap", "generate-mindmap", "AI: Generate MindMap from Topic", "AI：按主题生成画布脑图"],
+      ["ai-mindmap-notes", "generate-mindmap-notes", "AI: Generate MindMap with Vault Notes", "AI：结合库内笔记生成脑图"],
+      ["ai-mermaid", "mermaid", "AI: Generate Mermaid Diagram", "AI：生成 Mermaid 图表卡片"],
+      ["ai-polish", "polish", "AI: Polish or Ask about Card", "AI：润色或提问当前卡片"],
+    ];
+    for (const [id, actionKey, en, zh] of aiCommands) {
+      addCmd({
+        id,
+        name: t(`cmd.${id}`, en, zh),
+        visible: hasAi,
+        enabled: canRunAi,
+        run: safeRun(() => this.activeInstance()?.studio?.action?.("ai-run", actionKey)),
       });
     }
 

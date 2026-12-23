@@ -379,29 +379,40 @@ test('连线上直接双击原地编辑标签，并可切换曲线/直线/折线
   win.flush()
   assert.equal(studio.serialize().edges[0].label, '核心依赖')
 
-  // 3) 选中连线后通过悬浮条切换折线、波浪线、直线与虚线/点线
-  const elbowBtn = all().find(el => el.dataset?.action === 'edge-shape-elbow')
-  const wavyBtn = all().find(el => el.dataset?.action === 'edge-shape-wavy')
-  const curveBtn = all().find(el => el.dataset?.action === 'edge-shape-curve')
-  const dashBtn = all().find(el => el.dataset?.action === 'edge-dash')
-  assert.equal(elbowBtn.hidden, false)
-  assert.equal(wavyBtn.hidden, false)
+  // 3) 选中连线后通过 CSM 动态分组下拉菜单切换折线、波浪线、直线与虚线/点线/粗细
+  const typeBtn = all().find(el => el.dataset?.csmType === 'lineType')
+  const styleBtn = all().find(el => el.dataset?.csmType === 'lineStyle')
+  const thickBtn = all().find(el => el.dataset?.csmType === 'lineThickness')
+  assert.ok(typeBtn && styleBtn && thickBtn, '应渲染 Canvas Style Menu 三个连线分组按钮')
 
-  elbowBtn.onclick()
-  win.flush()
-  assert.deepEqual(studio.serialize().edges[0].runeStyle, { shape: 'elbow' })
+  const pickCsmOption = (groupBtn, label) => {
+    groupBtn.onclick()
+    win.flush()
+    const opt = all().find(el =>
+      String(el.className || '').split(/\s+/).includes('rc-csm-option') &&
+      (el.textContent === label || (el.children || []).some(c => c.textContent === label))
+    )
+    assert.ok(opt, `应找到 CSM 子项：${label}`)
+    opt.onclick()
+    win.flush()
+  }
 
-  wavyBtn.onclick()
-  win.flush()
-  assert.deepEqual(studio.serialize().edges[0].runeStyle, { shape: 'wavy' })
+  pickCsmOption(typeBtn, '折线')
+  assert.equal(studio.serialize().edges[0].lineType, 'cs-line-elbow')
+  assert.equal(studio.serialize().edges[0].runeStyle, undefined)
 
-  dashBtn.onclick()
-  win.flush()
-  assert.deepEqual(studio.serialize().edges[0].runeStyle, { shape: 'wavy', dash: 'dashed' })
-  const wirePath = all().find(el => el.tagName === 'PATH' && String(el.attrs?.class || '').includes('rc-native-wire'))
+  pickCsmOption(typeBtn, '波浪线')
+  assert.equal(studio.serialize().edges[0].lineType, 'cs-line-wavy')
+
+  pickCsmOption(styleBtn, '虚线')
+  assert.equal(studio.serialize().edges[0].lineStyle, 'cs-line-dashed')
+  const wirePath = all().find(el => el.tagName === 'PATH' && String(el.attrs?.class || '').includes('canvas-display-path'))
   assert.ok(wirePath?.attrs?.['stroke-dasharray'], '虚线应输出 stroke-dasharray')
 
-  // createRuneFrame 对带 runeStyle 的连线应跳过底层贝塞尔绘制，防止与 SVG 叠影
+  pickCsmOption(thickBtn, '特粗')
+  assert.equal(studio.serialize().edges[0].lineThickness, 'cs-line-thicker')
+
+  // createRuneFrame 对带 CSM 自定义样式的连线应跳过底层贝塞尔绘制，防止与 SVG 叠影
   const frame = createRuneFrame({
     w: 1000,
     h: 600,
@@ -414,17 +425,19 @@ test('连线上直接双击原地编辑标签，并可切换曲线/直线/折线
   }, { getCurve: () => base })
   assert.equal(frame.edges.length, 0, '自定义形状/线型连线不应提交到 Rune 贝塞尔底层')
 
-  // 切回默认曲线 + 实线后，干净删除 runeStyle 扩展字段
-  curveBtn.onclick()
-  dashBtn.onclick() // dotted
-  dashBtn.onclick() // solid
+  // 右键各分组按钮可一键清除恢复默认
+  typeBtn.oncontextmenu({ preventDefault() {}, stopPropagation() {} })
+  styleBtn.oncontextmenu({ preventDefault() {}, stopPropagation() {} })
+  thickBtn.oncontextmenu({ preventDefault() {}, stopPropagation() {} })
   win.flush()
-  assert.equal(studio.serialize().edges[0].runeStyle, undefined)
+  assert.equal(studio.serialize().edges[0].lineType, undefined)
+  assert.equal(studio.serialize().edges[0].lineStyle, undefined)
+  assert.equal(studio.serialize().edges[0].lineThickness, undefined)
 
-  // Ctrl+Z 撤销一步应回到 dotted
+  // Ctrl+Z 撤销一步应回到特粗
   studio.action('undo')
   win.flush()
-  assert.deepEqual(studio.serialize().edges[0].runeStyle, { dash: 'dotted' })
+  assert.equal(studio.serialize().edges[0].lineThickness, 'cs-line-thicker')
 
   studio.destroy()
 })

@@ -167,6 +167,88 @@ fn moved(node: &Node) -> bool {
     element(node).is_none_or(|v| shapes::bbox(v) != geometry(node))
 }
 
+fn explicit_edge_style(e: &Edge) -> (Option<&'static str>, Option<&'static str>, Option<f64>) {
+    let rs = e.extra.get("runeStyle");
+    let shape = e
+        .extra
+        .get("lineType")
+        .and_then(Value::as_str)
+        .or_else(|| rs.and_then(|v| v.get("shape")).and_then(Value::as_str))
+        .and_then(|s| match s {
+            "straight" | "cs-line-straight" => Some("straight"),
+            "elbow" | "cs-line-elbow" => Some("elbow"),
+            "wavy" | "cs-line-wavy" => Some("wavy"),
+            "curve" => Some("curve"),
+            _ => None,
+        });
+    let dash = e
+        .extra
+        .get("lineStyle")
+        .and_then(Value::as_str)
+        .or_else(|| rs.and_then(|v| v.get("dash")).and_then(Value::as_str))
+        .and_then(|s| match s {
+            "dashed" | "cs-line-dashed" | "dashed-round" | "cs-line-dashed-round"
+            | "dotted-line" | "cs-line-dotted-line" => Some("dashed"),
+            "dotted" | "cs-line-dotted" => Some("dotted"),
+            "solid" => Some("solid"),
+            _ => None,
+        });
+    let width = e
+        .extra
+        .get("lineThickness")
+        .and_then(Value::as_str)
+        .and_then(|s| match s {
+            "thick" | "cs-line-thick" => Some(3.0),
+            "thicker" | "cs-line-thicker" => Some(4.5),
+            _ => None,
+        });
+    (shape, dash, width)
+}
+
+fn wavy_arrow_points(dx: f64, dy: f64) -> Vec<[f64; 2]> {
+    let total = dx.hypot(dy);
+    if total < 12.0 {
+        return vec![[0., 0.], [dx, dy]];
+    }
+    let steps = ((total / 10.0).ceil() as usize).clamp(8, 64);
+    let tx = dx / total;
+    let ty = dy / total;
+    let wavelength = 24.0;
+    let amp = 5.0;
+    let lead = (total * 0.2).min(16.0);
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let s = total * i as f64 / steps as f64;
+        let edge_dist = s.min(total - s);
+        let env = if edge_dist < lead {
+            (std::f64::consts::FRAC_PI_2 * edge_dist / lead).sin()
+        } else {
+            1.0
+        };
+        let off = amp * env * (std::f64::consts::TAU * s / wavelength).sin();
+        pts.push([tx * s - ty * off, ty * s + tx * off]);
+    }
+    pts[0] = [0., 0.];
+    pts[steps] = [dx, dy];
+    pts
+}
+
+fn elbow_arrow_points(a: Side, b: Side, dx: f64, dy: f64) -> Vec<[f64; 2]> {
+    let horiz_a = matches!(a, Side::Left | Side::Right);
+    let horiz_b = matches!(b, Side::Left | Side::Right);
+    if horiz_a && horiz_b {
+        let mx = dx * 0.5;
+        vec![[0., 0.], [mx, 0.], [mx, dy], [dx, dy]]
+    } else if !horiz_a && !horiz_b {
+        let my = dy * 0.5;
+        vec![[0., 0.], [0., my], [dx, my], [dx, dy]]
+    } else if horiz_a {
+        vec![[0., 0.], [dx, 0.], [dx, dy]]
+    } else {
+        vec![[0., 0.], [0., dy], [dx, dy]]
+    }
+}
+
 fn arrow_element(e: &Edge, key: &str, from: &Node, to: &Node, origin: Option<&Value>) -> Value {
     let a = e.from_side.unwrap_or_else(|| towards(from, to));
     let b = e.to_side.unwrap_or_else(|| {
@@ -253,6 +335,58 @@ fn arrow_element(e: &Edge, key: &str, from: &Node, to: &Node, origin: Option<&Va
     }
     if raw.is_none() {
         v["elbowed"] = json!(false);
+    }
+    // 将 Canvas Style Menu (`lineType`/`lineStyle`/`lineThickness`) 与旧版 `runeStyle` 投影为原生 Excalidraw 属性。
+    let (style_shape, style_dash, style_width) = explicit_edge_style(e);
+    if let Some(shape) = style_shape {
+        match shape {
+            "elbow" => {
+                v["elbowed"] = json!(true);
+                v["roundness"] = Value::Null;
+                if raw.is_none() || shapes::points(&v).len() <= 2 {
+                    let pts = elbow_arrow_points(a, b, tx - x, ty - y);
+                    let [_, _, w, h] = shapes::span(&pts);
+                    v["x"] = json!(x);
+                    v["y"] = json!(y);
+                    v["width"] = json!(w);
+                    v["height"] = json!(h);
+                    v["points"] = json!(pts);
+                }
+            }
+            "straight" => {
+                v["elbowed"] = json!(false);
+                v["roundness"] = Value::Null;
+                if raw.is_none() {
+                    let pts = vec![[0., 0.], [tx - x, ty - y]];
+                    let [_, _, w, h] = shapes::span(&pts);
+                    v["x"] = json!(x);
+                    v["y"] = json!(y);
+                    v["width"] = json!(w);
+                    v["height"] = json!(h);
+                    v["points"] = json!(pts);
+                }
+            }
+            "wavy" => {
+                v["elbowed"] = json!(false);
+                v["roundness"] = json!({"type": 2});
+                if raw.is_none() || shapes::points(&v).len() <= 2 {
+                    let pts = wavy_arrow_points(tx - x, ty - y);
+                    let [_, _, w, h] = shapes::span(&pts);
+                    v["x"] = json!(x);
+                    v["y"] = json!(y);
+                    v["width"] = json!(w);
+                    v["height"] = json!(h);
+                    v["points"] = json!(pts);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(dash) = style_dash {
+        v["strokeStyle"] = json!(dash);
+    }
+    if let Some(sw) = style_width {
+        v["strokeWidth"] = json!(sw);
     }
     let (prev_from, prev_to) = import::ends(&v);
     if raw.is_none() || prev_from != e.from_end() {
@@ -352,11 +486,20 @@ impl Scene {
                 l
             } else {
                 let [x, y] = center(&v);
-                let width = (s.chars().count().max(1) as f64 * 14.).min(320.);
+                let line_count = s.lines().count().max(1);
+                let max_chars = s
+                    .lines()
+                    .map(|line| line.chars().count())
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
+                let container_w = num(&v["width"], 240.).max(40.);
+                let width = (max_chars as f64 * 14.).min((container_w - 16.).max(48.).min(360.));
+                let height = (line_count as f64 * 23.).max(24.);
                 let mut l = base(
                     &key,
                     "text",
-                    [x - width * 0.5, y - 12., width, 24.],
+                    [x - width * 0.5, y - height * 0.5, width, height],
                     DEFAULT,
                 );
                 as_text(&mut l, s, Some(id(&v)));
@@ -554,7 +697,7 @@ pub(crate) fn scene_json(
                 if matches!(
                     kind(&v),
                     "rectangle" | "stickynote" | "diamond" | "ellipse" | "arrow" | "line"
-                ) && (!text.is_empty() || bound_text(n).is_some()) =>
+                ) && !text.is_empty() =>
             {
                 Some(text.as_str())
             }

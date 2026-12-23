@@ -194,7 +194,7 @@ test('移动、切页、按键、滚轮、失焦和触屏不会留下悬浮层',
 })
 
 test('Obsidian 保留辅助名称，播放按钮改变标签时不恢复过期文字', () => {
-  const {root, win, tip, tick, add} = setup(true)
+  const {root, doc, win, tip, tick, add} = setup(true)
   const b = add('播放')
   root.emit('pointerover', b)
   tick(300)
@@ -212,6 +212,17 @@ test('Obsidian 保留辅助名称，播放按钮改变标签时不恢复过期�
   assert.equal(b.attrs['aria-label'], '暂停')
   assert.ok(!b.hasAttribute('aria-labelledby'))
   assert.ok(!root.contains(alias))
+
+  // Obsidian 下悬停在带 aria-label 的非控件容器空白处也应暂转 aria-labelledby，避免弹出原生 tooltip
+  const toolbar = doc.createElement('div')
+  toolbar.setAttribute('aria-label', '画布创作工具')
+  root.append(toolbar)
+  root.emit('pointerover', toolbar)
+  assert.ok(!toolbar.hasAttribute('aria-label'))
+  assert.ok(toolbar.hasAttribute('aria-labelledby'))
+  root.emit('pointerleave', root)
+  assert.equal(toolbar.attrs['aria-label'], '画布创作工具')
+  assert.ok(!toolbar.hasAttribute('aria-labelledby'))
 })
 
 test('隐藏或移除目标取消提示，销毁时还原控件并释放所有监听器和定时器', () => {

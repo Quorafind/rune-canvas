@@ -1,8 +1,10 @@
-// 连线路径形状与线型工具：统一曲线、直线、正交折线与波浪线的几何计算、箭头朝向和中点采样。
+// 连线路径形状、线型与粗细工具：统一兼容 Canvas Style Menu (`lineType`/`lineStyle`/`lineThickness`) 与旧版 `runeStyle`。
 import { clamp, dist, normals } from './geometry.js'
+import { edgeAttrValue } from '../edge-style-menu.js'
 
 export const EDGE_SHAPES = Object.freeze(['curve', 'straight', 'elbow', 'wavy'])
-export const EDGE_DASHES = Object.freeze(['solid', 'dashed', 'dotted'])
+export const EDGE_DASHES = Object.freeze(['solid', 'dashed', 'dashed-round', 'dotted', 'dotted-line'])
+export const EDGE_THICKNESSES = Object.freeze(['normal', 'thick', 'thicker'])
 
 export const EDGE_SHAPE_LABELS = Object.freeze({
   curve: '曲线',
@@ -14,25 +16,82 @@ export const EDGE_SHAPE_LABELS = Object.freeze({
 export const EDGE_DASH_LABELS = Object.freeze({
   solid: '实线',
   dashed: '虚线',
+  'dashed-round': '圆头虚线',
   dotted: '点线',
+  'dotted-line': '点划线',
 })
 
+export const EDGE_THICKNESS_LABELS = Object.freeze({
+  normal: '标准',
+  thick: '加粗',
+  thicker: '特粗',
+})
+
+const SHAPE_FROM_CLASS = {
+  curve: 'curve',
+  straight: 'straight',
+  'cs-line-straight': 'straight',
+  elbow: 'elbow',
+  'cs-line-elbow': 'elbow',
+  wavy: 'wavy',
+  'cs-line-wavy': 'wavy',
+}
+
+const DASH_FROM_CLASS = {
+  solid: 'solid',
+  dashed: 'dashed',
+  'cs-line-dashed': 'dashed',
+  'dashed-round': 'dashed-round',
+  'cs-line-dashed-round': 'dashed-round',
+  dotted: 'dotted',
+  'cs-line-dotted': 'dotted',
+  'dotted-line': 'dotted-line',
+  'cs-line-dotted-line': 'dotted-line',
+}
+
+const THICKNESS_FROM_CLASS = {
+  normal: 'normal',
+  thick: 'thick',
+  'cs-line-thick': 'thick',
+  thicker: 'thicker',
+  'cs-line-thicker': 'thicker',
+}
+
 export function edgeStyleOf(edge) {
-  const rs = edge?.runeStyle
   const raw = edge?.excalidraw
-  let shape = 'curve'
-  if (typeof rs?.shape === 'string' && EDGE_SHAPES.includes(rs.shape)) {
-    shape = rs.shape
-  } else if (raw?.elbowed) {
-    shape = 'elbow'
+  const lineType = edgeAttrValue(edge, 'lineType')
+  const lineStyle = edgeAttrValue(edge, 'lineStyle')
+  const lineThickness = edgeAttrValue(edge, 'lineThickness')
+
+  let shape = SHAPE_FROM_CLASS[lineType] || 'curve'
+  if (!lineType && raw?.elbowed) shape = 'elbow'
+
+  let dash = DASH_FROM_CLASS[lineStyle] || 'solid'
+  if (!lineStyle && typeof raw?.strokeStyle === 'string' && DASH_FROM_CLASS[raw.strokeStyle]) {
+    dash = DASH_FROM_CLASS[raw.strokeStyle]
   }
-  let dash = 'solid'
-  if (typeof rs?.dash === 'string' && EDGE_DASHES.includes(rs.dash)) {
-    dash = rs.dash
-  } else if (typeof raw?.strokeStyle === 'string' && EDGE_DASHES.includes(raw.strokeStyle)) {
-    dash = raw.strokeStyle
+
+  let thickness = THICKNESS_FROM_CLASS[lineThickness] || 'normal'
+  if (!lineThickness && Number.isFinite(raw?.strokeWidth)) {
+    if (raw.strokeWidth >= 4) thickness = 'thicker'
+    else if (raw.strokeWidth >= 2.8) thickness = 'thick'
   }
-  return { shape, dash }
+
+  return { shape, dash, thickness }
+}
+
+export function edgeDashArray(dash, scale = 1) {
+  if (dash === 'dashed') return `${10 * scale} ${6 * scale}`
+  if (dash === 'dashed-round') return `${15 * scale} ${9 * scale}`
+  if (dash === 'dotted') return `${1.4 * scale} ${5 * scale}`
+  if (dash === 'dotted-line') return `${18 * scale} ${5 * scale} ${3 * scale} ${5 * scale}`
+  return null
+}
+
+export function edgeWidthMultiplier(thickness) {
+  if (thickness === 'thicker') return 3.1
+  if (thickness === 'thick') return 2.1
+  return 1
 }
 
 export function normalizeEdgeStyle(style) {
@@ -46,8 +105,8 @@ export function normalizeEdgeStyle(style) {
 }
 
 export function hasCustomEdgeStyle(edge) {
-  const { shape, dash } = edgeStyleOf(edge)
-  if (shape !== 'curve' || dash !== 'solid') return true
+  const { shape, dash, thickness } = edgeStyleOf(edge)
+  if (shape !== 'curve' || dash !== 'solid' || thickness !== 'normal') return true
   const raw = edge?.excalidraw
   if (!raw) return false
   return Boolean(
@@ -245,12 +304,12 @@ export function arrowPointsFromDir(tip, dx, dy, size) {
  * 箭头朝向 `[dx, dy]` 指向连线内部（从端点回退到箭头底边的单位向量）。
  */
 export function buildEdgeGeometry(b, edge) {
-  const { shape, dash } = edgeStyleOf(edge)
+  const { shape, dash, thickness } = edgeStyleOf(edge)
   const raw = edge?.excalidraw
   const startNormal = normals[b.start]
   const endNormal = normals[b.end]
 
-  // 1) 若用户显式设置了 runeStyle.shape（非 curve），优先按 runeStyle 渲染
+  // 1) 若用户显式设置了 lineType / runeStyle.shape（非 curve），优先按显式形状渲染
   if (shape === 'straight') {
     const dx = b.q.x - b.p.x, dy = b.q.y - b.p.y
     const len = Math.hypot(dx, dy)
@@ -263,6 +322,7 @@ export function buildEdgeGeometry(b, edge) {
       endDir,
       shape,
       dash,
+      thickness,
       custom: true,
     }
   }
@@ -277,6 +337,7 @@ export function buildEdgeGeometry(b, edge) {
       endDir: [b1[0] - b.q.x, b1[1] - b.q.y],
       shape,
       dash,
+      thickness,
       custom: true,
     }
   }
@@ -290,6 +351,7 @@ export function buildEdgeGeometry(b, edge) {
       endDir: endNormal,
       shape,
       dash,
+      thickness,
       custom: true,
     }
   }
@@ -317,6 +379,7 @@ export function buildEdgeGeometry(b, edge) {
         endDir: [worldPts[worldPts.length - 2][0] - b.q.x, worldPts[worldPts.length - 2][1] - b.q.y],
         shape,
         dash,
+        thickness,
         custom: true,
       }
     }
@@ -329,6 +392,7 @@ export function buildEdgeGeometry(b, edge) {
     endDir: endNormal,
     shape,
     dash,
-    custom: dash !== 'solid',
+    thickness,
+    custom: dash !== 'solid' || thickness !== 'normal',
   }
 }

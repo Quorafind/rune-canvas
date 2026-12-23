@@ -90,6 +90,7 @@ jobs:
           tests/autosave.test.mjs
           tests/canvas-kit.test.mjs
           tests/color-themes.test.mjs
+          tests/csm-shape-region.test.mjs
           tests/diagrams.test.mjs
           tests/edit-native-chart.test.mjs
           tests/embedded-editor.test.mjs

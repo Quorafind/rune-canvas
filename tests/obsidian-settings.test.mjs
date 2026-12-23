@@ -28,6 +28,7 @@ class Setting {
   setHeading() { this.heading = true; return this; }
   create(kind, fn) { fn(this.control = new Control(kind)); return this; }
   addText(fn) { return this.create("number", fn); }
+  addTextArea(fn) { return this.create("textarea", fn); }
   addToggle(fn) { return this.create("toggle", fn); }
   addDropdown(fn) { return this.create("dropdown", fn); }
   addButton(fn) { return this.create("button", fn); }
@@ -90,7 +91,7 @@ test("现代设置搜索与旧版渲染提供同样的控件，显示时不写�
     }
   }
   assert.equal(rows.filter((row) => row.heading).length, 6);
-  assert.equal(new Set(keys).size, 31);
+  assert.equal(new Set(keys).size, 33);
   assert(!keys.includes("confirmDiscard"));
   assert.equal(modern.rows.find((row) => row.name === "关闭画布时自动保存").control.value, true);
   assert.deepEqual(modern.rows.map((row) => row.name), rows.filter((row) => !row.heading).map((row) => row.name));
@@ -99,7 +100,7 @@ test("现代设置搜索与旧版渲染提供同样的控件，显示时不写�
   assert.equal(modern.rows.find((row) => row.name === "默认画布格式").control.value, "excalidraw.md");
   assert.match(modern.rows.find((row) => row.name === "保存方式").desc, /未命名.*恢复.*冲突.*录音/);
   tab.display();
-  assert.equal(rows.length, 38);
+  assert.equal(rows.length, 40);
   assert.equal(writes.length, 0);
 });
 

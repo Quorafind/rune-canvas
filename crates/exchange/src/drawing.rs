@@ -70,6 +70,13 @@ pub fn decode(raw: &Value) -> Result<Stroke, String> {
     let opacity = (num(&raw["opacity"], 100.) / 100.).clamp(0., 1.);
     let width = num(&raw["strokeWidth"], 1.) * factor(brush);
     let exact = |v: f64, old: Option<f64>| old.filter(|o| (*o - v).abs() < 1e-10).unwrap_or(v);
+    let group_id = raw["groupIds"]
+        .as_array()
+        .and_then(|arr| arr.iter().find_map(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| stored.as_ref().and_then(|s| s.group_id.clone()));
+    let hidden = stored.as_ref().is_some_and(|s| s.hidden);
     let stroke = Stroke::new(
         id,
         brush,
@@ -77,7 +84,8 @@ pub fn decode(raw: &Value) -> Result<Stroke, String> {
         exact(width, stored.as_ref().map(|s| s.width)),
         exact(opacity, stored.as_ref().map(|s| s.opacity)),
         samples,
-    );
+    )
+    .with_meta(group_id, hidden);
     if stroke.samples.len() != n {
         return Err("笔迹坐标无效".into());
     }
@@ -132,6 +140,16 @@ pub fn encode(stroke: &Stroke, id: &str, original: Option<&Value>) -> Result<Val
     } else {
         "variable"
     });
+    if let Some(gid) = stroke.group_id.as_deref() {
+        let has_gid = raw["groupIds"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(gid)));
+        if !has_gid {
+            raw["groupIds"] = json!([gid]);
+        }
+    } else {
+        raw["groupIds"] = json!([]);
+    }
     if !raw["customData"].is_object() {
         raw["customData"] = json!({});
     }

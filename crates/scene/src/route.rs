@@ -7,6 +7,9 @@ use canvas_schema::Edge;
 use crate::Scene;
 
 pub const EDGE_STYLE_KEY: &str = "runeStyle";
+pub const CSM_LINE_TYPE_KEY: &str = "lineType";
+pub const CSM_LINE_STYLE_KEY: &str = "lineStyle";
+pub const CSM_LINE_THICKNESS_KEY: &str = "lineThickness";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum EdgeShape {
@@ -21,9 +24,9 @@ impl EdgeShape {
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
             "curve" => Some(Self::Curve),
-            "straight" => Some(Self::Straight),
-            "elbow" => Some(Self::Elbow),
-            "wavy" => Some(Self::Wavy),
+            "straight" | "cs-line-straight" => Some(Self::Straight),
+            "elbow" | "cs-line-elbow" => Some(Self::Elbow),
+            "wavy" | "cs-line-wavy" => Some(Self::Wavy),
             _ => None,
         }
     }
@@ -34,6 +37,15 @@ impl EdgeShape {
             Self::Straight => "straight",
             Self::Elbow => "elbow",
             Self::Wavy => "wavy",
+        }
+    }
+
+    pub const fn csm_class(self) -> Option<&'static str> {
+        match self {
+            Self::Curve => None,
+            Self::Straight => Some("cs-line-straight"),
+            Self::Elbow => Some("cs-line-elbow"),
+            Self::Wavy => Some("cs-line-wavy"),
         }
     }
 
@@ -52,15 +64,19 @@ pub enum EdgeDash {
     #[default]
     Solid,
     Dashed,
+    DashedRound,
     Dotted,
+    DottedLine,
 }
 
 impl EdgeDash {
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
             "solid" => Some(Self::Solid),
-            "dashed" => Some(Self::Dashed),
-            "dotted" => Some(Self::Dotted),
+            "dashed" | "cs-line-dashed" => Some(Self::Dashed),
+            "dashed-round" | "cs-line-dashed-round" => Some(Self::DashedRound),
+            "dotted" | "cs-line-dotted" => Some(Self::Dotted),
+            "dotted-line" | "cs-line-dotted-line" => Some(Self::DottedLine),
             _ => None,
         }
     }
@@ -69,7 +85,19 @@ impl EdgeDash {
         match self {
             Self::Solid => "solid",
             Self::Dashed => "dashed",
+            Self::DashedRound => "dashed-round",
             Self::Dotted => "dotted",
+            Self::DottedLine => "dotted-line",
+        }
+    }
+
+    pub const fn csm_class(self) -> Option<&'static str> {
+        match self {
+            Self::Solid => None,
+            Self::Dashed => Some("cs-line-dashed"),
+            Self::DashedRound => Some("cs-line-dashed-round"),
+            Self::Dotted => Some("cs-line-dotted"),
+            Self::DottedLine => Some("cs-line-dotted-line"),
         }
     }
 
@@ -77,15 +105,70 @@ impl EdgeDash {
         match self {
             Self::Solid => "实线",
             Self::Dashed => "虚线",
+            Self::DashedRound => "圆头虚线",
             Self::Dotted => "点线",
+            Self::DottedLine => "点划线",
         }
     }
 
     pub const fn next(self) -> Self {
         match self {
             Self::Solid => Self::Dashed,
-            Self::Dashed => Self::Dotted,
-            Self::Dotted => Self::Solid,
+            Self::Dashed => Self::DashedRound,
+            Self::DashedRound => Self::Dotted,
+            Self::Dotted => Self::DottedLine,
+            Self::DottedLine => Self::Solid,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum EdgeThickness {
+    #[default]
+    Normal,
+    Thick,
+    Thicker,
+}
+
+impl EdgeThickness {
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "normal" => Some(Self::Normal),
+            "thick" | "cs-line-thick" => Some(Self::Thick),
+            "thicker" | "cs-line-thicker" => Some(Self::Thicker),
+            _ => None,
+        }
+    }
+
+    pub const fn csm_class(self) -> Option<&'static str> {
+        match self {
+            Self::Normal => None,
+            Self::Thick => Some("cs-line-thick"),
+            Self::Thicker => Some("cs-line-thicker"),
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "标准",
+            Self::Thick => "加粗",
+            Self::Thicker => "特粗",
+        }
+    }
+
+    pub const fn width_scale(self) -> f32 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Thick => 2.1,
+            Self::Thicker => 3.1,
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Thick,
+            Self::Thick => Self::Thicker,
+            Self::Thicker => Self::Normal,
         }
     }
 }
@@ -94,47 +177,97 @@ impl EdgeDash {
 pub struct EdgeStyle {
     pub shape: EdgeShape,
     pub dash: EdgeDash,
+    pub thickness: EdgeThickness,
 }
 
 impl EdgeStyle {
     pub fn of(edge: &Edge) -> Self {
         let rs = edge.extra.get(EDGE_STYLE_KEY);
         let raw = edge.extra.get("excalidraw");
-        let shape = rs
-            .and_then(|v| v.get("shape"))
+        let shape = edge
+            .extra
+            .get(CSM_LINE_TYPE_KEY)
             .and_then(|v| v.as_str())
             .and_then(EdgeShape::from_code)
+            .or_else(|| {
+                rs.and_then(|v| v.get("shape"))
+                    .and_then(|v| v.as_str())
+                    .and_then(EdgeShape::from_code)
+            })
             .or_else(|| {
                 raw.filter(|v| v["elbowed"] == true)
                     .map(|_| EdgeShape::Elbow)
             })
             .unwrap_or(EdgeShape::Curve);
-        let dash = rs
-            .and_then(|v| v.get("dash"))
+        let dash = edge
+            .extra
+            .get(CSM_LINE_STYLE_KEY)
             .and_then(|v| v.as_str())
             .and_then(EdgeDash::from_code)
+            .or_else(|| {
+                rs.and_then(|v| v.get("dash"))
+                    .and_then(|v| v.as_str())
+                    .and_then(EdgeDash::from_code)
+            })
             .or_else(|| {
                 raw.and_then(|v| v["strokeStyle"].as_str())
                     .and_then(EdgeDash::from_code)
             })
             .unwrap_or(EdgeDash::Solid);
-        Self { shape, dash }
+        let thickness = edge
+            .extra
+            .get(CSM_LINE_THICKNESS_KEY)
+            .and_then(|v| v.as_str())
+            .and_then(EdgeThickness::from_code)
+            .or_else(|| {
+                raw.and_then(|v| v["strokeWidth"].as_f64()).map(|w| {
+                    if w >= 4.0 {
+                        EdgeThickness::Thicker
+                    } else if w >= 2.8 {
+                        EdgeThickness::Thick
+                    } else {
+                        EdgeThickness::Normal
+                    }
+                })
+            })
+            .unwrap_or(EdgeThickness::Normal);
+        Self {
+            shape,
+            dash,
+            thickness,
+        }
     }
 
+    /// 以 Canvas Style Menu 顶层字段写盘（`lineType` / `lineStyle` / `lineThickness`），
+    /// 恢复默认时删除字段并清理旧版冗余 `runeStyle`。
     pub fn write_to(self, edge: &mut Edge) {
-        if self.shape == EdgeShape::Curve && self.dash == EdgeDash::Solid {
-            edge.extra.remove(EDGE_STYLE_KEY);
-            return;
+        edge.extra.remove(EDGE_STYLE_KEY);
+        if let Some(cls) = self.shape.csm_class() {
+            edge.extra
+                .insert(CSM_LINE_TYPE_KEY.into(), serde_json::Value::String(cls.into()));
+        } else {
+            edge.extra.remove(CSM_LINE_TYPE_KEY);
         }
-        let mut obj = serde_json::Map::new();
-        if self.shape != EdgeShape::Curve {
-            obj.insert("shape".into(), serde_json::Value::String(self.shape.code().into()));
+        if let Some(cls) = self.dash.csm_class() {
+            edge.extra
+                .insert(CSM_LINE_STYLE_KEY.into(), serde_json::Value::String(cls.into()));
+        } else {
+            edge.extra.remove(CSM_LINE_STYLE_KEY);
         }
-        if self.dash != EdgeDash::Solid {
-            obj.insert("dash".into(), serde_json::Value::String(self.dash.code().into()));
+        if let Some(cls) = self.thickness.csm_class() {
+            edge.extra.insert(
+                CSM_LINE_THICKNESS_KEY.into(),
+                serde_json::Value::String(cls.into()),
+            );
+        } else {
+            edge.extra.remove(CSM_LINE_THICKNESS_KEY);
         }
-        edge.extra
-            .insert(EDGE_STYLE_KEY.into(), serde_json::Value::Object(obj));
+    }
+
+    pub fn is_default(self) -> bool {
+        self.shape == EdgeShape::Curve
+            && self.dash == EdgeDash::Solid
+            && self.thickness == EdgeThickness::Normal
     }
 }
 
@@ -304,14 +437,20 @@ impl Scene {
         if edge.from_node == edge.to_node || curve.start == curve.end {
             return None;
         }
-        // 优先响应 Rune 自定义连线形状（直线 / 折线 / 波浪线）。
-        if let Some(shape) = edge
+        // 优先响应 Canvas Style Menu (`lineType`) 或旧版 `runeStyle` 显式连线形状（直线 / 折线 / 波浪线）。
+        let explicit_shape = edge
             .extra
-            .get(EDGE_STYLE_KEY)
-            .and_then(|v| v.get("shape"))
+            .get(CSM_LINE_TYPE_KEY)
             .and_then(|v| v.as_str())
             .and_then(EdgeShape::from_code)
-        {
+            .or_else(|| {
+                edge.extra
+                    .get(EDGE_STYLE_KEY)
+                    .and_then(|v| v.get("shape"))
+                    .and_then(|v| v.as_str())
+                    .and_then(EdgeShape::from_code)
+            });
+        if let Some(shape) = explicit_shape {
             return match shape {
                 EdgeShape::Curve => None,
                 EdgeShape::Straight => Some(vec![curve.start, curve.end]),

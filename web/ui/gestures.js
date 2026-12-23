@@ -520,10 +520,22 @@ export function installGestures(s, view, api, signal) {
     if(cardFoldBtn&&e.button===0&&!s.locked){
       e.preventDefault();e.stopPropagation?.()
       blankTap=null
+      guard={here:screen(e),time:e.timeStamp,type:pType}
       stage.focus({preventScroll:true})
       view.blur()
       api.hideMenu()
       api.toggleCardFold?.(cardFoldBtn.dataset.cardFold)
+      return
+    }
+    const foldBtn=e.target?.closest?.('[data-fold]')
+    if(foldBtn&&e.button===0&&!s.locked){
+      e.preventDefault();e.stopPropagation?.()
+      blankTap=null
+      guard={here:screen(e),time:e.timeStamp,type:pType}
+      stage.focus({preventScroll:true})
+      view.blur()
+      api.hideMenu()
+      api.fold(foldBtn.dataset.fold)
       return
     }
     if(interactive(e.target)||s.locked||s.gesture&&pType!=='touch'){
@@ -633,7 +645,9 @@ export function installGestures(s, view, api, signal) {
       const edgeId=e.target.closest('[data-edge]').dataset.edge
       if(s.colorBrush&&s.tool==='select'&&e.button===0){
         api.brushTarget?.(null,edgeId)
-        g.kind='noop'
+        g.kind='edge'
+        g.edgeId=edgeId
+        g.brushed=true
       }else{
         api.clear();s.edge=edgeId
         g.kind='edge'
@@ -655,9 +669,7 @@ export function installGestures(s, view, api, signal) {
       const id=st??node?.id, selection=st==null?s.selected:s.selectedInk
       const hitInkIds=st!=null?inkGroupIds(st):[]
       s.edge=null
-      if(e.target.closest('[data-fold]')){
-        g.kind='fold';api.fold(e.target.closest('[data-fold]').dataset.fold)
-      } else if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.button===0&&s.tool==='select'&&!s.space&&st==null&&node){
+      if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.button===0&&s.tool==='select'&&!s.space&&st==null&&node){
         const extracted=api.probeNestedCard?.(node.id,e.clientX,e.clientY)
         if(extracted){
           s.altHover=null
@@ -679,7 +691,7 @@ export function installGestures(s, view, api, signal) {
         }
       } else if(id!=null&&st==null&&node&&s.colorBrush&&s.tool==='select'&&e.button===0){
         api.brushTarget?.(node,null)
-        g.kind='noop'
+        g.kind='brush-node'
       } else if(id!=null&&isTouch&&!selection.has(id)){
         // 移动端防误拖策略：未选中卡片快速划过=平移画布；短按=选中；长按 260ms 武装后可拖动（子画布内卡牌支持直接拖出）；持续长按 540ms 出上下文菜单。
         Object.assign(g,{kind:'touch-node',targetId:id,targetNode:node,targetStroke:st,armed:false,extracted:null,targetEl:e.target})
@@ -760,10 +772,13 @@ export function installGestures(s, view, api, signal) {
             api.context?.({clientX:g.clientX,clientY:g.clientY,target:g.targetEl},g.start)
           },240)
         },320)
+      } else if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&e.button===0&&s.tool==='select'){
+        g.kind='region-box'
+        g.blank=false
       } else {
         g.kind='marquee'
         g.blank=mayTap&&!control(e.target)&&!e.target.closest('.rc-node')
-        if(!e.shiftKey&&!e.ctrlKey&&!e.metaKey)api.clear()
+        if(!e.shiftKey)api.clear()
         g.old=new Set(s.selected);g.oldInk=new Set(s.selectedInk)
       }
     }
@@ -1007,7 +1022,10 @@ export function installGestures(s, view, api, signal) {
       g.outside=Boolean(g.moved&&!contains(g.sourceRect,p))
     }
     else if(g.moved) {
-      if(g.kind==='marquee'){
+      if(g.kind==='region-box'){
+        g.marquee=rect(g.start,p)
+        g.guides={box:g.marquee}
+      } else if(g.kind==='marquee'){
         g.marquee=rect(g.start,p)
         s.selected=new Set(g.old);s.selectedInk=new Set(g.oldInk)
         for(const n of s.nodes)if(!s.hidden.has(n.id)&&contains(g.marquee,s.display(n)))s.selected.add(n.id)
@@ -1123,6 +1141,7 @@ export function installGestures(s, view, api, signal) {
       if(edgeTap&&edgeTap.id===g.edgeId&&dist(here,edgeTap.here)<=8&&e.timeStamp-edgeTap.time<=tapLimit){
         edgeTap=null
         editedEdgeByTap=true
+        e.preventDefault?.()
         guard={here,time:e.timeStamp,type:e.pointerType}
         s.gesture=null
         api.clear();s.edge=g.edgeId
@@ -1134,9 +1153,20 @@ export function installGestures(s, view, api, signal) {
       edgeTap=null
     }
     if(editedEdgeByTap)return
+    if(g.kind==='region-box'){
+      const box=g.marquee
+      const valid=Boolean(g.moved&&box&&box.width>=12/cam.z&&box.height>=12/cam.z&&!s.locked)
+      guard={here,time:e.timeStamp,type:e.pointerType}
+      s.gesture=null
+      if(valid){
+        api.dropRegionBox?.({rect:{...box},clientX:e.clientX,clientY:e.clientY,event:e})
+      }
+      api.repaint()
+      return
+    }
     // Electron 可能不派发 dblclick，也可能在新卡片已获焦后才派发。
     // 仅普通节点和连线的点击继续交给原生双击编辑。
-    if(g.moved||!plain(e)||!['move','edge','touch-node'].includes(g.kind)){
+    if(g.moved||!plain(e)||!['move','edge','touch-node','brush-node'].includes(g.kind)){
       guard={here,time:e.timeStamp,type:e.pointerType}
     }
     if(g.kind==='pan'){
@@ -1271,7 +1301,7 @@ export function installGestures(s, view, api, signal) {
       return
     }
     if(s.gesture||touches.size||!plain(e)||control(e.target))return
-    const id=e.target.closest('[data-edge]')?.dataset.edge ?? s.edge
+    const id=e.target.closest('[data-edge]')?.dataset.edge
     const p=cam.world(here)
     if(id!=null){api.clear();s.edge=id;api.edit(null,e);return}
     if(ink.hit(s.strokes,p,5/cam.z,s.hiddenInk)!=null)return

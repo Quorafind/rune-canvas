@@ -40,6 +40,8 @@ pub enum Action {
     ArrowEnd,
     EdgeShape(scene::EdgeShape),
     EdgeDash(Option<scene::EdgeDash>),
+    EdgeThickness(Option<scene::EdgeThickness>),
+    RegionSavePng,
     SaveQuit,
     SelectAll,
     GroupSelection,
@@ -119,6 +121,7 @@ impl State {
         self.ink.dragging()
             || self.scene.dragging()
             || self.input.sketch.is_some()
+            || self.input.region_box.is_some()
             || self.input.pan.is_some()
             || self.extracting.is_some()
     }
@@ -307,6 +310,7 @@ impl State {
         crate::drawing::finish_nodes(self, false);
         self.ink.cancel();
         self.input.sketch = None;
+        self.input.region_box = None;
         self.input.pan = None;
         self.extracting = None;
         self.inject_target = None;
@@ -620,6 +624,223 @@ impl State {
         tx.blur();
     }
 
+    pub fn begin_edit_shape(&mut self, index: usize, tx: &mut Tx) {
+        self.finish_edit();
+        let Some(node) = self.scene.canvas.nodes().get(index) else {
+            return;
+        };
+        if !crate::shapes::is_textbox_shape(node) {
+            return;
+        }
+        let initial = match &node.kind {
+            NodeKind::Text { text } => text.clone(),
+            _ => String::new(),
+        };
+        let mut buffer = TextEdit::new(&initial);
+        buffer.set_caret(initial.len());
+        self.camera.stop();
+        self.scene.select(index);
+        self.editing_shape = Some(crate::state::ShapeTextEdit {
+            index,
+            buffer,
+            initial,
+        });
+        tx.focus_when_shown("shape-text-editor", true);
+    }
+
+    pub fn commit_shape_edit(&mut self, tx: &mut Tx) {
+        self.finish_edit();
+        tx.blur();
+    }
+
+    pub fn cancel_shape_edit(&mut self, tx: &mut Tx) {
+        self.editing_shape = None;
+        tx.blur();
+    }
+
+    pub fn set_edge_thickness(&mut self, thickness: Option<scene::EdgeThickness>) -> bool {
+        let Some(index) = self.scene.selected_edge() else {
+            return false;
+        };
+        let Some(edge) = self.scene.canvas.edges().get(index) else {
+            return false;
+        };
+        let mut style = scene::EdgeStyle::of(edge);
+        let next_thickness = thickness.unwrap_or_else(|| style.thickness.next());
+        if style.thickness == next_thickness
+            && edge
+                .extra
+                .get("excalidraw")
+                .and_then(|v| v.get("strokeWidth"))
+                .is_none()
+        {
+            return false;
+        }
+        style.thickness = next_thickness;
+        let mut next = self.scene.canvas.clone();
+        let target = &mut next.edges_mut()[index];
+        style.write_to(target);
+        if let Some(serde_json::Value::Object(map)) = target.extra.get_mut("excalidraw") {
+            map.remove("strokeWidth");
+        }
+        let changed = self.scene.replace_canvas_with_selection(next, &[]);
+        self.scene.select_edge(index);
+        changed
+    }
+
+    /// 将选中世界矩形区域离屏光栅化并保存为 PNG 文件。
+    pub fn export_region_png(&mut self, rect: animation::Rect) -> Result<std::path::PathBuf, String> {
+        let scale = (2.0_f64).min(2048.0 / rect.width.max(rect.height).max(1.0)).max(0.5);
+        let img_w = (rect.width * scale).round().clamp(1.0, 2048.0) as u32;
+        let img_h = (rect.height * scale).round().clamp(1.0, 2048.0) as u32;
+        let th = self.theme();
+        let to_rgba = |c: rune::Color| -> image::Rgba<u8> {
+            image::Rgba([
+                (c.r.clamp(0., 1.) * 255.).round() as u8,
+                (c.g.clamp(0., 1.) * 255.).round() as u8,
+                (c.b.clamp(0., 1.) * 255.).round() as u8,
+                (c.a.clamp(0., 1.) * 255.).round() as u8,
+            ])
+        };
+        let blend = |dst: &mut image::Rgba<u8>, src: image::Rgba<u8>| {
+            let a = src[3] as f32 / 255.;
+            let inv = 1. - a;
+            dst[0] = (src[0] as f32 * a + dst[0] as f32 * inv).round() as u8;
+            dst[1] = (src[1] as f32 * a + dst[1] as f32 * inv).round() as u8;
+            dst[2] = (src[2] as f32 * a + dst[2] as f32 * inv).round() as u8;
+            dst[3] = 255;
+        };
+        let fill_rect = |img: &mut image::RgbaImage, x0: i32, y0: i32, x1: i32, y1: i32, c: image::Rgba<u8>| {
+            let sx = x0.max(0) as u32;
+            let sy = y0.max(0) as u32;
+            let ex = x1.min(img.width() as i32).max(0) as u32;
+            let ey = y1.min(img.height() as i32).max(0) as u32;
+            for py in sy..ey {
+                for px in sx..ex {
+                    blend(img.get_pixel_mut(px, py), c);
+                }
+            }
+        };
+        let draw_seg = |img: &mut image::RgbaImage, p0: Point, p1: Point, thick: f64, c: image::Rgba<u8>| {
+            let steps = ((p1.x - p0.x).hypot(p1.y - p0.y).ceil() as usize).max(1);
+            let r = (thick * 0.5).max(0.75);
+            for k in 0..=steps {
+                let t = k as f64 / steps as f64;
+                let cx = p0.x + (p1.x - p0.x) * t;
+                let cy = p0.y + (p1.y - p0.y) * t;
+                fill_rect(
+                    img,
+                    (cx - r).floor() as i32,
+                    (cy - r).floor() as i32,
+                    (cx + r).ceil() as i32,
+                    (cy + r).ceil() as i32,
+                    c,
+                );
+            }
+        };
+        let map = |wpt: Point| Point::new((wpt.x - rect.x) * scale, (wpt.y - rect.y) * scale);
+
+        let mut img = image::RgbaImage::from_pixel(img_w, img_h, to_rgba(th.paper()));
+        if self.grid_visible {
+            let step = self.scene.snap.grid_size.clamp(4, 160) as f64;
+            let dot_c = to_rgba(rune::Color::srgb(th.dot).alpha(0.55));
+            let mut gx = (rect.x / step).floor() * step;
+            while gx <= rect.x + rect.width {
+                let mut gy = (rect.y / step).floor() * step;
+                while gy <= rect.y + rect.height {
+                    let sp = map(Point::new(gx, gy));
+                    fill_rect(&mut img, sp.x as i32 - 1, sp.y as i32 - 1, sp.x as i32 + 1, sp.y as i32 + 1, dot_c);
+                    gy += step;
+                }
+                gx += step;
+            }
+        }
+        // 节点底板与描边
+        for (i, node) in self.scene.canvas.nodes().iter().enumerate() {
+            if self.scene.hidden(i) {
+                continue;
+            }
+            let nr = self.scene.rect(i);
+            if !nr.intersects(rect) {
+                continue;
+            }
+            let p0 = map(Point::new(nr.x, nr.y));
+            let p1 = map(Point::new(nr.x + nr.width, nr.y + nr.height));
+            let group = matches!(node.kind, NodeKind::Group { .. });
+            let tint = crate::paint::tint_with(
+                node.color.as_ref(),
+                &th.palette,
+                if group { th.accent() } else { th.line() },
+            );
+            let fill = if group {
+                tint.alpha(0.1)
+            } else if node.color.is_some() {
+                th.card().mix(tint, 0.1)
+            } else {
+                th.card()
+            };
+            let (x0, y0, x1, y1) = (p0.x.round() as i32, p0.y.round() as i32, p1.x.round() as i32, p1.y.round() as i32);
+            fill_rect(&mut img, x0, y0, x1, y1, to_rgba(fill));
+            let border_c = to_rgba(tint.alpha(0.85));
+            let bw = (1.5 * scale).round().max(1.) as i32;
+            fill_rect(&mut img, x0, y0, x1, y0 + bw, border_c);
+            fill_rect(&mut img, x0, y1 - bw, x1, y1, border_c);
+            fill_rect(&mut img, x0, y0, x0 + bw, y1, border_c);
+            fill_rect(&mut img, x1 - bw, y0, x1, y1, border_c);
+        }
+        // 连线
+        let wire_default = th.dim().mix(th.line(), 0.25);
+        for (i, edge) in self.scene.canvas.edges().iter().enumerate() {
+            let Some(b) = self.scene.edge(i) else { continue };
+            let style = scene::EdgeStyle::of(edge);
+            let color = to_rgba(crate::paint::tint_with(edge.color.as_ref(), &th.palette, wire_default));
+            let thick = 2.0 * scale * style.thickness.width_scale() as f64;
+            let pts: Vec<Point> = if let Some(route) = self.scene.native_route(edge, b) {
+                route.into_iter().map(map).collect()
+            } else {
+                (0..=32).map(|k| map(b.sample(k as f64 / 32.))).collect()
+            };
+            for pair in pts.windows(2) {
+                draw_seg(&mut img, pair[0], pair[1], thick, color);
+            }
+        }
+        // 笔迹
+        for (i, stroke) in self.ink.strokes().iter().enumerate() {
+            if self.stroke_hidden(i) {
+                continue;
+            }
+            if !stroke.bounds().intersects(rect) {
+                continue;
+            }
+            let hex = stroke.color.trim_start_matches('#');
+            let base = u32::from_str_radix(hex, 16).map_or_else(|_| th.ink(), rune::Color::srgb);
+            let color = to_rgba(base.alpha(stroke.opacity as f32));
+            let thick = (stroke.width * scale).max(1.5);
+            let pts: Vec<Point> = stroke.samples.iter().map(|s| map(s.point())).collect();
+            for pair in pts.windows(2) {
+                draw_seg(&mut img, pair[0], pair[1], thick, color);
+            }
+        }
+
+        let dir = if self.dir.as_os_str().is_empty() {
+            std::env::temp_dir()
+        } else {
+            self.dir.clone()
+        };
+        let stem: String = self
+            .title
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let out = dir.join(format!("{stem}-region-{ts}.png"));
+        img.save(&out).map_err(|e| format!("保存 PNG 失败：{e}"))?;
+        Ok(out)
+    }
+
     pub fn set_edge_shape(&mut self, shape: scene::EdgeShape) -> bool {
         let Some(index) = self.scene.selected_edge() else {
             return false;
@@ -769,6 +990,12 @@ impl State {
         if !matches!(action, Note | Group | Link | Import | Formula | Mermaid | Pdf) {
             self.pending_wire = None;
         }
+        if !matches!(
+            action,
+            Note | Group | Link | Import | Formula | Mermaid | Pdf | RegionSavePng
+        ) {
+            self.pending_region = None;
+        }
         self.menu_open = false;
         self.arrange_open = false;
         self.settings_open = false;
@@ -915,6 +1142,18 @@ impl State {
             GroupFrame => self.group_selection(true),
             EdgeShape(shape) => (self.set_edge_shape(shape), false),
             EdgeDash(dash) => (self.set_edge_dash(dash), false),
+            EdgeThickness(thickness) => (self.set_edge_thickness(thickness), false),
+            RegionSavePng => {
+                if let Some(rect) = self.pending_region.take() {
+                    match self.export_region_png(rect) {
+                        Ok(path) => {
+                            self.message = Some(format!("已保存选中区域截图：{}", path.display()));
+                        }
+                        Err(err) => self.message = Some(err),
+                    }
+                }
+                return;
+            }
             Duplicate => (
                 self.scene.duplicate_selected(),
                 self.ink.duplicate_selected(),
@@ -1165,6 +1404,80 @@ pub fn edge_label_view(s: &State, w: f32, h: f32) -> Option<El> {
             .fill(th.card())
             .border(1.6, th.accent())
             .shadow(6., 20., th.ink().alpha(0.18))
+            .hit()
+            .on_press(|_: &mut State| {})
+            .child(input),
+    )
+}
+
+/// 在闭合图形/方框几何中心原地弹出的透明居中多行编辑器。
+pub fn shape_text_view(s: &State, _w: f32, _h: f32) -> Option<El> {
+    let edit = s.editing_shape.as_ref()?;
+    let node = s.scene.canvas.nodes().get(edit.index)?;
+    let rect = s.screen_rect(edit.index);
+    let z = s.camera.zoom() as f32;
+    let raw = exchange::element(node)?;
+    let kind = raw["type"].as_str().unwrap_or("rectangle");
+    let ratio = match kind {
+        "diamond" => 0.55_f32,
+        "ellipse" => 0.71_f32,
+        _ => 1.0_f32,
+    };
+    let pad = if kind == "text" || ratio < 1.0 { 0. } else { 8. * z };
+    let box_w = (rect.width as f32 * ratio - 2. * pad).clamp(64., (rect.width as f32).max(64.));
+    let box_h = (rect.height as f32 * ratio - 2. * pad).clamp(32., (rect.height as f32).max(32.));
+    let cx = rect.x as f32 + rect.width as f32 * 0.5;
+    let cy = rect.y as f32 + rect.height as f32 * 0.5;
+    let th = s.theme();
+    let style_src = if kind == "text" {
+        raw
+    } else {
+        exchange::bound_text(node).unwrap_or(&serde_json::Value::Null)
+    };
+    let font_pt = style_src["fontSize"]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .unwrap_or(20.)
+        .clamp(8., 96.) as f32
+        * z;
+    let lh = font_pt * 1.25;
+    let input = text_input(&edit.buffer, TextStyle::new(font_pt, 450.).lh(lh))
+        .key("shape-text-editor")
+        .label("编辑图形文字")
+        .placeholder("输入文字…", th.dim())
+        .w_full()
+        .h(box_h)
+        .color(th.ink())
+        .caret(th.accent(), th.accent().alpha(0.2))
+        .align(rune::Align::Center)
+        .on_edit_opt(|s: &mut State| s.editing_shape.as_mut().map(|e| &mut e.buffer))
+        .on_key(|s: &mut State, e, tx| {
+            if e.key == rune::Key::Escape {
+                s.cancel_shape_edit(tx);
+                return true;
+            }
+            if e.key == rune::Key::Enter {
+                let finish = e.mods.cmd || (!e.mods.shift && s.should_enter_finish());
+                if finish {
+                    s.commit_shape_edit(tx);
+                    return true;
+                }
+            }
+            false
+        });
+    Some(
+        col()
+            .key("shape-text-inline")
+            .absolute(cx - box_w * 0.5, cy - box_h * 0.5)
+            .size(box_w, box_h)
+            .justify_center()
+            .radius(6.)
+            .border(1.4, th.accent().alpha(0.75))
+            .fill(if matches!(kind, "line" | "arrow") {
+                th.paper()
+            } else {
+                rune::Color::TRANSPARENT
+            })
             .hit()
             .on_press(|_: &mut State| {})
             .child(input),

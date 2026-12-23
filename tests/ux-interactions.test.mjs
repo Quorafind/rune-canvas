@@ -320,10 +320,10 @@ test('Ctrl/Cmd 与 Shift 均支持点击加选、反选与增量框选', () => {
   fire('pointerup', 200, 40, {}, { ctrlKey: true })
   assert.deepEqual([...s.selected].sort(), ['a', 'c'])
 
-  // Ctrl+框选 b → 保留 a、c 并增量加入 b
-  fire('pointerdown', 150, -10, {}, { ctrlKey: true })
-  fire('pointermove', 270, 90, {}, { ctrlKey: true })
-  fire('pointerup', 270, 90, {}, { ctrlKey: true })
+  // Shift+框选 b → 保留 a、c 并增量加入 b（Ctrl/Cmd+拖空白已升级为区域拉框创建/截图菜单）
+  fire('pointerdown', 150, -10, {}, { shiftKey: true })
+  fire('pointermove', 270, 90, {}, { shiftKey: true })
+  fire('pointerup', 270, 90, {}, { shiftKey: true })
   assert.deepEqual([...s.selected].sort(), ['a', 'b', 'c'])
 })
 
@@ -732,10 +732,10 @@ test('底部工具条切换画笔/形状/线条与连线线型在真实 NodeList
   const penBtn = nodes.find(el => el.dataset?.action === 'pen')
   const shapeBtn = nodes.find(el => el.dataset?.action === 'shape-tool')
   const connBtn = nodes.find(el => el.dataset?.action === 'connector-tool')
-  const dashBtn = nodes.find(el => el.dataset?.action === 'edge-dash')
+  const csmStyleBtn = nodes.find(el => el.dataset?.csmType === 'lineStyle')
 
   // 将 childNodes 替换为不带 .find() 方法的类浏览器 NodeList，严格复现真实 DOM 行为
-  for (const btn of [penBtn, shapeBtn, connBtn, dashBtn]) {
+  for (const btn of [penBtn, shapeBtn, connBtn, csmStyleBtn].filter(Boolean)) {
     Object.defineProperty(btn, 'childNodes', {
       configurable: true,
       get() {

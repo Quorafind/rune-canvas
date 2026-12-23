@@ -3,6 +3,18 @@ import { canInsert, isBoard, safePath } from "./vault.js";
 
 const RUNE = "rune-canvas";
 const CANVAS = "canvas";
+const OBSIDIAN_ICON_FALLBACK = {
+  "edge-curve": "spline",
+  "edge-straight": "minus",
+  "edge-elbow": "corner-down-right",
+  "edge-wavy": "waves",
+  "edge-dash-solid": "minus",
+  "edge-dash-dashed": "ellipsis",
+  "edge-dash-dotted": "more-horizontal",
+  "edge-thick": "equal",
+  "edge-thicker": "menu",
+};
+const resolveObsidianIcon = (name) => OBSIDIAN_ICON_FALLBACK[name] || name;
 
 function invoke(action) {
   return async () => {
@@ -50,7 +62,7 @@ export function populateMenu(menu, items, section = null) {
       let usedSubmenu = false;
       menu.addItem((row) => {
         if (section) row.setSection?.(section);
-        row.setTitle(item.title).setIcon(item.icon);
+        row.setTitle(item.title).setIcon(resolveObsidianIcon(item.icon));
         if (typeof row.setSubmenu === "function") {
           const sub = row.setSubmenu();
           if (sub?.addItem) {
@@ -72,7 +84,7 @@ export function populateMenu(menu, items, section = null) {
     separator = false;
     menu.addItem((row) => {
       if (section) row.setSection?.(section);
-      row.setTitle(item.title).setIcon(item.icon);
+      row.setTitle(item.title).setIcon(resolveObsidianIcon(item.icon));
       if (item.danger) row.setWarning(true);
       if (item.disabled) row.setDisabled(true);
       else if (typeof item.run === "function") row.onClick(invoke(item.run));

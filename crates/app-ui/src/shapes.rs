@@ -619,8 +619,21 @@ fn label(style: &Style<'_>, body: &str, raw: &Value, size: P, points: &[P]) -> E
     })
 }
 
+pub fn is_textbox_shape(node: &Node) -> bool {
+    if !matches!(node.kind, NodeKind::Text { .. }) {
+        return false;
+    }
+    let Some(raw) = exchange::element(node) else {
+        return false;
+    };
+    matches!(
+        raw["type"].as_str(),
+        Some("rectangle" | "stickynote" | "ellipse" | "diamond" | "line" | "arrow" | "text")
+    )
+}
+
 pub fn draw(node: &Node, w: f32, h: f32, z: f32) -> Option<El> {
-    draw_with_palette(node, w, h, z, &crate::themes::DEFAULT_PALETTE)
+    draw_with_palette_opts(node, w, h, z, &crate::themes::DEFAULT_PALETTE, false)
 }
 
 pub fn draw_with_palette(
@@ -629,6 +642,17 @@ pub fn draw_with_palette(
     h: f32,
     z: f32,
     palette: &[u32; 6],
+) -> Option<El> {
+    draw_with_palette_opts(node, w, h, z, palette, false)
+}
+
+pub fn draw_with_palette_opts(
+    node: &Node,
+    w: f32,
+    h: f32,
+    z: f32,
+    palette: &[u32; 6],
+    hide_text: bool,
 ) -> Option<El> {
     let NodeKind::Text { text: body } = &node.kind else {
         return None;
@@ -649,7 +673,7 @@ pub fn draw_with_palette(
         points = outline;
     }
     let mut layer = canvas(shape).size(w, h);
-    if !body.is_empty() {
+    if !hide_text && !body.is_empty() {
         let standalone = style.kind == "text";
         let raw = if standalone {
             style.raw

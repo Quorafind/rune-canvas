@@ -754,6 +754,8 @@ fn actions(s: &State, w: f32, ui: Layout) -> El {
 
 fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
     if s.editing.index.is_some()
+        || s.editing_edge.is_some()
+        || s.editing_shape.is_some()
         || s.menu_open
         || s.settings_open
         || s.history_open
@@ -801,13 +803,24 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
         let style = scene::EdgeStyle::of(e);
         let dash_icon = match style.dash {
             scene::EdgeDash::Solid => &icons::EDGE_SOLID,
-            scene::EdgeDash::Dashed => &icons::EDGE_DASHED,
-            scene::EdgeDash::Dotted => &icons::EDGE_DOTTED,
+            scene::EdgeDash::Dashed | scene::EdgeDash::DashedRound => &icons::EDGE_DASHED,
+            scene::EdgeDash::Dotted | scene::EdgeDash::DottedLine => &icons::EDGE_DOTTED,
         };
         let dash_label = match style.dash {
             scene::EdgeDash::Solid => "线型：实线（点击切换）",
             scene::EdgeDash::Dashed => "线型：虚线（点击切换）",
+            scene::EdgeDash::DashedRound => "线型：圆头虚线（点击切换）",
             scene::EdgeDash::Dotted => "线型：点线（点击切换）",
+            scene::EdgeDash::DottedLine => "线型：点划线（点击切换）",
+        };
+        let thick_icon = match style.thickness {
+            scene::EdgeThickness::Thicker => &icons::EDGE_THICKER,
+            _ => &icons::EDGE_THICK,
+        };
+        let thick_label = match style.thickness {
+            scene::EdgeThickness::Normal => "粗细：标准（点击切换）",
+            scene::EdgeThickness::Thick => "粗细：加粗（点击切换）",
+            scene::EdgeThickness::Thicker => "粗细：特粗（点击切换）",
         };
         strip = strip
             .child(ui.button(
@@ -853,6 +866,13 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 Action::EdgeDash(None),
             ))
             .child(ui.button(
+                "edge-thickness",
+                thick_label,
+                thick_icon,
+                Some(style.thickness != scene::EdgeThickness::Normal),
+                Action::EdgeThickness(None),
+            ))
+            .child(ui.button(
                 "arrow-start",
                 "起点箭头",
                 &icons::ARROW_START,
@@ -866,7 +886,7 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 Some(e.to_end() == End::Arrow),
                 Action::ArrowEnd,
             ));
-        count += 8;
+        count += 9;
     } else {
         if can_arrange {
             strip = strip.child(
@@ -1524,6 +1544,46 @@ pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
         }
         if let Some(bar) = mindmap_bar(s, w, ui) {
             root = root.child(bar);
+        }
+        if s.color_brush {
+            let y = if s.mindmap_config().enabled {
+                26. + ui.height() + 44.
+            } else {
+                26. + ui.height()
+            };
+            let est_w = 276.0_f32.min(w - 2. * ui.margin);
+            root = root.child(
+                row()
+                    .key("color-brush-banner")
+                    .absolute(((w - est_w) * 0.5).max(ui.margin), y)
+                    .h(32.)
+                    .px(10.)
+                    .gap(8.)
+                    .items_center()
+                    .radius(11.)
+                    .fill(Color::WHITE)
+                    .border(1.2, accent().alpha(0.55))
+                    .shadow(4., 14., ink().alpha(0.11))
+                    .child(icon(&icons::BRUSH, 14.).color(accent()))
+                    .child(
+                        text("连续刷色中 · 双击仍可编辑")
+                            .font(TextStyle::new(12., 560.))
+                            .color(accent()),
+                    )
+                    .child(
+                        el().key("color-brush-exit")
+                            .role("button")
+                            .label("退出连续刷色 (Esc)")
+                            .h(22.)
+                            .px(8.)
+                            .radius(6.)
+                            .center()
+                            .cursor(Cursor::Pointer)
+                            .fill(Color::srgb(0xe9f0ed))
+                            .on_press(|s: &mut State, tx: &mut Tx| s.act(Action::ColorBrush, tx))
+                            .child(text("退出").font(TextStyle::new(11.5, 560.)).color(ink())),
+                    ),
+            );
         }
         if let Some(search) = search_bar(s, w, ui) {
             root = root.child(search);

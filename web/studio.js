@@ -3,18 +3,20 @@ import { createSearchPanel, openQuickLinkPicker } from './ui/search-panel.js'
 import { layersPanel } from './ui/layers-panel.js'
 import { delayCall, stopDelay } from './timers.js'
 import { Camera, anchor, bounds, clamp, colorOf, contains, isDarkSurface, uid } from './ui/geometry.js'
-import { EDGE_DASHES, EDGE_DASH_LABELS, EDGE_SHAPE_LABELS, edgeStyleOf, normalizeEdgeStyle } from './ui/edge-path.js'
+import { EDGE_DASHES, EDGE_DASH_LABELS, EDGE_SHAPE_LABELS, edgeStyleOf } from './ui/edge-path.js'
+import { applyEdgeStyleAttr, resolveEdgeMenuConfig } from './edge-style-menu.js'
+import { captureRegionPng, copyRegionPngToClipboard, saveRegionPng } from './region-capture.js'
 import { applyThemeToRoot, getTheme, normalizeTheme, resolveThemeId, themePalette } from './themes.js'
 import { createView, markdown, isBase } from './ui/view.js'
 import { showContextMenu } from './ui/context-menu.js'
-import { canvasMenuItems, wireDropMenuItems } from './ui/menu-items.js'
+import { canvasMenuItems, regionBoxMenuItems, wireDropMenuItems } from './ui/menu-items.js'
 import { installTooltips } from './ui/tooltips.js'
 import {isCanvas,nestedCard} from './nested.js'
 import {isDrawing} from './ui/drawing-file.js'
 import { brushes, linearPrimitives, primitives, installGestures } from './ui/gestures.js'
 import { createRecorder, mediaKind } from './media.js'
 import { transform } from './ink.js'
-import { isEditablePolyline, isShape, shapeWorldPoints } from './shapes.js'
+import { isEditablePolyline, isShape, isTextBoxShape, shapeWorldPoints } from './shapes.js'
 import {specOf,withSpec} from './embedded.js'
 import {editEmbed} from './embedded-editor.js'
 import {arrangeSelection,contents} from './arrangement.js'
@@ -56,7 +58,8 @@ export function mount(root,host,core,navigation={}) {
     board:{},title:host.title||'未命名',format:host.format||'canvas',camera:new Camera(),
     w:root.clientWidth,h:root.clientHeight, tool:'select',color:'#22675e',width:4,opacity:1,
     shapeStyle:{backgroundColor:'transparent',fillStyle:'solid',strokeStyle:'solid',roughness:1,roundness:null},
-    polyline:null,pendingWire:null,altHover:null,hovered:null,
+    polyline:null,pendingWire:null,pendingRegion:null,altHover:null,hovered:null,
+    editingEdge:null,editingShape:null,edgeMenuConfig:null,
     themeId:'default',palette:themePalette('default'),
     selected:new Set(),selectedInk:new Set(),edge:null,active:null,hidden:new Map(),hiddenInk:new Set(),collapsed:new Map(),collapsedCounts:new Map(),
     mmCounts:new Map(),mmParents:new Map(),spacePanned:false,touchMode:false,
@@ -74,7 +77,7 @@ export function mount(root,host,core,navigation={}) {
   let layoutRequest=0,historyRequest=0,defaults=normalizePreferences(host.preferences),overrides={}
   let restored=false,composing=false
   let saveError=null,activeSavePromise=null,assetVersion=0
-  let closeQuickLink=null,autoResizeTimer=null,connKey='',pendingLink=null,importWire=null
+  let closeQuickLink=null,autoResizeTimer=null,connKey='',pendingLink=null,importWire=null,pendingRegionBox=null,importRegion=null
   const {depth=0,ancestors=[],leave,inline=false}=navigation
   let expanded=null,returnScale=0,enteredAt=0,assetDirty=false
   if(inline)root.classList.add('rc-inline-view')
@@ -89,17 +92,28 @@ export function mount(root,host,core,navigation={}) {
     applyThemeToRoot(root, nextId, nextDark)
     return changed
   }
+  function currentEdgeMenuConfig() {
+    const cfg = resolveEdgeMenuConfig({
+      customJson: s.preferences?.edgeStyleMenuJson || '',
+      hostConfig: host.getEdgeStyleMenuConfig?.() ?? null,
+      syncHost: s.preferences?.syncCanvasStyleMenu !== false,
+    })
+    s.edgeMenuConfig = cfg
+    return cfg
+  }
+  currentEdgeMenuConfig()
   function updatePreferences(values){
     const previous=s.preferences
     defaults=normalizePreferences(values)
     s.preferences={...defaults,...overrides}
+    currentEdgeMenuConfig()
     const themeChanged=syncTheme()
     view.updateChildren(s.preferences)
     host.onPreferencesChange?.({...s.preferences},previous)
     if(themeChanged)view.refreshTheme()
     else repaint()
   }
-  const view=createView(root,s,host,core,{repaint,error,editText,leftEdit,child,baseSource,openBase:node=>edit(node)})
+  const view=createView(root,s,host,core,{repaint,error,editText,leftEdit,child,baseSource,openBase:node=>edit(node),onEditStateChange:()=>chromeUpdate()})
   async function baseSource(node){
     const token=docGeneration
     if(!s.originals.has(node.file)){
@@ -299,7 +313,8 @@ export function mount(root,host,core,navigation={}) {
     boardTheme(nextTheme){ void action('board-theme', nextTheme) },
     reset(){overrides={};updatePreferences(defaults)}
   }, historyHooks, Boolean(host.revealFile), [searchUi.element, layersUi.element],
-    typeof host.startDrag === 'function' ? ev => host.startDrag(ev, selectedNodes()) : null)
+    typeof host.startDrag === 'function' ? ev => host.startDrag(ev, selectedNodes()) : null,
+    Boolean(host.ai))
   async function refreshHistory(showLoading=false){
     if(!host.history||!ui.history||signal.aborted)return
     const req=++historyRequest, token=docGeneration
@@ -386,7 +401,7 @@ export function mount(root,host,core,navigation={}) {
     }
     return out
   }
-  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,toggleMindmapCollapse,mindmapEnabled:()=>mindmapConfig().enabled,subtreeIds,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,touchFeedback,touchUndo,touchRedo,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
+  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,toggleMindmapCollapse,mindmapEnabled:()=>mindmapConfig().enabled,subtreeIds,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,dropRegionBox,touchFeedback,touchUndo,touchRedo,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
   if(leave&&!inline){
     const back=append(root,'rc-sub-back','← 返回上一级  ·  第 '+depth+' 层','button')
     back.dataset.interactive=''
@@ -402,6 +417,86 @@ export function mount(root,host,core,navigation={}) {
       s.pendingWire = null
       repaint(false)
     }
+  }
+  function clearPendingRegion() {
+    pendingRegionBox = null
+    importRegion = null
+    if (s.pendingRegion) {
+      s.pendingRegion = null
+      repaint(false)
+    }
+  }
+  async function exportRegionScreenshot(rect, mode) {
+    try {
+      ui.notice(mode === 'copy' ? '正在生成选中区域高清截图…' : '正在导出选中区域截图…')
+      const { blob, width, height } = await captureRegionPng({ s, root, view, core, rect })
+      if (signal.aborted) return
+      if (mode === 'copy') {
+        const ok = await copyRegionPngToClipboard(blob, win)
+        if (ok) {
+          ui.notice(`已复制选中区域 PNG 截图到剪贴板（${width}×${height}）`)
+          return
+        }
+        const saved = await saveRegionPng(blob, { host, doc, win, suggestedName: `${s.title.replace(/\.[^.]+$/, '')}-region-${Date.now()}.png` })
+        ui.notice(`剪贴板不支持图片写入，已改为保存截图：${saved.path}`)
+      } else {
+        const cleanTitle = (s.title || 'canvas').replace(/\.(canvas|excalidraw(?:\.md)?)$/i, '').replace(/[\\/:*?"<>|]/g, '_')
+        const saved = await saveRegionPng(blob, { host, doc, win, suggestedName: `${cleanTitle}-region-${Date.now()}.png` })
+        ui.notice(saved.kind === 'vault'
+          ? `已保存区域截图到库内：${saved.path}（${width}×${height}）`
+          : `已下载区域截图：${saved.path}（${width}×${height}）`)
+      }
+    } catch (e) {
+      error('区域截图导出失败：' + (e?.message || e))
+    }
+  }
+  function dropRegionBox({ rect, clientX, clientY, event }) {
+    if (s.locked || signal.aborted || loading) return
+    clearPendingWire()
+    contextMenu?.hide?.()
+    ui.toggle('')
+    s.pendingRegion = rect
+    repaint(false)
+    const generation = docGeneration
+    const center = { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+    let picked = false
+    const menuEvent = {
+      type: 'pointerup',
+      button: 0,
+      clientX: Number.isFinite(clientX) ? clientX : event?.clientX ?? 0,
+      clientY: Number.isFinite(clientY) ? clientY : event?.clientY ?? 0,
+      timeStamp: event?.timeStamp ?? 0,
+      preventDefault() { event?.preventDefault?.() },
+    }
+    const items = regionBoxMenuItems({ vault: Boolean(host.pickVaultFile) }, key => {
+      picked = true
+      if (generation !== docGeneration || signal.aborted) {
+        clearPendingRegion()
+        return
+      }
+      if (key === 'region-copy-png' || key === 'region-save-png') {
+        clearPendingRegion()
+        void exportRegionScreenshot(rect, key === 'region-copy-png' ? 'copy' : 'save')
+        return
+      }
+      const regionSpec = { rect, generation }
+      if (key === 'import') {
+        importRegion = regionSpec
+        importAt = center
+        fileInput.click()
+        return
+      }
+      pendingRegionBox = regionSpec
+      void Promise.resolve(action(key, undefined, center)).finally(() => {
+        if (pendingRegionBox === regionSpec) clearPendingRegion()
+      })
+    })
+    const onClose = () => {
+      if (!picked) clearPendingRegion()
+    }
+    contextMenu = host.contextMenu
+      ? host.contextMenu(menuEvent, items, onClose)
+      : showContextMenu(root, menuEvent, items, signal, onClose)
   }
   function oppositeSide(fromSide, srcRect, toWorld) {
     const start = anchor(srcRect, fromSide)
@@ -506,13 +601,14 @@ export function mount(root,host,core,navigation={}) {
       collapsed:Boolean(singleNode?.collapsed),
       canSplitHeadings:Boolean(singleNode&&!isShape(singleNode)&&!specOf(singleNode)&&(singleNode.type==='text'||markdown(singleNode))),
     }
-    const items=canvasMenuItems({edge,edgeStyle:edge?edgeStyleOf(edge):null,target:node,count:chosen.length+s.selectedInk.size,
+    const items=canvasMenuItems({edge,edgeStyle:edge?edgeStyleOf(edge):null,edgeMenuConfig:currentEdgeMenuConfig(),target:node,count:chosen.length+s.selectedInk.size,
       selectedNodes:chosen.length,selectedInk:s.selectedInk.size,
       selectedInkGroup:hasInkGroupSelection(),canGroupInk:canGroupInk(),
       hasHidden:hasAnyHidden(),layersOpen:layersUi.isOpen(),
       groupFolded:Boolean(singleNode?.type==='group'&&s.collapsed.has(singleNode.id)),
       groups:chosen.filter(n=>n.type==='group').length,canPaste:!!clipboard,vault:!!host.pickVaultFile,
       canReveal:Boolean(host.revealFile),mindmap:mindmapMenu,
+      aiActions:host.ai?host.ai.actionsFor(aiSelectionMeta()):null,
       canEdit:node&&!isDrawing(node)&&(node.type!=='file'||markdown(node)||isBase(node)||isCanvas(node)||specOf(node))},(name,val)=>{
       if(generation===docGeneration&&!signal.aborted)return action(name,val,at)
     })
@@ -614,8 +710,8 @@ export function mount(root,host,core,navigation={}) {
       preferences:s.preferences,
       title:s.title,format:s.format,saving:s.saving,loading,dirty,saveError,pinned:s.pinned,recording:!!recorder,
       tool:s.space?'hand':s.tool,selection:s.selected.size+s.selectedInk.size+(edge?1:0),
-      selectedNodes:s.selected.size,selectedGroups,selectedInk:s.selectedInk.size,edge,edgeStyle:edge?edgeStyleOf(edge):null,
-      target,editing:s.active!=null||s.editingEdge!=null,
+      selectedNodes:s.selected.size,selectedGroups,selectedInk:s.selectedInk.size,edge,edgeStyle:edge?edgeStyleOf(edge):null,edgeMenuConfig:currentEdgeMenuConfig(),
+      target,editing:s.active!=null||s.editingEdge!=null||s.editingShape!=null,
       canGroupSelection:canGroupSelection(),canUngroupSelection:canUngroupSelection(),isPureInkGroup:canGroupInk(),
       singleGroupFolded:Boolean(s.selected.size===1&&!s.selectedInk.size&&target?.type==='group'&&s.collapsed.has(target.id)),
       canFoldGroup:Boolean(s.selected.size===1&&!s.selectedInk.size&&target?.type==='group'),
@@ -624,6 +720,7 @@ export function mount(root,host,core,navigation={}) {
       hiddenCount:countOwnHidden(),
       canEdit:!!edge||s.selected.size===1&&target&&!isDrawing(target)&&(target.type!=='file'||markdown(target)||isBase(target)||isCanvas(target)),
       canFoldCard:selectedNodes().some(n=>n.type!=='group'&&!isShape(n)&&!isDrawing(n)),
+      hasAiActions:Boolean(host.ai&&host.ai.actionsFor(aiSelectionMeta()).length>0),
       searchOpen:searchUi.isOpen,colorBrush:s.colorBrush,
       undo:!!past.length,redo:!!future.length,zoom:s.camera.z,
       nodeCount:s.nodes.length,edgeCount:s.edges.filter(e=>e.fromNode!==e.toNode).length,inkCount:s.strokes.length,
@@ -659,7 +756,7 @@ export function mount(root,host,core,navigation={}) {
       connKey = ''
       return
     }
-    const ids = [...s.selected].sort()
+    const ids = [...members()].sort()
     const key = revision + '|' + ids.join(',')
     if (key === connKey) return
     connKey = key
@@ -1307,10 +1404,14 @@ export function mount(root,host,core,navigation={}) {
     const res=toggleNodeCollapse(core,s.board,id,mindmapConfig())
     if(!res)return
     const prev=s.board
+    const selectedBefore=[...s.selected]
     s.board=res.board
-    refreshFolds()
-    if([...s.selected].some(sel=>s.hidden.has(sel))){clear();s.selected.add(id)}
     commit(prev)
+    if(selectedBefore.some(sel=>s.hidden.has(sel))){
+      clear()
+      if(!s.hidden.has(id))s.selected.add(id)
+      repaint()
+    }
   }
   function countOwnHidden(){
     let n=0
@@ -1330,12 +1431,14 @@ export function mount(root,host,core,navigation={}) {
       else delete copy.runeGroupFolded
       return copy
     })
-    change({nodes:nextNodes})
     if(nextFolded){
       clear()
       if(!s.hidden.has(id))s.selected.add(id)
+    }else if(s.selected.size===1&&s.selected.has(id)&&!s.selectedInk.size){
+      // 展开群组后释放群组单选态，避免刚展开的组内连线立即进入弱化态，同时与桌面端行为保持一致。
+      clear()
     }
-    repaint()
+    change({nodes:nextNodes})
   }
   function toggleNodeHidden(ids, forceValue=null) {
     const set=new Set(ids)
@@ -1657,21 +1760,37 @@ export function mount(root,host,core,navigation={}) {
     const edge=s.edges.find(e=>e.id===s.edge)
     if(!edge)return
     const cur=edgeStyleOf(edge)
-    const nextShape=patch.shape??cur.shape
-    const nextDash=patch.cycleDash
-      ? EDGE_DASHES[(EDGE_DASHES.indexOf(cur.dash)+1)%EDGE_DASHES.length]
-      : (patch.dash??cur.dash)
-    const normalized=normalizeEdgeStyle({shape:nextShape,dash:nextDash})
-    const update={runeStyle:normalized}
-    if(edge.excalidraw){
-      const raw={...edge.excalidraw}
-      if(patch.shape!=null)delete raw.elbowed
-      if(patch.dash!=null||patch.cycleDash)delete raw.strokeStyle
-      update.excalidraw=raw
+    let nextEdge=edge
+    if(patch.shape!=null){
+      const map={curve:'',straight:'cs-line-straight',elbow:'cs-line-elbow',wavy:'cs-line-wavy'}
+      nextEdge=applyEdgeStyleAttr(nextEdge,'lineType',map[patch.shape]??'',{toggle:false})
     }
-    edgeChange(update)
-    if(patch.shape!=null)ui.notice('连线形状已切换为「'+(EDGE_SHAPE_LABELS[nextShape]||nextShape)+'」')
-    else if(patch.dash!=null||patch.cycleDash)ui.notice('连线线型已切换为「'+(EDGE_DASH_LABELS[nextDash]||nextDash)+'」')
+    if(patch.dash!=null||patch.cycleDash){
+      const nextDash=patch.cycleDash
+        ? EDGE_DASHES[(EDGE_DASHES.indexOf(cur.dash)+1)%EDGE_DASHES.length]
+        : patch.dash
+      const map={solid:'',dashed:'cs-line-dashed','dashed-round':'cs-line-dashed-round',dotted:'cs-line-dotted','dotted-line':'cs-line-dotted-line'}
+      nextEdge=applyEdgeStyleAttr(nextEdge,'lineStyle',map[nextDash]??'',{toggle:false})
+    }
+    if(patch.thickness!=null){
+      const map={normal:'',thick:'cs-line-thick',thicker:'cs-line-thicker'}
+      nextEdge=applyEdgeStyleAttr(nextEdge,'lineThickness',map[patch.thickness]??'',{toggle:false})
+    }
+    if(nextEdge===edge)return
+    change({edges:s.edges.map(e=>e.id===edge.id?nextEdge:e)})
+    const after=edgeStyleOf(nextEdge)
+    if(patch.shape!=null)ui.notice('连线形状已切换为「'+(EDGE_SHAPE_LABELS[after.shape]||after.shape)+'」')
+    else if(patch.dash!=null||patch.cycleDash)ui.notice('连线线型已切换为「'+(EDGE_DASH_LABELS[after.dash]||after.dash)+'」')
+  }
+  function applyEdgeCsmStyle(spec){
+    const edge=s.edges.find(e=>e.id===s.edge)
+    if(!edge||!spec?.type)return
+    const nextEdge=applyEdgeStyleAttr(edge,spec.type,spec.className??'',{toggle:spec.toggle!==false})
+    if(nextEdge===edge)return
+    change({edges:s.edges.map(e=>e.id===edge.id?nextEdge:e)})
+    const applied=nextEdge[spec.type]
+    if(!applied)ui.notice('连线样式已恢复默认')
+    else if(spec.label)ui.notice('已应用连线样式「'+spec.label+'」')
   }
   async function editSpecial(node,initial,at) {
     if(s.locked||signal.aborted)return
@@ -1712,7 +1831,7 @@ export function mount(root,host,core,navigation={}) {
   }
   async function edit(node,event) {
     if(isDrawing(node))return
-    if(s.edge!=null){
+    if(!node&&s.edge!=null){
       const edge=s.edges.find(e=>e.id===s.edge)
       if(!edge)return
       const targetEdgeId=edge.id
@@ -1737,6 +1856,21 @@ export function mount(root,host,core,navigation={}) {
       }
       else if(markdown(node)||node.type==='text'&&!isShape(node)){
         if(!view.edit(node.id,event))error('笔记尚未加载')
+      }else if(isTextBoxShape(node)){
+        const targetId=node.id
+        if(view.editShapeText?.(targetId,node.text||'',nextText=>{
+          const latest=s.nodes.find(n=>n.id===targetId)
+          if(!latest||latest.text===nextText)return
+          const updated={...latest,text:nextText}
+          if(!nextText){
+            if(updated.excalidrawBoundText)delete updated.excalidrawBoundText
+          }else if(updated.excalidrawBoundText&&typeof updated.excalidrawBoundText==='object'){
+            updated.excalidrawBoundText={...updated.excalidrawBoundText,text:nextText,originalText:nextText}
+          }
+          change({nodes:s.nodes.map(n=>n.id===targetId?updated:n)})
+        }))return
+        const value=await prompt('图形文字',node.text||'',undefined,true)
+        if(value!=null&&value!==node.text) change({nodes:s.nodes.map(n=>n===node?{...n,text:value}:n)})
       }else if(node.type==='link'&&event){
         try {
           const url=new URL(node.url)
@@ -1759,10 +1893,31 @@ export function mount(root,host,core,navigation={}) {
     if (!s.nodes.some(n => n.id === link.fromNode)) return null
     return link
   }
+  function consumePendingRegion() {
+    const spec = pendingRegionBox
+    pendingRegionBox = null
+    if (s.pendingRegion) s.pendingRegion = null
+    if (!spec || spec.generation !== docGeneration || !spec.rect) return null
+    return spec.rect
+  }
+  function fitNodeToRegion(node, rect) {
+    const minW = node.type === 'group' ? 120 : 80
+    const minH = node.type === 'group' ? 80 : 48
+    return {
+      ...node,
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.max(minW, Math.round(rect.width)),
+      height: Math.max(minH, Math.round(rect.height)),
+    }
+  }
   function add(node,behind=false){
     const link = consumePendingLink()
+    const region = consumePendingRegion()
     let target = node
-    if (link) {
+    if (region) {
+      target = fitNodeToRegion(target, region)
+    } else if (link) {
       const center = anchoredCenter(link.world, target.width, target.height, link.toSide)
       target = { ...target, x: Math.round(center.x - target.width / 2), y: Math.round(center.y - target.height / 2) }
     }
@@ -2022,7 +2177,14 @@ export function mount(root,host,core,navigation={}) {
     }
     if(!added.length)return
     const link = consumePendingLink()
-    if (link) {
+    const region = consumePendingRegion()
+    if (region && added.length === 1) {
+      added[0] = fitNodeToRegion(added[0], region)
+    } else if (region && added.length > 1) {
+      const dx = Math.round(region.x) - added[0].x
+      const dy = Math.round(region.y) - added[0].y
+      for (const n of added) { n.x += dx; n.y += dy }
+    } else if (link) {
       const first = added[0]
       const center = anchoredCenter(link.world, first.width, first.height, link.toSide)
       const dx = Math.round(center.x - first.width / 2) - first.x
@@ -2076,8 +2238,179 @@ export function mount(root,host,core,navigation={}) {
     })
     repaint()
   }
+  function aiSelectionMeta() {
+    const chosen = selectedNodes()
+    return {
+      edge: s.edge != null,
+      selectedNodes: chosen.length,
+      singleNode: chosen.length === 1 && !s.selectedInk.size ? chosen[0] : null,
+    }
+  }
+  function createAiBridge() {
+    const nodeById = () => new Map(s.nodes.map(n => [n.id, n]))
+    return {
+      signal,
+      getContext(at) {
+        const chosen = selectedNodes()
+        const singleNode = chosen.length === 1 && !s.selectedInk.size ? chosen[0] : null
+        const memberIds = members()
+        const targetNodes = s.nodes.filter(n => memberIds.has(n.id) && n.type !== 'group')
+        const map = nodeById()
+        let parentNode = null
+        const siblingNodes = []
+        if (singleNode && singleNode.type !== 'group') {
+          const inEdge = s.edges.find(e => e.toNode === singleNode.id && e.fromNode !== singleNode.id)
+          if (inEdge) {
+            parentNode = map.get(inEdge.fromNode) ?? null
+            if (parentNode) {
+              for (const e of s.edges) {
+                if (e.fromNode === parentNode.id && e.toNode !== singleNode.id) {
+                  const sib = map.get(e.toNode)
+                  if (sib && sib.type !== 'group') siblingNodes.push(sib)
+                }
+              }
+            }
+          }
+        }
+        return {
+          singleNode,
+          primaryNode: singleNode || chosen[0] || targetNodes[0] || null,
+          targetNodes,
+          parentNode,
+          siblingNodes,
+          selectionBox: chosen.length ? bounds(chosen.map(n => s.display(n))) : null,
+          anchorPoint: at || middle(),
+          edges: s.edges,
+          mindmapAutoLayout: Boolean(mindmapConfig().enabled || mindmapConfig().autoLayout),
+        }
+      },
+      async readNodeText(node) {
+        if (!node) return ''
+        if (node.type === 'text') return node.text || ''
+        if (markdown(node)) {
+          const cached = s.drafts.get(node.file) ?? s.originals.get(node.file)
+          if (typeof cached === 'string') return cached
+          if (typeof host.readText === 'function') {
+            const token = docGeneration
+            try {
+              const raw = await host.readText(node.file)
+              if (typeof raw === 'string' && token === docGeneration && !signal.aborted) {
+                s.originals.set(node.file, raw)
+                return raw
+              }
+            } catch { /* 读取单张笔记失败时跳过 */ }
+          }
+          return node.file || ''
+        }
+        if (node.type === 'link') return node.url || ''
+        if (node.type === 'group') return node.label || ''
+        return node.file || ''
+      },
+      beginStreamingCard({ anchorBox, connectFromId, edgeLabel, width = 360, height = 220, initialText = '' }) {
+        const beforeBoard = s.board
+        const beforeToken = docGeneration
+        const x = anchorBox ? Math.round(anchorBox.x + anchorBox.width + 96) : Math.round(middle().x - width / 2)
+        const y = anchorBox ? Math.round(anchorBox.y) : Math.round(middle().y - height / 2)
+        const cardId = uid()
+        const card = { id: cardId, type: 'text', x, y, width, height, text: initialText }
+        const edge = connectFromId ? {
+          id: uid(),
+          fromNode: connectFromId,
+          fromSide: 'right',
+          toNode: cardId,
+          toSide: 'left',
+          ...(edgeLabel ? { label: edgeLabel } : {}),
+        } : null
+        s.board = {
+          ...beforeBoard,
+          nodes: [...(beforeBoard.nodes || []), card],
+          ...(edge ? { edges: [...(beforeBoard.edges || []), edge] } : {}),
+        }
+        clear()
+        s.selected.add(cardId)
+        refreshFolds()
+        repaint()
+        let closed = false
+        let lastPaint = 0
+        const applyText = (text, size, force) => {
+          if (closed || docGeneration !== beforeToken || signal.aborted) return
+          const now = win.performance?.now?.() ?? Date.now()
+          if (!force && now - lastPaint < 50) return
+          lastPaint = now
+          s.board = {
+            ...s.board,
+            nodes: s.nodes.map(n => {
+              if (n.id !== cardId) return n
+              return {
+                ...n,
+                text,
+                ...(size?.width ? { width: size.width } : {}),
+                ...(size?.height ? { height: size.height } : {}),
+              }
+            }),
+          }
+          repaint()
+        }
+        return {
+          cardId,
+          update(text) {
+            applyText(text, null, false)
+          },
+          finish(finalText, size) {
+            if (closed || docGeneration !== beforeToken || signal.aborted) return
+            applyText(finalText, size, true)
+            closed = true
+            clear()
+            s.selected.add(cardId)
+            commit(beforeBoard)
+          },
+          cancel() {
+            if (closed) return
+            closed = true
+            if (docGeneration !== beforeToken || signal.aborted) return
+            s.board = beforeBoard
+            refreshFolds()
+            repaint()
+          },
+        }
+      },
+      insertNodesAndEdges({ nodes: addedNodes = [], edges: addedEdges = [], selectIds = [], layoutRootId = null, fitTarget = false }) {
+        if (signal.aborted || !addedNodes.length) return
+        const prev = s.board
+        let nextBoard = {
+          ...prev,
+          nodes: [...s.nodes, ...addedNodes],
+          edges: [...s.edges, ...addedEdges],
+        }
+        if (layoutRootId) {
+          nextBoard = layoutMindmapTree(core, nextBoard, layoutRootId, mindmapConfig(), { preserveSides: false })
+        }
+        s.board = nextBoard
+        clear()
+        for (const id of selectIds) s.selected.add(id)
+        commit(prev)
+        if (fitTarget) {
+          const addedSet = new Set(addedNodes.map(n => n.id))
+          const box = bounds(s.nodes.filter(n => addedSet.has(n.id)).map(n => s.display(n)))
+          if (box) {
+            shouldFit = false
+            s.camera.focus(box, s.w, s.h)
+            repaint()
+          }
+        }
+      },
+      setProgress(status) {
+        ui.setAiStatus?.(status)
+      },
+      notice(msg, isError = false) {
+        error(msg, isError)
+      },
+    }
+  }
   function load(board,title=host.title||'未命名',format='canvas',draft={},unsaved=false){
+    host.ai?.cancel?.()
     clearPendingWire()
+    clearPendingRegion()
     s.altHover=null
     s.hovered=null
     contextMenu?.hide?.()
@@ -2221,6 +2554,7 @@ export function mount(root,host,core,navigation={}) {
   }
   function switchTool(name) {
     clearPendingWire()
+    clearPendingRegion()
     if(s.altHover)s.altHover=null
     if(s.hovered)s.hovered=null
     gestures.finishPolyline?.()
@@ -2377,6 +2711,7 @@ export function mount(root,host,core,navigation={}) {
         }
         case 'edge-shape':applyEdgeStyle({shape:value});break
         case 'edge-dash':applyEdgeStyle(value?{dash:value}:{cycleDash:true});break
+        case 'edge-csm-style':applyEdgeCsmStyle(value);break
         case 'width':case 'opacity':case 'color':applyStyle(name,value);break
         case 'group-selection':groupSelection(false);break
         case 'group-frame':groupSelection(true);break
@@ -2611,6 +2946,37 @@ export function mount(root,host,core,navigation={}) {
           openQuickLink(target)
           break
         }
+        case 'ai-cancel':
+          host.ai?.cancel?.()
+          break
+        case 'ai-menu':{
+          if(!host.ai)break
+          const actions=host.ai.actionsFor(aiSelectionMeta())
+          if(!actions.length)break
+          const anchorEl=value?.getBoundingClientRect?value:ui.aiButton?.()
+          const r=anchorEl?.getBoundingClientRect?.()
+          const menuEvent={
+            type:'click',
+            button:0,
+            clientX:r?Math.round(r.left):Math.round(s.w/2),
+            clientY:r?Math.round(r.bottom+6):Math.round(s.h/2),
+            preventDefault(){},
+          }
+          const generation=docGeneration
+          const items=actions.map(a=>({
+            title:a.title,
+            icon:a.icon||'sparkles',
+            run:()=>{ if(generation===docGeneration&&!signal.aborted)void action('ai-run',a.key,at) },
+          }))
+          contextMenu?.hide?.()
+          contextMenu=host.contextMenu?host.contextMenu(menuEvent,items):showContextMenu(root,menuEvent,items,signal)
+          break
+        }
+        case 'ai-run':{
+          if(!host.ai?.run||typeof value!=='string')break
+          await host.ai.run(value,createAiBridge(),{at})
+          break
+        }
         case 'select-all':{
           clear()
           for(const n of s.nodes)if(!s.hidden.has(n.id))s.selected.add(n.id)
@@ -2740,7 +3106,9 @@ export function mount(root,host,core,navigation={}) {
     }
     if(!mod && key==='escape') {
       e.preventDefault()
+      if(host.ai?.isBusy?.()){host.ai.cancel();return}
       if(s.pendingWire){clearPendingWire();contextMenu?.hide?.()}
+      else if(s.pendingRegion){clearPendingRegion();contextMenu?.hide?.()}
       else if(searchUi.isOpen){searchUi.close();chromeUpdate()}
       else if(s.colorBrush){s.colorBrush=false;ui.notice('已退出连续刷色模式');repaint()}
       else if(s.polyline){
@@ -2771,10 +3139,10 @@ export function mount(root,host,core,navigation={}) {
     s.space=false
     s.spacePanned=false
     repaint()
-    if(triggerEdit&&!panned&&!s.gesture&&!s.locked&&s.active==null&&s.tool==='select'&&
+    if(triggerEdit&&!panned&&!s.gesture&&!s.locked&&s.active==null&&s.editingShape==null&&s.tool==='select'&&
       s.selected.size===1&&!s.selectedInk.size&&s.edge==null){
       const node=selectedNodes()[0]
-      if(node&&!isDrawing(node)&&!isShape(node)&&(node.type==='text'||markdown(node))){
+      if(node&&!isDrawing(node)&&((!isShape(node)&&(node.type==='text'||markdown(node)))||isTextBoxShape(node))){
         void edit(node)
       }
     }
@@ -2786,7 +3154,11 @@ export function mount(root,host,core,navigation={}) {
   listen(root,'compositionend',()=>{composing=false}, {capture:true})
   listen(win,'blur',()=>{composing=false;unspace();gestures.cancel();gestures.syncModifiers?.({})})
   if(doc.addEventListener)listen(doc,'visibilitychange',()=>{if(doc.hidden){composing=false;gestures.syncModifiers?.({})}})
-  listen(view.stage,'pointerdown',()=>{shouldFit=false;if(!pendingLink&&!importWire)clearPendingWire()},{capture:true})
+  listen(view.stage,'pointerdown',()=>{
+    shouldFit=false
+    if(!pendingLink&&!importWire)clearPendingWire()
+    if(!pendingRegionBox&&!importRegion)clearPendingRegion()
+  },{capture:true})
   listen(view.stage,'wheel',()=>{shouldFit=false},{capture:true,passive:true})
   const fileInput=append(root,'',null,'input')
   fileInput.type='file'; fileInput.multiple=true;fileInput.hidden=true
@@ -2805,21 +3177,26 @@ export function mount(root,host,core,navigation={}) {
   listen(fileInput,'cancel',()=>{
     importAt=undefined
     if(importWire)clearPendingWire()
+    if(importRegion)clearPendingRegion()
   })
   listen(fileInput,'change',()=>{
     const files=Array.from(fileInput.files);fileInput.value=''
     const at=importAt;importAt=undefined
     const wire=importWire;importWire=null
+    const region=importRegion;importRegion=null
     if(at&&!files.some(f=>documentName.test(f.name))){
       const generation=docGeneration
       if(wire)pendingLink=wire
+      if(region)pendingRegionBox=region
       host.importFiles(files).then(items=>{
         if(generation===docGeneration)insertFiles(items,null,null,at)
       }).catch(error).finally(()=>{
         if(wire&&pendingLink===wire)clearPendingWire()
+        if(region&&pendingRegionBox===region)clearPendingRegion()
       })
     }else{
       if(wire)clearPendingWire()
+      if(region)clearPendingRegion()
       receiveFiles(files).catch(error)
     }
   })
@@ -2850,6 +3227,7 @@ export function mount(root,host,core,navigation={}) {
   })
   function destroy() {
     if(signal.aborted)return
+    host.ai?.cancel?.()
     stopDelay(doc,autoResizeTimer)
     closeQuickLink?.();closeQuickLink=null
     contextMenu?.hide?.()
@@ -2878,6 +3256,7 @@ export function mount(root,host,core,navigation={}) {
     isRecovered:()=>restored,isOwnDirty:()=>dirty,flushEdit:()=>view.blur(),
     rename(nextTitle,nextFormat=s.format){s.title=nextTitle;s.format=nextFormat;chromeUpdate()},
     refreshTheme(){syncTheme();view.refreshTheme?.();expanded?.studio?.refreshTheme?.();repaint()},
+    refreshEdgeStyleMenu(){currentEdgeMenuConfig();chromeUpdate();repaint(true)},
     waitSaving:()=>activeSavePromise,
     cancelGesture:()=>{gestures.cancelPolyline?.();gestures.cancel()},
     reportSaveError,

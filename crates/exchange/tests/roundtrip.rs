@@ -374,3 +374,141 @@ fn new_blank_cards_and_third_party_paths_survive_browser_edits() {
     assert_eq!(find(&emitted, "wire")["endArrowhead"], "circle");
     assert_eq!(find(&emitted, "wire")["points"][1], json!([40.0, 36.0]));
 }
+
+#[test]
+fn csm_edges_ink_groups_centered_shape_text_and_v05_meta_roundtrip() {
+    let mut c = Canvas::default();
+    c.extra.insert("runeTheme".into(), json!("blueprint"));
+
+    // 1. 闭合图形居中多行文字（矩形）与隐藏/折叠元数据
+    let mut rect = make_shape("box1", "rectangle", 0, 0, 220, 120, "#22675e");
+    rect.kind = NodeKind::Text {
+        text: "居中标题\n第二行内容".into(),
+    };
+    let mut hidden_card = Node::new(
+        "card2",
+        360,
+        20,
+        180,
+        100,
+        NodeKind::Text {
+            text: "隐藏节点".into(),
+        },
+    );
+    hidden_card.extra.insert("runeHidden".into(), json!(true));
+    let mut folded_group = Node::new(
+        "grp1",
+        -40,
+        -60,
+        300,
+        240,
+        NodeKind::Group {
+            label: Some("折叠组".into()),
+            background: None,
+            background_style: None,
+        },
+    );
+    folded_group
+        .extra
+        .insert("runeGroupFolded".into(), json!(true));
+    c.nodes_mut().push(folded_group);
+    c.nodes_mut().push(rect);
+    c.nodes_mut().push(hidden_card);
+
+    // 2. Canvas Style Menu 连线（折线 + 虚线 + 加粗 + 自定义字段）与波浪线
+    let mut e1 = Edge::new("e1", "box1", "card2");
+    e1.extra.insert("lineType".into(), json!("cs-line-elbow"));
+    e1.extra.insert("lineStyle".into(), json!("cs-line-dashed"));
+    e1.extra.insert("lineThickness".into(), json!("cs-line-thick"));
+    e1.extra.insert("customGlow".into(), json!("cs-neon"));
+    let mut e2 = Edge::new("e2", "card2", "box1");
+    e2.extra.insert("lineType".into(), json!("cs-line-wavy"));
+    e2.extra.insert("lineStyle".into(), json!("cs-line-dotted"));
+    e2.extra
+        .insert("lineThickness".into(), json!("cs-line-thicker"));
+    c.edges_mut().push(e1);
+    c.edges_mut().push(e2);
+
+    // 3. 笔迹无边框组合（groupId）与隐藏笔迹（hidden）
+    let s1 = ink::Stroke::new(
+        "st1",
+        ink::Brush::Pen,
+        "#22675e",
+        4.0,
+        1.0,
+        vec![
+            ink::Sample { x: 10., y: 10., pressure: Some(0.5), time: 0.0 },
+            ink::Sample { x: 80., y: 30., pressure: Some(0.6), time: 0.1 },
+        ],
+    )
+    .with_meta(Some("ink-grp-42".into()), false);
+    let s2 = ink::Stroke::new(
+        "st2",
+        ink::Brush::Pen,
+        "#d45151",
+        4.0,
+        1.0,
+        vec![
+            ink::Sample { x: 20., y: 40., pressure: Some(0.5), time: 0.0 },
+            ink::Sample { x: 90., y: 60., pressure: Some(0.6), time: 0.1 },
+        ],
+    )
+    .with_meta(Some("ink-grp-42".into()), true);
+    ink::write(&mut c, &[s1.clone(), s2.clone()]).unwrap();
+
+    // 导出为 Excalidraw 并核验原生属性映射
+    let raw = parse(&to_excalidraw(&c).unwrap());
+    let box_el = find(&raw, "box1");
+    let bound_id = box_el["boundElements"][0]["id"].as_str().unwrap();
+    let label_el = find(&raw, bound_id);
+    assert_eq!(label_el["containerId"], "box1");
+    assert_eq!(label_el["textAlign"], "center");
+    assert_eq!(label_el["verticalAlign"], "middle");
+    assert_eq!(label_el["originalText"], "居中标题\n第二行内容");
+
+    let arrow1 = find(&raw, "e1");
+    assert_eq!(arrow1["elbowed"], true);
+    assert_eq!(arrow1["strokeStyle"], "dashed");
+    assert_eq!(arrow1["strokeWidth"], 3.0);
+
+    let arrow2 = find(&raw, "e2");
+    assert_eq!(arrow2["strokeStyle"], "dotted");
+    assert_eq!(arrow2["strokeWidth"], 4.5);
+    assert!(arrow2["points"].as_array().unwrap().len() > 6, "波浪线导出应包含多点波浪采样");
+
+    assert_eq!(find(&raw, "st1")["groupIds"], json!(["ink-grp-42"]));
+    assert_eq!(find(&raw, "st2")["groupIds"], json!(["ink-grp-42"]));
+
+    // 反向导入回 Canvas，全部属性与元数据无损还原
+    let back = from_excalidraw(&raw.to_string()).unwrap();
+    assert_eq!(back.extra.get("runeTheme"), Some(&json!("blueprint")));
+    assert_eq!(
+        back.nodes()[0].extra.get("runeGroupFolded"),
+        Some(&json!(true))
+    );
+    assert_eq!(back.nodes()[2].extra.get("runeHidden"), Some(&json!(true)));
+    assert_eq!(back.edges()[0].extra.get("lineType"), Some(&json!("cs-line-elbow")));
+    assert_eq!(back.edges()[0].extra.get("lineStyle"), Some(&json!("cs-line-dashed")));
+    assert_eq!(back.edges()[0].extra.get("lineThickness"), Some(&json!("cs-line-thick")));
+    assert_eq!(back.edges()[0].extra.get("customGlow"), Some(&json!("cs-neon")));
+    assert_eq!(back.edges()[1].extra.get("lineType"), Some(&json!("cs-line-wavy")));
+
+    let back_strokes = ink::read(&back).unwrap();
+    assert_eq!(back_strokes.len(), 2);
+    assert_eq!(back_strokes[0].group_id.as_deref(), Some("ink-grp-42"));
+    assert!(!back_strokes[0].hidden);
+    assert_eq!(back_strokes[1].group_id.as_deref(), Some("ink-grp-42"));
+    assert!(back_strokes[1].hidden);
+
+    // 清空闭合图形文字后再导出，不应残留绑定文本
+    let mut cleared = back.clone();
+    cleared.nodes_mut()[1].kind = NodeKind::Text {
+        text: String::new(),
+    };
+    let raw_cleared = parse(&to_excalidraw(&cleared).unwrap());
+    let box_cleared = find(&raw_cleared, "box1");
+    let has_text_bound = box_cleared["boundElements"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|b| b["type"] == "text"));
+    assert!(!has_text_bound, "清空图形文字后应移除 boundElements 中的文本引用");
+}

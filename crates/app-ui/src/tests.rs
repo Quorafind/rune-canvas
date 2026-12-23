@@ -1202,35 +1202,128 @@ fn edge_double_click_inline_edit_and_shape_dash_styles() {
         EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).dash,
         EdgeDash::Dashed
     );
+    click(&mut rt, "edge-thickness");
+    assert_eq!(
+        EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).thickness,
+        scene::EdgeThickness::Thick
+    );
 
-    // JSON Canvas 序列化往返完整保留 runeStyle
+    // JSON Canvas 序列化往返完整保留 Canvas Style Menu 顶层字段
     let json = serde_json::to_string(&rt.state.scene.canvas).unwrap();
     let roundtrip: canvas_schema::Canvas = serde_json::from_str(&json).unwrap();
     assert_eq!(
         EdgeStyle::of(&roundtrip.edges()[0]),
         EdgeStyle {
             shape: EdgeShape::Wavy,
-            dash: EdgeDash::Dashed
+            dash: EdgeDash::Dashed,
+            thickness: scene::EdgeThickness::Thick,
         }
     );
+    assert_eq!(
+        roundtrip.edges()[0].extra.get(scene::CSM_LINE_TYPE_KEY),
+        Some(&serde_json::Value::String("cs-line-wavy".into()))
+    );
+    assert_eq!(
+        roundtrip.edges()[0].extra.get(scene::CSM_LINE_STYLE_KEY),
+        Some(&serde_json::Value::String("cs-line-dashed".into()))
+    );
+    assert_eq!(
+        roundtrip.edges()[0].extra.get(scene::CSM_LINE_THICKNESS_KEY),
+        Some(&serde_json::Value::String("cs-line-thick".into()))
+    );
 
-    // 切回默认曲线 + 实线应干净删除 runeStyle 扩展键
+    // 切回默认曲线 + 实线 + 标准粗细应干净删除扩展键
     click(&mut rt, "edge-shape-curve");
+    click(&mut rt, "edge-dash"); // dashed-round
     click(&mut rt, "edge-dash"); // dotted
+    click(&mut rt, "edge-dash"); // dotted-line
     click(&mut rt, "edge-dash"); // solid
+    click(&mut rt, "edge-thickness"); // thicker
+    click(&mut rt, "edge-thickness"); // normal
     assert_eq!(
         rt.state.scene.canvas.edges()[0]
             .extra
-            .get(scene::EDGE_STYLE_KEY),
+            .get(scene::CSM_LINE_TYPE_KEY),
+        None
+    );
+    assert_eq!(
+        rt.state.scene.canvas.edges()[0]
+            .extra
+            .get(scene::CSM_LINE_STYLE_KEY),
+        None
+    );
+    assert_eq!(
+        rt.state.scene.canvas.edges()[0]
+            .extra
+            .get(scene::CSM_LINE_THICKNESS_KEY),
         None
     );
 
-    // 撤销恢复为 dotted
+    // 撤销恢复为 thicker
     rt.state.act(Action::Undo, &mut tx);
     assert_eq!(
-        EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).dash,
-        EdgeDash::Dotted
+        EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).thickness,
+        scene::EdgeThickness::Thicker
     );
+}
+
+#[test]
+fn shape_centered_inline_edit_and_region_box_export() {
+    use crate::state::Action;
+
+    let (dir, mut rt) = ready();
+    rt.state.dir = dir.path().to_path_buf();
+    let mut tx = rune::Tx::default();
+    let shape = exchange::make_shape("box1", "rectangle", 100, 100, 240, 140, "#22675e");
+    let mut canvas = canvas_schema::Canvas::default();
+    canvas.nodes_mut().push(shape);
+    rt.state.scene = scene::Scene::new(canvas);
+    rt.frame(1. / 60.);
+
+    // 1. 闭合图形原地居中编辑（开启时隐藏选中条）
+    rt.state.begin_edit_shape(0, &mut tx);
+    rt.frame(2. / 60.);
+    assert!(rt.state.editing_shape.is_some());
+    assert!(rt.find("shape-text-editor").is_some());
+    assert!(rt.find("selection-tools").is_none());
+    rt.state.editing_shape.as_mut().unwrap().buffer = rune::TextEdit::new("方框居中文字\n第二行");
+    rt.state.commit_shape_edit(&mut tx);
+    rt.frame(3. / 60.);
+    assert!(rt.state.editing_shape.is_none());
+    assert_eq!(
+        rt.state.scene.canvas.nodes()[0].kind,
+        canvas_schema::NodeKind::Text {
+            text: "方框居中文字\n第二行".into()
+        }
+    );
+
+    // Ctrl+Z 撤销恢复为空
+    rt.state.act(Action::Undo, &mut tx);
+    assert_eq!(
+        rt.state.scene.canvas.nodes()[0].kind,
+        canvas_schema::NodeKind::Text {
+            text: String::new()
+        }
+    );
+
+    // 2. Ctrl 拉框待处理区域：按拉框尺寸新建卡片
+    rt.state.pending_region = Some(animation::Rect::new(40., 60., 320., 180.));
+    rt.state.context_menu = Some(Point::new(200., 150.));
+    rt.state.act(Action::Note, &mut tx);
+    let created = rt.state.scene.canvas.nodes().last().unwrap();
+    assert_eq!((created.x, created.y, created.width, created.height), (40, 60, 320, 180));
+
+    // 3. 区域截图导出真实 PNG 文件
+    rt.state.pending_region = Some(animation::Rect::new(20., 20., 380., 260.));
+    rt.state.act(Action::RegionSavePng, &mut tx);
+    let png_files: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("png"))
+        .collect();
+    assert_eq!(png_files.len(), 1, "应在目录中生成一张 PNG 区域截图");
+    let bytes = std::fs::read(png_files[0].path()).unwrap();
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "导出文件应具备合法 PNG 文件头");
 }
 
 #[test]

@@ -168,7 +168,7 @@ function create(host={}){
   return {root,doc,stage,ui,fire,flush,errors}
 }
 
-test('原生多行 Excalidraw 文字用多行输入，确认时保留原行尾',async t=>{
+test('原生多行 Excalidraw 文字原地居中多行输入，确认时保留原行尾',async t=>{
   const {ui,doc,fire,flush}=create()
   t.after(()=>ui.destroy())
   const item=core.makeShape('card','rectangle',0,0,260,160)
@@ -177,8 +177,10 @@ test('原生多行 Excalidraw 文字用多行输入，确认时保留原行尾',
   fire('dblclick',660,420)
   const input=doc.activeElement
   assert.equal(input.nodeName,'textarea')
+  assert.equal(input.className,'rc-shape-input')
+  assert.equal(input.style.textAlign,'center')
   input.value='更改第一行\n第二行'
-  input.parentNode.onsubmit({preventDefault(){}})
+  input.dispatch('keydown',{key:'Enter',ctrlKey:true})
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(ui.serialize().nodes[0].text,'更改第一行\r\n第二行')
 })
@@ -333,7 +335,7 @@ test('旧回环只随原文件读写，画布不生成命中路径、标签和�
   ],edges:[loop,link]}
   ui.load(board);flush()
   const descendants=node=>node.childNodes.flatMap(child=>[child,...descendants(child)])
-  const wires=descendants(stage).find(el=>el.attrs.class==='rc-wires')
+  const wires=descendants(stage).find(el=>String(el.attrs.class||'').includes('rc-wires'))
   const controls=descendants(stage).find(el=>el.attrs.class==='rc-floating')
   const preview=()=>descendants(controls).filter(el=>el.nodeName==='path')
   assert.deepEqual(descendants(wires).filter(el=>el.dataset.edge).map(el=>el.dataset.edge),['ab'])
@@ -371,7 +373,7 @@ test('海量文本卡片启用视口虚拟化：屏外不建 DOM，平移增量�
   ui.load({nodes,edges});flush()
   const descendants=node=>node.childNodes.flatMap(child=>[child,...descendants(child)])
   const nodeLayer=descendants(stage).find(el=>el.className==='rc-nodes')
-  const wires=descendants(stage).find(el=>el.attrs.class==='rc-wires')
+  const wires=descendants(stage).find(el=>String(el.attrs.class||'').includes('rc-wires'))
   // fit 后再缩放到 100% 聚焦局部区域
   await ui.action('one');flush()
   const mountedAtCenter=nodeLayer.childNodes.length

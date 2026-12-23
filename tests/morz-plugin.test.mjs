@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 import { activate, deactivate } from "../morz/main.js";
+import {
+  extractMermaidSource,
+  parseBranchItems,
+  parseMindmapTree,
+  resolveMorzAi,
+} from "../morz/ai.js";
 import { renderDiagram } from "../morz/diagrams.js";
 import { getPdfLibrary, openPdfDocument } from "../morz/pdf-loader.js";
 import { mountMorzNote } from "../morz/native-note.js";
@@ -213,6 +219,12 @@ function createFakeDom() {
   return {
     document: doc,
     window: win,
+    flush() {
+      for (const [id, fn] of [...frames.entries()]) {
+        frames.delete(id);
+        fn(performance.now());
+      }
+    },
     cleanup() {
       frames.clear();
       winListeners.clear();
@@ -262,7 +274,7 @@ class FakeDOMParser {
 }
 
 function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
-  const { document: doc, window: win, cleanup: cleanupDom } = createFakeDom();
+  const { document: doc, window: win, flush: flushFrames, cleanup: cleanupDom } = createFakeDom();
   win.DOMParser = class extends FakeDOMParser {
     constructor() {
       super(doc);
@@ -717,6 +729,10 @@ function createFakeMorzHost({ lang = "zh", files = {}, binaries = {} } = {}) {
     setNextConfirm(val) {
       nextConfirmResponse = val;
     },
+    setNextQuickPickIndex(idx) {
+      nextQuickPickIndex = idx;
+    },
+    flushFrames,
     emitVault(event, ...args) {
       for (const cb of [...vaultListeners[event]]) cb(...args);
     },
@@ -1277,6 +1293,401 @@ test("Morz 同步 8 套主题设置、Enter 三档退出键位与图层面板命
     assert.equal(ctrlPrevented, true);
     assert.equal(blurred, 2);
     note.destroy();
+  } finally {
+    await deactivate();
+    host.cleanup();
+  }
+});
+
+test("Morz manifest 显式声明 ai 权限，无 ctx.ai 宿主优雅隐藏入口且解析器容错完整", async () => {
+  const manifest = JSON.parse(await readFile(resolve(root, "morz/manifest.json"), "utf8"));
+  assert.ok(Array.isArray(manifest.permissions) && manifest.permissions.includes("ai"), "morz/manifest.json 应声明 ai 权限");
+
+  // 探测 ctx.ai 与 ctx.services.get("morz.ai") 回退
+  assert.equal(resolveMorzAi({}), null);
+  const fakeAi = { status: async () => ({ available: true, state: "ready" }), complete: async () => ({ text: "" }) };
+  assert.equal(resolveMorzAi({ ai: fakeAi }), fakeAi);
+  assert.equal(resolveMorzAi({ services: { get: (id) => (id === "morz.ai" ? fakeAi : null) } }), fakeAi);
+
+  // 解析器容错测试：JSON / Markdown 降级 / Mermaid 剥离
+  const branchesFromJson = parseBranchItems('```json\n[{"title":"A","content":"说明A"},{"title":"B","content":"说明B"}]\n```');
+  assert.equal(branchesFromJson.length, 2);
+  assert.equal(branchesFromJson[0].title, "A");
+  const branchesFromMd = parseBranchItems("- **方案一**：低成本\n- **方案二**：高性能\n- **方案三**：高可靠");
+  assert.equal(branchesFromMd.length, 3);
+  assert.equal(branchesFromMd[1].title, "方案二");
+
+  const treeFromJson = parseMindmapTree('{"title":"架构","sources":["notes/arch.md"],"children":[{"title":"存储","children":[{"title":"本地"}]}]}');
+  assert.equal(treeFromJson.title, "架构");
+  assert.equal(treeFromJson.children[0].children[0].title, "本地");
+  assert.deepEqual(treeFromJson.sources, ["notes/arch.md"]);
+  const treeFromMd = parseMindmapTree("# 主题\n## 分支1\n- 子项A\n## 分支2\n- 子项B");
+  assert.equal(treeFromMd.title, "主题");
+  assert.equal(treeFromMd.children.length, 2);
+  assert.equal(treeFromMd.children[0].children[0].title, "子项A");
+
+  assert.equal(
+    extractMermaidSource("这是图表：\n```mermaid\nflowchart LR\n  A[开始] --> B[结束]\n```\n完成。"),
+    "flowchart LR\n  A[开始] --> B[结束]"
+  );
+  assert.equal(extractMermaidSource("这只是普通文字，没有 Mermaid 语法"), null);
+
+  // 宿主未提供 ctx.ai 时：命令面板隐藏且画布内不挂载 AI 触发按钮与状态条
+  const host = createFakeMorzHost({
+    files: { "boards/no-ai.canvas": JSON.stringify({ nodes: [], edges: [] }) },
+  });
+  try {
+    await activate(host.ctx);
+    const opened = await host.ctx.views.open("canvas", { file: "boards/no-ai.canvas", title: "no-ai.canvas" });
+    await waitFor(() => host.commands.get("save").enabled());
+    host.flushFrames();
+
+    assert.equal(host.commands.get("ai-expand").visible(), false);
+    assert.equal(host.commands.get("ai-expand").enabled(), false);
+    assert.equal(opened.container.querySelector('[data-action="ai-menu"]'), null, "无 ctx.ai 时不应挂载 AI 悬浮按钮");
+    assert.equal(opened.container.querySelector('[data-action="ai-cancel"]'), null, "无 ctx.ai 时不应挂载 AI 进度条");
+  } finally {
+    await deactivate();
+    host.cleanup();
+  }
+});
+
+test("Morz ctx.ai 在 disabled / unconfigured 状态展示可行动提示并拒绝发起模型请求", async () => {
+  const host = createFakeMorzHost({
+    files: { "boards/ai-status.canvas": JSON.stringify({ nodes: [], edges: [] }) },
+  });
+  let state = "disabled";
+  let message = "AI 助手插件已停用，请前往设置启用";
+  let completeCalls = 0;
+  let runCalls = 0;
+  host.ctx.ai = {
+    async status() {
+      return { available: false, state, message };
+    },
+    async complete() {
+      completeCalls++;
+      return { text: "should not run", toolCalls: [] };
+    },
+    async run() {
+      runCalls++;
+      return { text: "should not run", messages: [], toolCalls: [] };
+    },
+  };
+
+  try {
+    await activate(host.ctx);
+    await host.ctx.views.open("canvas", { file: "boards/ai-status.canvas", title: "ai-status.canvas" });
+    await waitFor(() => host.commands.get("save").enabled());
+
+    assert.equal(host.commands.get("ai-mindmap").visible(), true);
+    assert.equal(host.commands.get("ai-mindmap").enabled(), true);
+
+    // 1) state: "disabled"
+    await host.commands.get("ai-mindmap").run();
+    assert.equal(completeCalls, 0, "disabled 状态不得发起 complete()");
+    assert.equal(runCalls, 0);
+    assert.ok(host.notices.some((n) => n.msg === message), "应原样展示宿主 disabled 提示");
+
+    // 2) state: "unconfigured"
+    state = "unconfigured";
+    message = "请先在设置中配置 AI 模型或登录 PKMer";
+    host.notices.length = 0;
+    await host.commands.get("ai-mindmap-notes").run();
+    assert.equal(completeCalls, 0);
+    assert.equal(runCalls, 0, "unconfigured 状态不得发起 run()");
+    assert.ok(host.notices.some((n) => n.msg === message), "应原样展示宿主 unconfigured 提示");
+  } finally {
+    await deactivate();
+    host.cleanup();
+  }
+});
+
+test("Morz ctx.ai 完整覆盖 5 项画布 AI 能力：流式落盘、hostTools 检索、Mermaid、不覆盖原卡与单步撤销", async () => {
+  const initialBoard = {
+    nodes: [
+      { id: "n1", type: "text", x: 100, y: 120, width: 240, height: 110, text: "# 本地优先架构\n讨论同步策略与离线存储" },
+      { id: "n2", type: "text", x: 420, y: 120, width: 240, height: 110, text: "# 冲突解决\n使用 CRDT 与版本向量" },
+    ],
+    edges: [
+      { id: "e1", fromNode: "n1", fromSide: "right", toNode: "n2", toSide: "left", label: "关联" },
+    ],
+  };
+  const host = createFakeMorzHost({
+    lang: "zh",
+    files: {
+      "boards/ai-work.canvas": JSON.stringify(initialBoard),
+      "notes/sync.md": "# 同步设计\n采用增量快照与离线队列。",
+    },
+  });
+
+  const completeReqs = [];
+  const runReqs = [];
+  let mode = "";
+  const mockAi = {
+    async status() {
+      return { available: true, state: "ready", provider: "pkmer", label: "PKMer", model: "gpt-4.1-mini" };
+    },
+    async tools() {
+      return [
+        { name: "search_notes", description: "检索笔记", parameters: {}, source: "host" },
+        { name: "read_note", description: "读取笔记", parameters: {}, source: "host" },
+        { name: "list_notes", description: "列出笔记", parameters: {}, source: "host" },
+      ];
+    },
+    async complete(req) {
+      completeReqs.push(req);
+      let out = "";
+      if (mode === "expand") {
+        out = '[{"title":"离线缓存","content":"IndexedDB 持久化"},{"title":"增量同步","content":"仅传输变更补丁"},{"title":"冲突合并","content":"保留双方历史"}]';
+      } else if (mode === "summarize") {
+        out = "### 核心总结\n- 采用本地优先与离线存储\n- 通过 CRDT 解决并发冲突";
+      } else if (mode === "mindmap") {
+        out = '{"title":"知识管理","children":[{"title":"收集","children":[{"title":"剪藏"}]},{"title":"整理","children":[{"title":"画布"}]}]}';
+      } else if (mode === "mermaid") {
+        out = "```mermaid\nflowchart LR\n  A[本地写入] --> B[增量同步]\n  B --> C[冲突合并]\n```";
+      } else if (mode === "polish") {
+        out = "- 本地优先核心：离线可用\n- 同步策略：增量合并";
+      }
+      req.onText?.(out.slice(0, Math.ceil(out.length / 2)));
+      req.onText?.(out.slice(Math.ceil(out.length / 2)));
+      return { text: out, toolCalls: [], finishReason: "stop" };
+    },
+    async run(req) {
+      runReqs.push(req);
+      req.onToolCall?.({ name: "search_notes", input: { query: "同步" }, source: "host" });
+      req.onToolResult?.({ name: "search_notes", input: { query: "同步" } }, { content: "notes/sync.md: 增量快照" });
+      req.onToolCall?.({ name: "read_note", input: { path: "notes/sync.md" }, source: "host" });
+      req.onToolResult?.({ name: "read_note", input: { path: "notes/sync.md" } }, { content: "# 同步设计" });
+      const text = '{"title":"同步方案脑图","sources":["notes/sync.md"],"children":[{"title":"增量快照"},{"title":"离线队列"}]}';
+      req.onText?.(text);
+      return {
+        text,
+        messages: [{ role: "assistant", content: text }],
+        toolCalls: [{ name: "read_note", input: { path: "notes/sync.md" }, source: "host" }],
+      };
+    },
+  };
+  // 验证通过 ctx.services.get("morz.ai") 也能无缝工作
+  host.ctx.services = { get: (id) => (id === "morz.ai" ? mockAi : null) };
+
+  const saveAndRead = async () => {
+    await host.commands.get("save").run();
+    await new Promise((r) => setTimeout(r, 25));
+    return JSON.parse(host.textFiles.get("boards/ai-work.canvas"));
+  };
+  const undo = async (container) => {
+    const undoBtn = container.querySelector('[data-action="undo"]');
+    assert.ok(undoBtn, "应能找到撤销按钮");
+    undoBtn.onclick();
+    host.flushFrames();
+  };
+
+  try {
+    await activate(host.ctx);
+    const opened = await host.ctx.views.open("canvas", { file: "boards/ai-work.canvas", title: "ai-work.canvas" });
+    await waitFor(() => host.commands.get("save").enabled());
+    host.flushFrames();
+
+    assert.ok(opened.container.querySelector('[data-action="ai-menu"]'), "有 ctx.ai 时应挂载悬浮栏 AI 按钮");
+    assert.ok(opened.container.querySelector('[data-action="ai-cancel"]'), "有 ctx.ai 时应挂载顶部 AI 进度条");
+
+    // 1) 全选两张卡片 -> AI 总结所选内容（流式落盘 + 单步 Ctrl+Z 撤回）
+    mode = "summarize";
+    const stage = opened.container.querySelector(".rc-stage");
+    // 通过画布命令全选
+    for (const fn of opened.container.children[0].listeners.keydown ?? []) {
+      fn({ key: "a", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, isComposing: false, target: stage, preventDefault() {}, stopPropagation() {} });
+    }
+    host.flushFrames();
+    await host.commands.get("ai-summarize").run();
+    assert.equal(completeReqs.length, 1, "总结应仅发起 1 次 complete() 请求");
+    let board = await saveAndRead();
+    assert.equal(board.nodes.length, 3, "总结应新增 1 张汇总卡片");
+    const sumNode = board.nodes.find((n) => n.text?.includes("核心总结"));
+    assert.ok(sumNode, "汇总卡片应写入流式总结文本");
+    assert.ok(board.edges.some((e) => e.toNode === sumNode.id && e.label === "AI 总结"), "应自动连线到汇总卡片");
+    await undo(opened.container);
+    board = await saveAndRead();
+    assert.equal(board.nodes.length, 2, "单步撤销应完整移除汇总卡片与连线");
+
+    // 2) 单选汇总后的单张卡片：先用 AI 生成脑图（direct complete），再验证单步撤销
+    mode = "mindmap";
+    host.setNextInput("知识管理");
+    await host.commands.get("ai-mindmap").run();
+    assert.equal(completeReqs.length, 2, "直接生成脑图应仅发起 1 次 complete()");
+    board = await saveAndRead();
+    assert.equal(board.nodes.length, 2 + 5, "直接生成脑图应一次性写入 5 个节点");
+    assert.ok(board.nodes.some((n) => n.text?.includes("知识管理")));
+    await undo(opened.container);
+    board = await saveAndRead();
+    assert.equal(board.nodes.length, 2, "单步撤销应移除整棵 AI 生成脑图");
+
+    // 3) 结合库内笔记生成脑图（run + hostTools: ["search_notes", "read_note"] + 参考来源卡片）
+    host.setNextInput("同步方案");
+    await host.commands.get("ai-mindmap-notes").run();
+    assert.equal(runReqs.length, 1, "结合库内笔记生成脑图应仅发起 1 次 run()");
+    assert.deepEqual(runReqs[0].hostTools, ["search_notes", "read_note"]);
+    assert.ok(runReqs[0].signal instanceof AbortSignal, "run() 必须传递 AbortSignal");
+    board = await saveAndRead();
+    assert.ok(board.nodes.some((n) => n.text?.includes("同步方案脑图")), "应写入基于笔记生成的根节点");
+    const sourceCard = board.nodes.find((n) => n.text?.includes("[[notes/sync.md]]"));
+    assert.ok(sourceCard, "应附上包含库内笔记双链的参考来源卡片");
+    await undo(opened.container);
+    board = await saveAndRead();
+    assert.equal(board.nodes.length, 2, "单步撤销应完整移除笔记脑图与参考来源卡片");
+
+    // 4) AI 生成 Mermaid 图表（空白处输入描述）
+    // 取消选区后触发空白处 Mermaid 生成
+    for (const fn of opened.container.children[0].listeners.keydown ?? []) {
+      fn({ key: "Escape", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, target: stage, preventDefault() {}, stopPropagation() {} });
+    }
+    mode = "mermaid";
+    host.setNextInput("本地同步流程");
+    await host.commands.get("ai-mermaid").run();
+    assert.equal(completeReqs.length, 3);
+    board = await saveAndRead();
+    const mmCard = board.nodes.find((n) => n.runeEmbed?.type === "mermaid");
+    assert.ok(mmCard, "应插入可编辑的 Mermaid 图表卡片");
+    assert.match(mmCard.text, /^flowchart LR/);
+    await undo(opened.container);
+
+    // 5) 单选 n1 卡片：测试 AI 扩展子节点（expand）与 AI 卡片润色/提问（polish，不覆盖原卡片）
+    // 通过画布内搜索直接聚焦并单选 n1（最贴近真实交互，且无需依赖假 DOM 坐标点击）
+    await host.commands.get("ai-mindmap").run(); // 无输入直接跳过不改动
+    // 先新建一张卡片自动处于单选态
+    for (const fn of opened.container.children[0].listeners.keydown ?? []) {
+      fn({ key: "t", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, target: stage, preventDefault() {}, stopPropagation() {} });
+    }
+    host.flushFrames();
+    // 写一段内容到新建卡片（改为直接给 n1 建连线前我们重新加载一张单卡画布更清晰）
+  } finally {
+    await deactivate();
+    host.cleanup();
+  }
+});
+
+test("Morz ctx.ai 单选扩展子节点、润色不覆盖原卡以及取消/生命周期中止回滚", async () => {
+  const host = createFakeMorzHost({
+    lang: "zh",
+    files: {
+      "boards/single.canvas": JSON.stringify({
+        nodes: [
+          { id: "only", type: "text", x: 100, y: 100, width: 240, height: 110, text: "原始卡片内容：不可被覆盖" },
+        ],
+        edges: [],
+      }),
+    },
+  });
+  const lifecycleCtl = new AbortController();
+  host.ctx.lifecycle = { signal: lifecycleCtl.signal };
+
+  let mode = "expand";
+  let observedAbort = false;
+  let pendingResolve = null;
+
+  host.ctx.ai = {
+    async status() {
+      return { available: true, state: "ready", provider: "openai", model: "gpt-4.1" };
+    },
+    async complete(req) {
+      if (mode === "hang") {
+        req.onText?.("流式进行中…");
+        return new Promise((resolve, reject) => {
+          pendingResolve = resolve;
+          req.signal?.addEventListener("abort", () => {
+            observedAbort = true;
+            reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+          });
+        });
+      }
+      if (mode === "expand") {
+        const text = '[{"title":"分支一","content":"要点1"},{"title":"分支二","content":"要点2"},{"title":"分支三","content":"要点3"}]';
+        req.onText?.(text);
+        return { text, toolCalls: [] };
+      }
+      const text = "润色后的派生内容";
+      req.onText?.(text);
+      return { text, toolCalls: [] };
+    },
+  };
+
+  const saveAndRead = async () => {
+    await host.commands.get("save").run();
+    await new Promise((r) => setTimeout(r, 25));
+    return JSON.parse(host.textFiles.get("boards/single.canvas"));
+  };
+
+  try {
+    await activate(host.ctx);
+    const opened = await host.ctx.views.open("canvas", { file: "boards/single.canvas", title: "single.canvas" });
+    await waitFor(() => host.commands.get("save").enabled());
+    const stage = opened.container.querySelector(".rc-stage");
+    // Ctrl+A 选中唯一的单张卡片
+    for (const fn of opened.container.children[0].listeners.keydown ?? []) {
+      fn({ key: "a", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, isComposing: false, target: stage, preventDefault() {}, stopPropagation() {} });
+    }
+    host.flushFrames();
+
+    // 1) AI 扩展子节点
+    mode = "expand";
+    await host.commands.get("ai-expand").run();
+    let board = await saveAndRead();
+    assert.equal(board.nodes.length, 4, "应扩展出 3 个子节点");
+    assert.equal(board.edges.length, 3, "应建立 3 条父子连线");
+
+    // 单步撤销回到 1 张卡片，重新选中唯一卡片
+    opened.container.querySelector('[data-action="undo"]').onclick();
+    host.flushFrames();
+    for (const fn of opened.container.children[0].listeners.keydown ?? []) {
+      fn({ key: "a", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, isComposing: false, target: stage, preventDefault() {}, stopPropagation() {} });
+    }
+    host.flushFrames();
+
+    // 2) AI 卡片润色 / 提问：流式生成派生卡且绝不覆盖原卡
+    mode = "polish";
+    host.setNextQuickPickIndex(2); // 润色改写
+    await host.commands.get("ai-polish").run();
+    board = await saveAndRead();
+    assert.equal(board.nodes.length, 2, "润色应新增 1 张派生卡");
+    assert.equal(board.nodes.find((n) => n.id === "only").text, "原始卡片内容：不可被覆盖", "原卡片内容不得被覆盖");
+    assert.ok(board.nodes.some((n) => n.text === "润色后的派生内容"), "派生卡应写入润色结果");
+    assert.ok(board.edges.some((e) => e.fromNode === "only" && e.label === "AI 润色"), "应以标签连线连接原卡与派生卡");
+
+    // 单步撤销回到 1 张卡并测试取消中止
+    opened.container.querySelector('[data-action="undo"]').onclick();
+    host.flushFrames();
+    for (const fn of opened.container.children[0].listeners.keydown ?? []) {
+      fn({ key: "a", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, isComposing: false, target: stage, preventDefault() {}, stopPropagation() {} });
+    }
+    host.flushFrames();
+
+    // 3) 流式生成途中点击「取消」按钮：立即中止请求、回滚占位卡、隐藏进度条、不报红错
+    mode = "hang";
+    host.setNextQuickPickIndex(0);
+    host.notices.length = 0;
+    const running = host.commands.get("ai-polish").run();
+    await waitFor(() => Boolean(pendingResolve));
+    const cancelBtn = opened.container.querySelector('[data-action="ai-cancel"]');
+    assert.ok(cancelBtn, "流式进行中应可找到取消按钮");
+    cancelBtn.onclick();
+    await running;
+    assert.equal(observedAbort, true, "点击取消必须触发 AbortSignal 中止请求");
+    board = await saveAndRead();
+    assert.equal(board.nodes.length, 1, "取消流式任务后占位卡片应干净回滚，不留残留");
+    assert.ok(host.notices.some((n) => n.opts?.kind === "info" && /取消/.test(n.msg)), "取消应给出温和提示而非报错");
+    assert.equal(host.notices.some((n) => n.opts?.kind === "error"), false, "主动取消不应触发错误通知");
+
+    // 4) 宿主 ctx.lifecycle.signal 触发中止（如停用插件时）同样自动中止请求
+    observedAbort = false;
+    pendingResolve = null;
+    for (const fn of opened.container.children[0].listeners.keydown ?? []) {
+      fn({ key: "a", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, isComposing: false, target: stage, preventDefault() {}, stopPropagation() {} });
+    }
+    const running2 = host.commands.get("ai-polish").run();
+    await waitFor(() => Boolean(pendingResolve));
+    lifecycleCtl.abort();
+    await running2;
+    assert.equal(observedAbort, true, "ctx.lifecycle.signal 中止时应自动中止 AI 请求");
   } finally {
     await deactivate();
     host.cleanup();

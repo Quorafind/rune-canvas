@@ -1,25 +1,33 @@
 // 三端采用相同的交互语义。浏览器和 Obsidian 各自绘制菜单（均支持子菜单）。
-export function canvasMenuItems({edge,edgeStyle,target,count,selectedNodes=0,selectedInk=0,selectedInkGroup=false,canGroupInk=false,hasHidden=false,layersOpen=false,groupFolded=false,groups,canPaste,canEdit,vault,canReveal,mindmap},invoke) {
+import { DEFAULT_CSM_EDGE_CONFIG, edgeAttrValue } from '../edge-style-menu.js'
+
+export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,selectedNodes=0,selectedInk=0,selectedInkGroup=false,canGroupInk=false,hasHidden=false,layersOpen=false,groupFolded=false,groups,canPaste,canEdit,vault,canReveal,mindmap,aiActions=null},invoke) {
   const item=(title,icon,key,flags={})=>({title,icon,run:()=>invoke(key,flags.value),...flags})
   const group=(title,icon,submenu)=>({title,icon,submenu})
+  const aiEntry=Array.isArray(aiActions)&&aiActions.length
+    ? group('AI 助手','sparkles',aiActions.map(a=>item(a.title,a.icon||'sparkles','ai-run',{value:a.key})))
+    : null
   const remove=item('删除所选','trash-2','delete',{danger:true})
   if(edge){
-    const curShape=edgeStyle?.shape||'curve'
-    const curDash=edgeStyle?.dash||'solid'
+    const cfg=edgeMenuConfig||DEFAULT_CSM_EDGE_CONFIG
     const mark=(on,text)=>(on?'✓ ':'')+text
+    const styleEntries=[]
+    for(const m of cfg.menuItems||[]){
+      const subs=cfg.subMenuItems?.[m.type]||[]
+      const currentVal=edgeAttrValue(edge,m.type)
+      if(subs.length){
+        const children=[
+          item(mark(!currentVal,'默认'),'edge-curve','edge-csm-style',{value:{type:m.type,className:'',toggle:false}}),
+          ...subs.map(sub=>item(mark(currentVal===sub.class,sub.name),sub.icon||m.icon||'edge-curve','edge-csm-style',{value:{type:m.type,className:sub.class,toggle:true}})),
+        ]
+        styleEntries.push(group(m.name,m.icon||'edge-curve',children))
+      }else{
+        styleEntries.push(item(mark(currentVal===m.class,m.name),m.icon||'edge-curve','edge-csm-style',{value:{type:m.type,className:m.class,toggle:true}}))
+      }
+    }
     return [
       item('编辑连线标签','pencil','edit'),
-      group('连线形状','edge-curve',[
-        item(mark(curShape==='curve','曲线'),'edge-curve','edge-shape',{value:'curve'}),
-        item(mark(curShape==='straight','直线'),'edge-straight','edge-shape',{value:'straight'}),
-        item(mark(curShape==='elbow','折线'),'edge-elbow','edge-shape',{value:'elbow'}),
-        item(mark(curShape==='wavy','波浪线'),'edge-wavy','edge-shape',{value:'wavy'}),
-      ]),
-      group('连线线型','edge-dash-dashed',[
-        item(mark(curDash==='solid','实线'),'edge-dash-solid','edge-dash',{value:'solid'}),
-        item(mark(curDash==='dashed','虚线'),'edge-dash-dashed','edge-dash',{value:'dashed'}),
-        item(mark(curDash==='dotted','点线'),'edge-dash-dotted','edge-dash',{value:'dotted'}),
-      ]),
+      ...styleEntries,
       group('箭头','arrow-right',[
         item(edge.fromEnd==='arrow'?'移除起点箭头':'添加起点箭头','arrow-left','start'),
         item(edge.toEnd==='none'?'添加终点箭头':'移除终点箭头','arrow-right','end'),
@@ -39,6 +47,7 @@ export function canvasMenuItems({edge,edgeStyle,target,count,selectedNodes=0,sel
       item('Mermaid 图表','workflow','mermaid'),
       item('PDF 页面','file-text','pdf'),
     ]),
+    ...(aiEntry?[null,aiEntry]:[]),
     null,
     group('脑图模式','git-fork',[
       item(mindmap?.enabled?'关闭脑图模式':'开启脑图模式','git-fork','mindmap-toggle'),
@@ -119,6 +128,7 @@ export function canvasMenuItems({edge,edgeStyle,target,count,selectedNodes=0,sel
   else if(count>=2&&!canGroupInk&&(!selectedInk||selectedNodes>0))layoutItems.push(item('将所选对象编组 (Ctrl+G)','group','group-selection'))
   if(layoutItems.length>1)menu.push(group('编组与排列','layout-grid',layoutItems))
   else if(layoutItems.length===1)menu.push(layoutItems[0])
+  if(aiEntry)menu.push(aiEntry)
   return [
     ...menu,
     item('隐藏所选图层','eye-off','hide-selection'),
@@ -147,6 +157,29 @@ export function wireDropMenuItems({ vault = false, hasExisting = false }, invoke
     ] : []),
     item('导入外部附件…', 'image', 'import'),
     ...(hasExisting ? [item('连接到画布已有卡片…', 'git-fork', 'existing')] : []),
+    null,
+    item('插入 LaTeX 公式', 'sigma', 'formula'),
+    item('插入 Mermaid 图表', 'workflow', 'mermaid'),
+    item('插入 PDF 页面', 'file-text', 'pdf'),
+  ]
+}
+
+// 按住 Ctrl/Cmd 拖动拉框松手后弹出的区域操作菜单：支持直接导出该区域高清截图，或按所拉方框尺寸创建/引入节点。
+export function regionBoxMenuItems({ vault = false }, invoke) {
+  const item = (title, icon, key) => ({ title, icon, run: () => invoke(key) })
+  return [
+    item('复制选中区域截图 (PNG)', 'camera', 'region-copy-png'),
+    item('保存选中区域截图 (PNG)', 'download', 'region-save-png'),
+    null,
+    item('新建文本卡片', 'file-plus-2', 'note'),
+    item('新建分组', 'square-dashed', 'group'),
+    item('添加链接', 'link', 'link'),
+    null,
+    ...(vault ? [
+      item('引入库内文件…', 'file-text', 'vault-file'),
+      item('引入 Bases 数据库…', 'database', 'base'),
+    ] : []),
+    item('导入外部附件…', 'image', 'import'),
     null,
     item('插入 LaTeX 公式', 'sigma', 'formula'),
     item('插入 Mermaid 图表', 'workflow', 'mermaid'),
