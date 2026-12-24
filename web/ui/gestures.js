@@ -1,4 +1,4 @@
-import {anchor,bounds,clamp,dist,contains,gridTarget,guideIndex,objectGuide,objectGuideSet,ports,rect,rectDistance,sides,uid,visualBounds} from './geometry.js'
+import {anchor,bounds,clamp,dist,contains,gridTarget,guideIndex,marqueeHits,objectGuide,objectGuideSet,ports,rect,rectDistance,sides,uid,visualBounds} from './geometry.js'
 import {transform} from '../ink.js'
 import {delayCall,stopDelay} from '../timers.js'
 
@@ -1027,12 +1027,15 @@ export function installGestures(s, view, api, signal) {
         g.guides={box:g.marquee}
       } else if(g.kind==='marquee'){
         g.marquee=rect(g.start,p)
+        const mode=s.preferences?.marqueeMode||'contain'
+        const leftward=p.x<g.start.x
+        g.marqueeIntersect=mode==='intersect'||(mode==='direction'&&leftward)
         s.selected=new Set(g.old);s.selectedInk=new Set(g.oldInk)
-        for(const n of s.nodes)if(!s.hidden.has(n.id)&&contains(g.marquee,s.display(n)))s.selected.add(n.id)
+        for(const n of s.nodes)if(!s.hidden.has(n.id)&&marqueeHits(g.marquee,s.display(n),mode,leftward))s.selected.add(n.id)
         const hitGroups=new Set()
         for(const stroke of s.strokes){
           if(stroke.hidden||s.hiddenInk?.has(stroke.id))continue
-          if(contains(g.marquee,ink.bounds(stroke))){
+          if(marqueeHits(g.marquee,ink.bounds(stroke),mode,leftward)){
             s.selectedInk.add(stroke.id)
             if(stroke.groupId)hitGroups.add(stroke.groupId)
           }
@@ -1161,6 +1164,15 @@ export function installGestures(s, view, api, signal) {
       if(valid){
         api.dropRegionBox?.({rect:{...box},clientX:e.clientX,clientY:e.clientY,event:e})
       }
+      api.repaint()
+      return
+    }
+    if(g.kind==='marquee'&&g.moved&&s.colorBrush&&s.tool==='select'&&!s.locked){
+      const brushedBox=g.marquee?{...g.marquee}:null
+      const intersectMode=Boolean(g.marqueeIntersect)
+      guard={here,time:e.timeStamp,type:e.pointerType}
+      s.gesture=null
+      api.brushSelection?.(brushedBox,intersectMode)
       api.repaint()
       return
     }

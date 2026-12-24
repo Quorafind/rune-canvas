@@ -4,12 +4,13 @@ import { THEME_IDS } from './themes.js'
 export const defaults=Object.freeze({
   gridVisible:true,gridSnap:true,gridSize:20,smartGuides:true,snapObjects:true,
   guideTolerance:6,snapPorts:true,zoomToPointer:true,
-  saveMode:'manual',saveDelay:5,saveOnClose:true,newFormat:'canvas',
+  saveMode:'manual',saveDelay:5,saveOnClose:true,newFormat:'canvas',openCanvasByDefault:false,
   gap:24,padding:24,columns:0,fit:true,order:'visual',
   mindmapMode:false,mindmapDirection:'LR',mindmapAutoLayout:true,
   mindmapHorizontalGap:180,mindmapVerticalGap:36,mindmapInheritColor:true,
   mindmapNodeWidth:240,mindmapNodeHeight:84,
   autoResizeNodes:false,highlightConnected:true,compactEdgeLabels:false,
+  marqueeMode:'contain',
   editEnterMode:'newline',pasteViaObsidianEditor:true,
   colorTheme:'default',
   syncCanvasStyleMenu:true,edgeStyleMenuJson:'',
@@ -22,6 +23,7 @@ const ranges={
 const choices={
   saveMode:['manual','idle','blur'],newFormat:['canvas','excalidraw.md','excalidraw'],order:['visual','layer','reverse'],
   mindmapDirection:['LR','RL','BI','TB','BT'],
+  marqueeMode:['contain','intersect','direction'],
   editEnterMode:['newline','mindmap-finish','finish'],
   colorTheme:THEME_IDS,
 }

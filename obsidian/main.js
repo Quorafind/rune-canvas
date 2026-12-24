@@ -9,7 +9,8 @@ import { delayCall, hostGlobal, stopDelay } from "../web/timers.js";
 import { autosave } from "./autosave.js";
 import { createVaultHistory } from "./history.js";
 import { nestedHost } from "./nested.js";
-import { mountBase, openBase } from "./bases.js";
+import { buildBaseSampleTemplate, mountBase, openBase } from "./bases.js";
+import { hasTemplaterSyntax, renderBaseTemplate } from "./templater.js";
 import { mountNativeNote } from "./native-note.js";
 import { installCanvasMenus, populateMenu, revealFileInExplorer, showCanvasMenu } from "./context-menu.js";
 import { installNoteEmbeds } from "./note-embeds.js";
@@ -373,6 +374,7 @@ class CanvasView extends ItemView {
     this.loadedDocument = false;
     this.navigation = true;
     this.revision = 0;
+    this.baseSnapshots = new Map();
     this.scope = new Scope(this.app.scope);
     for (const [modifiers, action] of [[["Mod"], "save"], [["Mod", "Shift"], "save-as"]]) {
       this.scope.register(modifiers, "s", (event) => {
@@ -427,6 +429,15 @@ class CanvasView extends ItemView {
   getViewType() { return VIEW; }
   getDisplayText() { return this.document?.info.title ?? "Rune Canvas"; }
   getIcon() { return ICON; }
+
+  syncHeader() {
+    const title = this.getDisplayText();
+    this.titleEl?.setText?.(title);
+    this.leaf?.updateHeader?.();
+    if (this.leaf?.tabHeaderInnerTitleEl?.setText) {
+      this.leaf.tabHeaderInnerTitleEl.setText(title);
+    }
+  }
 
   isReady() {
     return !!this.studio && this.loadedDocument && !this.loading && !this.closed;
@@ -504,6 +515,7 @@ class CanvasView extends ItemView {
       this.studio?.load(data.board, data.title, data.format);
       this.loadedDocument = true;
       this.loadError = null;
+      this.syncHeader();
     } catch (error) {
       this.loadError = error;
       if (!this.plugin.openRequests.has(this.leaf) && !this.closed) report(error);
@@ -532,6 +544,7 @@ class CanvasView extends ItemView {
     }
     this.quickDrop?.cancel();
     this.auto.reset();
+    this.baseSnapshots?.clear?.();
     this.document = next;
     return data;
   }
@@ -549,6 +562,7 @@ class CanvasView extends ItemView {
     if (revision !== this.revision || doc !== this.document || this.closed) return;
     const data = await this.switchDocument(source.file);
     this.studio?.load(data.board, data.title, data.format);
+    this.syncHeader();
   }
 
   onFileRenamed(file, oldPath) {
@@ -558,7 +572,7 @@ class CanvasView extends ItemView {
     if (!affected) return;
     if (this.document?.source?.file === file) {
       this.studio?.rename?.(this.document.info.title, this.document.format);
-      this.leaf?.updateHeader?.();
+      this.syncHeader();
       this.app.workspace.requestSaveLayout();
     }
   }
@@ -578,6 +592,24 @@ class CanvasView extends ItemView {
     if (file !== this.document?.source?.file || this.busy || this.closed) return;
     stopDelay(doc, this.reloadTimer);
     this.reloadTimer = delayCall(doc, run(() => this.refresh()), 150);
+  }
+
+  async openInNativeCanvas() {
+    const doc = this.document;
+    if (!doc?.source?.file || doc.format !== "canvas") {
+      throw new Error("请先将当前画布保存为 JSON Canvas (.canvas)");
+    }
+    if (!this.studio || this.busy || this.studio.isDirty() || this.studio.isRecording()) {
+      throw new Error("请先结束录音并保存当前画布，再用 Obsidian 原生白板打开");
+    }
+    const { path } = doc.source;
+    await doc.check(doc.source);
+    if (doc !== this.document || !this.studio || this.busy || this.studio.isDirty() || this.studio.isRecording()) {
+      throw new Error("当前画布已变化，已取消切换");
+    }
+    this.plugin.nativeCanvasBypass?.set?.(this.leaf, path);
+    await this.leaf.setViewState({ type: "canvas", active: true, state: { file: path } });
+    await this.app.workspace.revealLeaf(this.leaf);
   }
 
   async openInExcalidraw() {
@@ -622,6 +654,7 @@ class CanvasView extends ItemView {
       const target = copy ? await askPath(this.app, doc, format) : null;
       if (!this.studio || (copy && !target)) return false;
       const result = await doc.save(board, format, target, drafts, options);
+      this.syncHeader();
       this.app.workspace.requestSaveLayout();
       return result;
     })();
@@ -662,6 +695,9 @@ class CanvasView extends ItemView {
     const items = [];
     if (this.document?.source?.file) {
       items.push({ title: "在文件列表中显示", icon: "folder-search", run: () => this.revealFile() });
+      if (this.document.format === "canvas") {
+        items.push({ title: "用 Obsidian 原生白板打开", icon: "layout-grid", run: () => this.openInNativeCanvas() });
+      }
       items.push(null);
     }
     items.push(
@@ -710,7 +746,43 @@ class CanvasView extends ItemView {
       pickVaultFile: (baseOnly) => this.pickVaultFile(baseOnly),
       revealFile: (ref) => this.revealFile(ref),
       openBase: node=>openBase(this,node),
-      mountBase: (parent,node)=>mountBase(this,parent,node),
+      mountBase: (parent, node, hooks) => {
+        const handle = mountBase(this, parent, node, {
+          onData: (snapshot) => {
+            this.baseSnapshots.set(node.id, snapshot);
+            hooks?.onData?.(snapshot);
+            this.studio?.notifyBaseData?.(node.id, snapshot);
+          },
+        });
+        return {
+          ...handle,
+          destroy: () => {
+            this.baseSnapshots.delete(node.id);
+            handle.destroy();
+            this.studio?.notifyBaseData?.(node.id, null);
+          },
+        };
+      },
+      hasDynamicSyntax: (text) => hasTemplaterSyntax(text),
+      sampleDynamicTemplate: (baseIds = []) => {
+        const snap = (baseIds || []).map((id) => this.baseSnapshots.get(id)).find(Boolean) ?? null;
+        return buildBaseSampleTemplate(snap);
+      },
+      renderDynamicCard: async (node, rawText, baseIds = []) => {
+        const snapshots = (baseIds || []).map((id) => this.baseSnapshots.get(id)).filter(Boolean);
+        if (baseIds?.length && !snapshots.length) return null;
+        const isMd = node?.type === "file" && /\.(?:md|markdown)$/i.test(node.file || "");
+        const targetFile = isMd ? (this.document?.fileFor?.(node.file) ?? null) : null;
+        try {
+          return await renderBaseTemplate(this.app, rawText, snapshots, {
+            targetFile,
+            sourcePath: targetFile?.path || this.document?.source?.path || "",
+          });
+        } catch (err) {
+          const msg = (err instanceof Error ? err.message : String(err || "解析失败")).replace(/\r?\n/g, " ");
+          return `> [!danger] 动态模板解析错误\n> \`${msg}\``;
+        }
+      },
       mountNote: (parent,node,initial,hooks)=>mountNativeNote(this,parent,node,initial,hooks),
       contextMenu:(event,items,onClose)=>showCanvasMenu(this.app,event,items,onClose),
       preferences: this.plugin.preferences,
@@ -727,6 +799,7 @@ class CanvasView extends ItemView {
         if (!file) return false;
         const data = await this.switchDocument(file);
         this.studio?.load(data.board, data.title, data.format);
+        this.syncHeader();
         return true;
       },
       onPreferencesChange: (next, prev) => {
@@ -755,11 +828,13 @@ class CanvasView extends ItemView {
         const file = await chooseBoard(this.app);
         if (!file) return null;
         const data = await this.switchDocument(file);
+        this.syncHeader();
         this.app.workspace.requestSaveLayout();
         return data;
       },
       new: async () => {
         const data = await this.switchDocument();
+        this.syncHeader();
         this.app.workspace.requestSaveLayout();
         return data;
       },
@@ -839,6 +914,7 @@ class CanvasView extends ItemView {
     const root = this.contentEl.createDiv({ cls: "rc-obsidian-root" });
     this.root = root;
     this.studio = mount(root, this.host(), this.core);
+    this.syncHeader();
     // 在宿主工作区接收事件之前声明目标，只接管当前画布内的拖放。
     const surface = root.ownerDocument?.defaultView ?? root;
     const inside = (event) => this.isReady() && !event.target?.closest?.(".rc-base-content") &&
@@ -940,6 +1016,7 @@ class CanvasView extends ItemView {
       }
     } finally {
       this.closed = true;
+      this.baseSnapshots?.clear?.();
       this.plugin.history?.dropMemory(this.unsavedHistoryKey);
       this.signalMount();
       this.studio?.destroy();
@@ -964,8 +1041,16 @@ export default class RuneCanvasPlugin extends Plugin {
     const data = { ...this.savedData, preferences: next };
     await this.saveData(data);
     this.savedData = data;
+    const wasIntercepting = Boolean(this.preferences?.openCanvasByDefault);
     const reschedule = next.saveMode !== this.preferences.saveMode || next.saveDelay !== this.preferences.saveDelay;
     this.preferences = next;
+    if (!wasIntercepting && next.openCanvasByDefault) {
+      // 刚开启开关时豁免当前已打开的原生白板标签页，避免突然强行中断用户正在查看的旧标签。
+      for (const leaf of this.app.workspace.getLeavesOfType?.("canvas") ?? []) {
+        const p = leaf.view?.file?.path ?? leaf.getViewState?.()?.state?.file;
+        if (typeof p === "string" && p) this.nativeCanvasBypass?.set?.(leaf, p);
+      }
+    }
     for (const { view } of this.app.workspace.getLeavesOfType(VIEW)) {
       if (!(view instanceof CanvasView)) continue;
       if (reschedule) view.auto.reset();
@@ -1065,6 +1150,7 @@ export default class RuneCanvasPlugin extends Plugin {
       }
       const { title, format } = view.document.info;
       view.studio.load(draft.board, title, format, draft.notes, true);
+      view.syncHeader?.();
       this.app.workspace.requestSaveLayout();
       void this.persistEmergencyDrafts();
     } catch (error) {
@@ -1099,9 +1185,47 @@ export default class RuneCanvasPlugin extends Plugin {
     } catch { /* 未安装或配置文件不可读时静默回退内置默认配置 */ }
   }
 
+  async maybeInterceptNativeCanvasLeaf(leaf) {
+    if (!leaf || !this.preferences?.openCanvasByDefault || this.redirectingLeaves?.has(leaf)) return false;
+    const viewType = leaf.view?.getViewType?.() ?? leaf.getViewState?.()?.type;
+    if (viewType !== "canvas") {
+      if (viewType && viewType !== "empty") this.nativeCanvasBypass?.delete?.(leaf);
+      return false;
+    }
+    const rawPath = leaf.view?.file?.path ?? leaf.getViewState?.()?.state?.file;
+    if (typeof rawPath !== "string" || !rawPath) return false;
+    let cleanPath;
+    try {
+      cleanPath = safePath(rawPath, { allowDotDir: true });
+    } catch {
+      return false;
+    }
+    if (this.nativeCanvasBypass?.get?.(leaf) === cleanPath) return false;
+    this.nativeCanvasBypass?.delete?.(leaf);
+    const file = this.app.vault.getFileByPath(cleanPath);
+    if (!isBoard(file, this.app) || file.extension?.toLowerCase?.() !== "canvas") return false;
+    this.redirectingLeaves.add(leaf);
+    const state = { path: file.path, format: "canvas" };
+    this.openRequests.set(leaf, state);
+    try {
+      const active = this.app.workspace.activeLeaf === leaf;
+      await leaf.setViewState({ type: VIEW, active, state });
+      if (leaf.view instanceof CanvasView) await leaf.view.whenReady(state);
+      return true;
+    } catch (error) {
+      report(error);
+      return false;
+    } finally {
+      this.openRequests.delete(leaf);
+      this.redirectingLeaves.delete(leaf);
+    }
+  }
+
   async onload() {
     this.savedData = await this.loadData() ?? {};
     this.csmSettingsCache = null;
+    this.nativeCanvasBypass = new WeakMap();
+    this.redirectingLeaves = new WeakSet();
     void this.loadCanvasStyleMenuCache();
     this.preferences = normalizePreferences(this.savedData.preferences);
     this.history = createVaultHistory(this);
@@ -1119,8 +1243,18 @@ export default class RuneCanvasPlugin extends Plugin {
       previous = leaf;
       if (this.nativeEditor && leaf !== this.editLeaf) this.nativeEditor.abort();
       this.charts?.schedule(leaf);
+      void this.maybeInterceptNativeCanvasLeaf(leaf);
     }));
-    this.registerEvent(workspace.on("file-open", () => this.charts.schedule(workspace.activeLeaf)));
+    this.registerEvent(workspace.on("file-open", () => {
+      this.charts.schedule(workspace.activeLeaf);
+      void this.maybeInterceptNativeCanvasLeaf(workspace.activeLeaf);
+    }));
+    this.registerEvent(workspace.on("layout-change", () => {
+      if (!this.preferences?.openCanvasByDefault) return;
+      for (const leaf of workspace.getLeavesOfType?.("canvas") ?? []) {
+        void this.maybeInterceptNativeCanvasLeaf(leaf);
+      }
+    }));
     this.registerEvent(workspace.on("css-change", () => {
       for (const leaf of workspace.getLeavesOfType(VIEW)) {
         if (leaf.view instanceof CanvasView) leaf.view.studio?.refreshTheme?.();
@@ -1172,6 +1306,9 @@ export default class RuneCanvasPlugin extends Plugin {
       },
     });
     contextual("open-active", "打开当前画布文件", () => isBoard(activeFile(), this.app) && activeFile(), (file) => this.openTab(file));
+    contextual("open-in-native-canvas", "用 Obsidian 原生白板打开当前画布",
+      () => activeView()?.document?.source?.file && activeView()?.document?.format === "canvas" && activeView(),
+      (view) => view.openInNativeCanvas());
     contextual("open-in-excalidraw", "用原版 Excalidraw 打开当前画布", activeView, (view) => view.openInExcalidraw());
     contextual("edit-native-mermaid", "编辑原版 Excalidraw 中选中的 Mermaid 图表",
       () => !this.nativeEditor && workspace.activeLeaf?.view?.getViewType?.() === EXCALIDRAW && workspace.activeLeaf,

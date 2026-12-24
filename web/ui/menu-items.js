@@ -1,7 +1,7 @@
 // 三端采用相同的交互语义。浏览器和 Obsidian 各自绘制菜单（均支持子菜单）。
 import { DEFAULT_CSM_EDGE_CONFIG, edgeAttrValue } from '../edge-style-menu.js'
 
-export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,selectedNodes=0,selectedInk=0,selectedInkGroup=false,canGroupInk=false,hasHidden=false,layersOpen=false,groupFolded=false,groups,canPaste,canEdit,vault,canReveal,mindmap,aiActions=null},invoke) {
+export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,selectedNodes=0,selectedInk=0,selectedInkGroup=false,canGroupInk=false,hasHidden=false,layersOpen=false,groupFolded=false,groups,canPaste,canEdit,vault,canReveal,mindmap,dynamicCard=null,aiActions=null},invoke) {
   const item=(title,icon,key,flags={})=>({title,icon,run:()=>invoke(key,flags.value),...flags})
   const group=(title,icon,submenu)=>({title,icon,submenu})
   const aiEntry=Array.isArray(aiActions)&&aiActions.length
@@ -96,6 +96,16 @@ export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,sele
       item('连接到画布节点… (Ctrl+Shift+K)','link','quick-link'),
       item('按双链自动连线','link','auto-link'),
     ]))
+    if(dynamicCard?.connected){
+      menu.push(group('动态数据 (Base)','database',[
+        ...(dynamicCard.active?[
+          item('固化当前动态结果为静态文本','file-text','dynamic-freeze'),
+          item('刷新 Base 动态数据','workflow','dynamic-refresh'),
+          null,
+        ]:[]),
+        item('填入 Base 动态模板示例','database','dynamic-fill-sample'),
+      ]))
+    }
   } else if(count>1&&!groups) {
     menu.push(group('批量卡片增强','layers',[
       item('折叠 / 展开所选卡片','list-checks','card-fold'),

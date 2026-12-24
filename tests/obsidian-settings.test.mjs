@@ -7,8 +7,14 @@ import { defaults, normalizePreferences } from "../web/preferences.js";
 class Control {
   constructor(type) {
     this.type = type;
+    const classes = new Set();
+    const classList = {
+      add: (...xs) => xs.forEach((x) => classes.add(x)),
+      has: (x) => classes.has(x),
+    };
+    this.selectEl = { classList };
     this.inputEl = {
-      style: {}, value: "",
+      style: {}, value: "", classList,
       setAttribute(name, value) { this[name] = value; },
       blur() { this.blurred = true; },
     };
@@ -91,16 +97,21 @@ test("现代设置搜索与旧版渲染提供同样的控件，显示时不写�
     }
   }
   assert.equal(rows.filter((row) => row.heading).length, 6);
-  assert.equal(new Set(keys).size, 33);
+  assert.equal(new Set(keys).size, 35);
   assert(!keys.includes("confirmDiscard"));
+  assert.equal(modern.rows.find((row) => row.name === "默认用 Rune Canvas 打开 .canvas 文件").control.value, false);
   assert.equal(modern.rows.find((row) => row.name === "关闭画布时自动保存").control.value, true);
   assert.deepEqual(modern.rows.map((row) => row.name), rows.filter((row) => !row.heading).map((row) => row.name));
   assert.match(modern.rows[0].desc, /临时设置优先/);
   assert.equal(modern.rows.find((row) => row.name === "网格间距").control.value, "160");
   assert.equal(modern.rows.find((row) => row.name === "默认画布格式").control.value, "excalidraw.md");
+  const themeCtrl = modern.rows.find((row) => row.name === "默认配色主题").control;
+  assert.equal(themeCtrl.selectEl.classList.has("rc-settings-select"), true, "下拉控件应挂载限宽类名防止挤压左侧标签");
+  assert.ok(Object.values(themeCtrl.options).every((label) => label.length <= 16), "配色下拉选项文案应保持精炼");
+  assert.equal(modern.rows.find((row) => row.name === "框选节点方式").control.value, "contain");
   assert.match(modern.rows.find((row) => row.name === "保存方式").desc, /未命名.*恢复.*冲突.*录音/);
   tab.display();
-  assert.equal(rows.length, 40);
+  assert.equal(rows.length, 42);
   assert.equal(writes.length, 0);
 });
 
@@ -117,7 +128,15 @@ test("只有空闲保存启用等待时间，切换选项只写入变动字段",
   assert.equal(control("吸附到网格").value, true);
   await control("排列顺序").change("reverse");
   await control("关闭画布时自动保存").change(false);
-  assert.deepEqual(writes, [{ saveMode: "idle" }, { saveMode: "blur" }, { gridVisible: false }, { order: "reverse" }, { saveOnClose: false }]);
+  await control("默认用 Rune Canvas 打开 .canvas 文件").change(true);
+  assert.deepEqual(writes, [
+    { saveMode: "idle" },
+    { saveMode: "blur" },
+    { gridVisible: false },
+    { order: "reverse" },
+    { saveOnClose: false },
+    { openCanvasByDefault: true },
+  ]);
 });
 
 test("数字字段按共享边界取整，清空或无效输入不会改动已有设置", async () => {

@@ -122,9 +122,8 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
   const root = doc.createElement('div');
   root.className = 'rc-note';
   root.dir = 'auto';
-  root.setAttribute('aria-label', 'Markdown 笔记');
   parent.append(root);
-  let source = '', rows = [], version = 0;
+  let source = '', shown = '', dynamicPreview = null, rows = [], version = 0;
   let editing = false, disposed = false, composing = false;
   let active = null, beforeNative = null, parsing = false, repaint = false;
   let lastEdit = null;
@@ -203,7 +202,7 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
     repaint = false;
     const rev = version;
     try {
-      const parsed = await core.parseMarkdown(source);
+      const parsed = await core.parseMarkdown(shown);
       if (disposed || rev !== version) return;
       if (composing) { repaint = true; return; }
       const sel = editing && selection();
@@ -242,10 +241,10 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
     else row.el.replaceChildren(doc.createElement('br'));
   }
 
-  function update(text, sel, reconcile = false) {
-    source = text;
+  function renderShown(displayText, sel, reconcile = false) {
+    shown = displayText;
     version++;
-    const next = noteRows(source);
+    const next = noteRows(shown);
     for (let i = 0; i < next.length; i++) {
       const row = next[i], old = rows[i];
       row.el = old?.el || doc.createElement('div');
@@ -264,9 +263,15 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
     }
     while (root.childNodes.length > next.length) root.lastChild.remove();
     rows = next;
-    root.classList.toggle('rc-md-empty', !source);
+    root.classList.toggle('rc-md-empty', !shown);
     place(sel);
     void parse();
+  }
+
+  function update(text, sel, reconcile = false) {
+    source = text;
+    const target = (!editing && dynamicPreview !== null) ? dynamicPreview : source;
+    renderShown(target, sel, reconcile);
   }
 
   const caret = focus => ({ anchor: focus, focus });
@@ -354,6 +359,45 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
     beforeNative = null;
   }
 
+  function toggleWrap(marker) {
+    const sel = selection();
+    if (!sel || !editable) return;
+    const a = Math.min(sel.anchor, sel.focus), b = Math.max(sel.anchor, sel.focus);
+    const len = marker.length, selected = source.slice(a, b);
+    const isSingleStar = marker === '*';
+    const outerExact = a >= len && source.slice(a - len, a) === marker && source.slice(b, b + len) === marker &&
+      (!isSingleStar || !(a >= 2 && source.slice(a - 2, a) === '**' && source.slice(b, b + 2) === '**' &&
+        source[a - 3] !== '*' && source[b + 2] !== '*'));
+    if (outerExact) {
+      change(source.slice(0, a - len) + selected + source.slice(b + len), { anchor: a - len, focus: b - len }, sel);
+      return;
+    }
+    const innerExact = selected.length >= len * 2 && selected.startsWith(marker) && selected.endsWith(marker) &&
+      (!isSingleStar || !(selected.length >= 4 && selected.startsWith('**') && selected.endsWith('**') &&
+        !selected.startsWith('***')));
+    if (innerExact) {
+      const inner = selected.slice(len, selected.length - len);
+      change(source.slice(0, a) + inner + source.slice(b), { anchor: a, focus: a + inner.length }, sel);
+      return;
+    }
+    change(source.slice(0, a) + marker + selected + marker + source.slice(b), { anchor: a + len, focus: b + len }, sel);
+  }
+
+  function insertMarkdownLink() {
+    const sel = selection();
+    if (!sel || !editable) return;
+    const a = Math.min(sel.anchor, sel.focus), b = Math.max(sel.anchor, sel.focus);
+    const selected = source.slice(a, b);
+    if (/^https?:\/\/\S+$/i.test(selected)) {
+      const replacement = `[](${selected})`;
+      change(source.slice(0, a) + replacement + source.slice(b), caret(a + 1), sel);
+      return;
+    }
+    const replacement = `[${selected}](url)`;
+    const urlStart = a + 1 + selected.length + 2;
+    change(source.slice(0, a) + replacement + source.slice(b), { anchor: urlStart, focus: urlStart + 3 }, sel);
+  }
+
   function keydown(event) {
     if (!editing || composing || event.isComposing || event.keyCode === 229) return;
     const key = event.key.toLowerCase();
@@ -362,6 +406,27 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
       event.preventDefault();
       if (key === 'y' || event.shiftKey) history(redo, undo);
       else history(undo, redo);
+    } else if (mod && !event.altKey && !event.shiftKey && key === 'b') {
+      event.preventDefault();
+      toggleWrap('**');
+    } else if (mod && !event.altKey && !event.shiftKey && key === 'i') {
+      event.preventDefault();
+      toggleWrap('*');
+    } else if (mod && !event.altKey && !event.shiftKey && (key === 'e' || key === '`')) {
+      event.preventDefault();
+      toggleWrap('`');
+    } else if (mod && !event.altKey && !event.shiftKey && key === 'k') {
+      event.preventDefault();
+      insertMarkdownLink();
+    } else if (mod && !event.altKey && event.shiftKey && key === 'x') {
+      event.preventDefault();
+      toggleWrap('~~');
+    } else if (mod && !event.altKey && event.shiftKey && key === 'h') {
+      event.preventDefault();
+      toggleWrap('==');
+    } else if (!mod && event.altKey && event.shiftKey && (key === '5' || event.code === 'Digit5')) {
+      event.preventDefault();
+      toggleWrap('~~');
     } else if (key === 'escape' || (mod && key === 'enter')) {
       event.preventDefault();
       blur();
@@ -381,6 +446,7 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
 
   function edit(event) {
     if (!editable || disposed || editing) return;
+    if (shown !== source) renderShown(source, null, false);
     let pos = source.length;
     if (event && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
       const { clientX: x, clientY: y } = event;
@@ -419,11 +485,14 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
       root.removeAttribute(attr);
     }
     root.scrollTop = 0;
+    if (dynamicPreview !== null && shown !== dynamicPreview) {
+      renderShown(dynamicPreview, null, false);
+    }
     onBlur?.();
   }
 
   async function toggle(button) {
-    if (!editable || composing || !core?.toggleTask) return;
+    if (!editable || composing || !core?.toggleTask || (!editing && dynamicPreview !== null)) return;
     const rev = version;
     const index = Number(rowElement(button).dataset.rcLine);
     const sel = selection() || caret(rows[index].start);
@@ -483,7 +552,19 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
     if (disposed || (rows.length && text === source)) return;
     undo.length = redo.length = 0;
     lastEdit = null;
+    if (rows.length && text !== source) dynamicPreview = null;
     update(text, editing && selection());
+  }
+
+  function setDynamicPreview(rendered) {
+    if (disposed) return;
+    const next = typeof rendered === 'string' ? rendered : null;
+    if (next === dynamicPreview) return;
+    dynamicPreview = next;
+    if (!editing) {
+      const target = dynamicPreview !== null ? dynamicPreview : source;
+      if (target !== shown) renderShown(target, null, false);
+    }
   }
 
   function destroy() {
@@ -495,5 +576,5 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
   }
 
   setText(initial);
-  return { setText, edit, blur, destroy, get editing() { return editing; } };
+  return { setText, setDynamicPreview, edit, blur, destroy, get editing() { return editing; } };
 }

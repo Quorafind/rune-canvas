@@ -173,6 +173,22 @@ export function defineMorzSettings(ctx) {
     },
 
     {
+      key: "marqueeMode",
+      group: enhanceGroup,
+      label: t("settings.marqueeMode", "Marquee selection mode", "框选节点方式"),
+      type: "select",
+      options: [
+        ["contain", t("settings.marquee.contain", "Fully enclosed (default)", "全包围选中（默认）")],
+        ["intersect", t("settings.marquee.intersect", "Touch / intersect", "局部触碰即选中")],
+        ["direction", t("settings.marquee.direction", "Smart direction (L→R enclose, R→L intersect)", "智能方向（左→右全包围，右→左局部）")],
+      ],
+      help: t(
+        "settings.marqueeMode.help",
+        "Choose whether rubber-band marquee requires enclosing nodes completely or touching any part of them.",
+        "控制拖动框选时是需要完全包围节点，还是局部触碰即可选中。"
+      ),
+    },
+    {
       key: "highlightConnected",
       group: enhanceGroup,
       label: t("settings.highlightConnected", "Highlight connected edges on selection", "选中节点高亮关联连线"),

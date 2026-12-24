@@ -258,5 +258,52 @@ test('独立 Web 端完整渲染 Obsidian Live Preview：Frontmatter、Callout�
   assert.equal(root.find('rc-md-tag').textContent, '#设计/核心')
   assert.equal(root.find('rc-md-math').textContent, 'a+b')
   assert.equal(root.find('rc-md-box').dataset.status, '-')
+  assert.equal(root.attrs['aria-label'], undefined, '非编辑态不应设置 aria-label 避免触发宿主悬浮气泡')
+  note.destroy()
+})
+
+test('通用 Markdown 编辑器支持 Ctrl/Cmd+B/I/E/K 及删除线、高亮格式切换快捷键与撤销', async () => {
+  const {root, sel, note, changes, key} = setup('流程式AI: 说明')
+  await tick()
+  note.edit()
+  const lineTextNode = () => root.children[0].texts[0]
+
+  // 选中 "流程式AI"（0..5）按 Ctrl+B 加粗，再按 Ctrl+B 取消加粗，再按 Ctrl+B + Ctrl+I 叠加粗斜体
+  sel.setBaseAndExtent(lineTextNode(), 0, lineTextNode(), 5)
+  key('b', {ctrlKey: true})
+  assert.equal(changes.at(-1), '**流程式AI**: 说明')
+
+  key('b', {ctrlKey: true})
+  assert.equal(changes.at(-1), '流程式AI: 说明')
+
+  key('b', {ctrlKey: true})
+  assert.equal(changes.at(-1), '**流程式AI**: 说明')
+  key('i', {ctrlKey: true})
+  assert.equal(changes.at(-1), '***流程式AI***: 说明')
+
+  // Ctrl+Z 撤销两步回到原文
+  key('z', {ctrlKey: true})
+  key('z', {ctrlKey: true})
+  assert.equal(changes.at(-1), '流程式AI: 说明')
+
+  // 选中 "说明"（7..9）测试行内代码 Ctrl+E、删除线 Ctrl+Shift+X、高亮 Ctrl+Shift+H、链接 Ctrl+K
+  sel.setBaseAndExtent(lineTextNode(), 7, lineTextNode(), 9)
+  key('e', {ctrlKey: true})
+  assert.equal(changes.at(-1), '流程式AI: `说明`')
+  key('e', {ctrlKey: true})
+  assert.equal(changes.at(-1), '流程式AI: 说明')
+
+  key('x', {ctrlKey: true, shiftKey: true})
+  assert.equal(changes.at(-1), '流程式AI: ~~说明~~')
+  key('x', {ctrlKey: true, shiftKey: true})
+  assert.equal(changes.at(-1), '流程式AI: 说明')
+
+  key('h', {ctrlKey: true, shiftKey: true})
+  assert.equal(changes.at(-1), '流程式AI: ==说明==')
+  key('h', {ctrlKey: true, shiftKey: true})
+  assert.equal(changes.at(-1), '流程式AI: 说明')
+
+  key('k', {ctrlKey: true})
+  assert.equal(changes.at(-1), '流程式AI: [说明](url)')
   note.destroy()
 })

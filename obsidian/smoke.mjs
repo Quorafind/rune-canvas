@@ -60,6 +60,14 @@ class Element {
   createDiv() { return this.createEl("div"); }
   remove() { this.parent.children = this.parent.children.filter((el) => el !== this); }
   contains(target) { return this === target || this.children.some((el) => el.contains(target)); }
+  find(tag) {
+    for (const c of this.children) {
+      if (c.tag === tag) return c;
+      const found = c.find(tag);
+      if (found) return found;
+    }
+    return null;
+  }
   getBoundingClientRect() { return { left: 20, top: 50, width: 650, height: 740 }; }
   setAttribute() {}
   addClass() {}
@@ -1031,6 +1039,39 @@ try {
   assert.equal(emptyExView.studio.board.nodes.length, 0);
   await emptyExView.studio.host.save(emptyExView.studio.board, DRAWING_MD, false);
   assert(emptyExMd.data.includes("excalidraw-plugin: parsed"));
+
+  // 新建未命名画布首次保存及另存为后，Obsidian 标签页标题与视图顶栏标题必须实时刷新（不再停留在 未命名.canvas）
+  const untitledView = await plugin.openTab();
+  let headerUpdates = 0;
+  let tabHeaderTitle = untitledView.getDisplayText();
+  let viewHeaderTitle = untitledView.getDisplayText();
+  untitledView.titleEl = { setText(t) { viewHeaderTitle = t; } };
+  untitledView.leaf.tabHeaderInnerTitleEl = { setText(t) { tabHeaderTitle = t; } };
+  untitledView.leaf.updateHeader = () => {
+    headerUpdates++;
+    tabHeaderTitle = untitledView.getDisplayText();
+  };
+  assert.equal(tabHeaderTitle, "未命名.canvas");
+  // 模拟另存为对话框提交路径 "docs/AI在MAW内赋能的方案.canvas"
+  const origOpen = Modal.prototype.open;
+  Modal.prototype.open = function () {
+    const form = this.contentEl.find("form");
+    const input = this.contentEl.find("input");
+    if (form && input) {
+      input.value = "docs/AI在MAW内赋能的方案.canvas";
+      form.onsubmit({ preventDefault() {} });
+    } else {
+      origOpen.call(this);
+    }
+  };
+  try {
+    await untitledView.save({ nodes: [], edges: [] }, "canvas", false, {});
+  } finally {
+    Modal.prototype.open = origOpen;
+  }
+  assert(headerUpdates >= 1, "保存未命名画布后必须调用 leaf.updateHeader()");
+  assert.equal(tabHeaderTitle, "AI在MAW内赋能的方案.canvas", "保存后标签栏标题应立即更新为新文件名");
+  assert.equal(viewHeaderTitle, "AI在MAW内赋能的方案.canvas", "保存后视图顶部标题应同步更新");
 
   // .excalidraw 导出遇到库内缺失的断链图片时不崩溃，返回 warnings。
   const brokenEx = vault.add("docs/断链.excalidraw", JSON.stringify({ type: "excalidraw", version: 2, elements: [], files: {} }));

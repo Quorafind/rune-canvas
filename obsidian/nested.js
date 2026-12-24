@@ -1,7 +1,8 @@
 import { TFile } from "obsidian";
-import { mountBase, openBase } from "./bases.js";
+import { buildBaseSampleTemplate, mountBase, openBase } from "./bases.js";
 import { revealFileInExplorer } from "./context-menu.js";
 import { mountNativeNote } from "./native-note.js";
+import { hasTemplaterSyntax, renderBaseTemplate } from "./templater.js";
 import { VaultDocument, safePath } from "./vault.js";
 
 const MAX_DEPTH = 5;
@@ -74,6 +75,7 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
     const { board, title, format } = await read(() => child.read(file));
     check();
     const mounted = new Set();
+    const baseSnapshots = new Map();
     const baseView = {
       app, document: child,
       addChild: (component) => view.addChild(component),
@@ -82,6 +84,7 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
     lifetime.addEventListener("abort", () => {
       for (const base of mounted) base.destroy();
       mounted.clear();
+      baseSnapshots.clear();
     }, { once: true });
 
     let saving = false;
@@ -106,11 +109,40 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
         check();
         return child.pdfResource(path).path;
       },
-      mountBase(container, item) {
+      mountBase(container, item, hooks) {
         check();
-        const base = mountBase(baseView, container, item);
+        const base = mountBase(baseView, container, item, {
+          onData: (snap) => {
+            baseSnapshots.set(item.id, snap);
+            hooks?.onData?.(snap);
+          },
+        });
         mounted.add(base);
-        return { destroy() { if (mounted.delete(base)) base.destroy(); } };
+        return {
+          ...base,
+          destroy() {
+            baseSnapshots.delete(item.id);
+            if (mounted.delete(base)) base.destroy();
+          },
+        };
+      },
+      hasDynamicSyntax: (text) => hasTemplaterSyntax(text),
+      sampleDynamicTemplate: (baseIds = []) =>
+        buildBaseSampleTemplate((baseIds || []).map((id) => baseSnapshots.get(id)).find(Boolean) ?? null),
+      renderDynamicCard: async (targetNode, rawText, baseIds = []) => {
+        const snapshots = (baseIds || []).map((id) => baseSnapshots.get(id)).filter(Boolean);
+        if (baseIds?.length && !snapshots.length) return null;
+        const isMd = targetNode?.type === "file" && /\.(?:md|markdown)$/i.test(targetNode.file || "");
+        const targetFile = isMd ? (child.fileFor?.(targetNode.file) ?? null) : null;
+        try {
+          return await renderBaseTemplate(app, rawText, snapshots, {
+            targetFile,
+            sourcePath: targetFile?.path || child.source?.path || "",
+          });
+        } catch (err) {
+          const msg = (err instanceof Error ? err.message : String(err || "解析失败")).replace(/\r?\n/g, " ");
+          return `> [!danger] 动态模板解析错误\n> \`${msg}\``;
+        }
       },
       mountNote(container, item, initial, hooks) {
         check();

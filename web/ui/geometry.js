@@ -102,6 +102,13 @@ export const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
 export const center = r => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
 export const contains = (a, b) => a.x <= b.x && a.y <= b.y &&
   a.x + a.width >= b.x + (b.width || 0) && a.y + a.height >= b.y + (b.height || 0)
+export const intersects = (a, b) =>
+  a.x <= b.x + (b.width || 0) && a.x + a.width >= b.x &&
+  a.y <= b.y + (b.height || 0) && a.y + a.height >= b.y
+export function marqueeHits(box, target, mode = 'contain', leftward = false) {
+  const hitIntersect = mode === 'intersect' || (mode === 'direction' && leftward)
+  return hitIntersect ? intersects(box, target) : contains(box, target)
+}
 export function rectDistance(a, b) {
   const dx = Math.max(0, b.x - (a.x + a.width), a.x - (b.x + b.width))
   const dy = Math.max(0, b.y - (a.y + a.height), a.y - (b.y + b.height))

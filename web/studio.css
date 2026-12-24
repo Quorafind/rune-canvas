@@ -29,6 +29,14 @@
 .rc-studio .rc-node.rc-search-current {box-shadow:0 0 0 calc(3.5 * var(--rc-unit,1px)) color-mix(in srgb,var(--rc-accent) 32%,transparent),0 8px 24px #21313026}
 .rc-studio .rc-node.rc-search-current::after {border-color:var(--rc-accent);border-width:calc(2.4 * var(--rc-unit,1px))}
 .rc-studio .rc-node.rc-editing {box-shadow:0 5px 21px color-mix(in srgb,var(--rc-accent) 20%,transparent)}
+.rc-studio .rc-node.rc-dynamic-card:not(.rc-card-folded)::before {
+  content:'Base 动态';position:absolute;right:9px;bottom:7px;z-index:3;pointer-events:none;
+  font-size:10.5px;font-weight:600;line-height:17px;padding:0 6px;border-radius:6px;letter-spacing:.01em;
+  background:color-mix(in srgb,var(--rc-accent) 12%,var(--rc-card,white));color:var(--rc-accent);
+  border:1px solid color-mix(in srgb,var(--rc-accent) 28%,transparent);opacity:.88;
+}
+.rc-studio .rc-node.rc-dynamic-card.rc-editing:not(.rc-card-folded)::before {content:'<% 模板 %>'}
+.rc-studio .rc-stage.rc-zoom-far .rc-node.rc-dynamic-card::before {display:none}
 .rc-studio .rc-card-fold {
   position:absolute;top:7px;right:7px;width:24px;height:24px;
   border:0;border-radius:7px;padding:0;margin:0;min-height:0;box-shadow:none;
@@ -180,7 +188,13 @@
 .rc-studio .rc-choice::-webkit-scrollbar {display:none}
 .rc-studio .rc-choice .rc-btn {width:30px;min-width:0;height:30px;border-radius:9px}
 .rc-studio .rc-choice .rc-btn svg {width:17px;height:17px}
-.rc-studio .rc-choice .rc-paint-dot {width:16px;height:16px}
+.rc-studio .rc-choice .rc-paint-dot {width:16px;height:16px;background:var(--rc-choice-color,var(--rc-current))}
+.rc-studio .rc-choice [data-action=choice-color][data-color-state=none] .rc-paint-dot {
+  background:linear-gradient(135deg,var(--rc-card,#fff) 44%,var(--rc-dim,#8e9c9b) 45%,var(--rc-dim,#8e9c9b) 55%,var(--rc-card,#fff) 56%);
+}
+.rc-studio .rc-choice [data-action=choice-color][data-color-state=mixed] .rc-paint-dot {
+  background:conic-gradient(#d45151,#eeb64d,#43916c,#348eaf,#8a64c1,#d45151);
+}
 .rc-studio .rc-choice .rc-btn[data-action=delete] {margin-left:2px}
 .rc-studio .rc-menu,.rc-studio .rc-colors,.rc-studio .rc-shapes,.rc-studio .rc-connectors,.rc-studio .rc-help,.rc-studio .rc-popup {
   flex-direction:column;align-items:stretch;gap:5px;z-index:9;width:252px;
@@ -512,6 +526,9 @@
   background:var(--background-modifier-hover,#e9f0ed);color:var(--interactive-accent,#22675e);
 }
 .rc-settings-number {width:7em}
+.setting-item-control select.dropdown.rc-settings-select,.rc-settings-select {
+  max-width:min(220px,42vw);overflow:hidden;text-overflow:ellipsis;
+}
 .rune-drop-confirm {position:absolute;display:flex;align-items:center;gap:4px;padding:5px;border-radius:11px;background:var(--background-primary,#fff);border:1px solid var(--background-modifier-border,#dadfdb);max-width:calc(100% - 16px);box-shadow:0 4px 20px rgba(0,0,0,.28);z-index:28;pointer-events:auto}
 .rune-drop-confirm-ok {background:var(--interactive-accent,#22675e);color:var(--text-on-accent,#fff);min-width:0;max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
 .rune-drop-confirm-close {flex:none;cursor:pointer;background:var(--background-modifier-hover,#f2f4f3);color:var(--text-normal,#223630)}

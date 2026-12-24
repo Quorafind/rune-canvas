@@ -105,9 +105,11 @@ jobs:
           tests/morz-plugin.test.mjs
           tests/nested-transition.test.mjs
           tests/note-embeds.test.mjs
+          tests/notes.test.mjs
           tests/obsidian-bases.test.mjs
           tests/obsidian-context.test.mjs
           tests/obsidian-diagrams.test.mjs
+          tests/obsidian-dynamic-card.test.mjs
           tests/obsidian-native-note.test.mjs
           tests/obsidian-nested.test.mjs
           tests/obsidian-settings.test.mjs

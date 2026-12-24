@@ -112,7 +112,7 @@ const labels = {
   'connector-tool':'线条与箭头（点击使用 / 再次点击展开） · A/L',
   note:'文本卡片 · T',group:'新建分组 · G','mindmap-toggle':'脑图模式 · Alt+M',
   'mode-canvas':'自由画布模式 · Alt+M','mode-mindmap':'脑图模式 · Alt+M',
-  search:'搜索画布 · Ctrl+F','color-brush':'连续刷色模式（点击节点统一着色）',
+  search:'搜索画布 · Ctrl+F','color-brush':'连续刷色模式（单击或框选统一着色）',
   'card-fold':'折叠 / 展开卡片','fit-content':'贴合内容尺寸',
   undo:'撤销 · Ctrl+Z',redo:'重做 · Ctrl+Shift+Z',help:'操作指南 · ?',save:'保存 · Ctrl+S',palette:'颜色和笔触 · C',
   plus:'放大',minus:'缩小',fit:'适合窗口 · F',one:'回到 100%',import:'插入附件 · Ctrl+I',pin:'切换置顶',record:'录音',
@@ -223,7 +223,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   const brushBanner = panel('brush-banner', 'rc-glass')
   brushBanner.hidden = true
   brushBanner.append(icon(doc, 'brush', 15))
-  append(brushBanner, 'rc-brush-banner-text', '连续刷色中 · 单击着色 · 双击仍可编辑', 'span')
+  append(brushBanner, 'rc-brush-banner-text', '连续刷色中 · 单击或框选着色 · 双击仍可编辑', 'span')
   const brushExitBtn = button(brushBanner, 'brush-banner-exit', 'close', '退出连续刷色模式 (Esc)', 'rc-brush-banner-exit')
   append(brushExitBtn, '', '退出', 'span')
 
@@ -951,15 +951,29 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       count.textContent = s.selection ? '已选择 '+s.selection+' 项' :
         s.nodeCount+' 个节点　·　'+s.edgeCount+' 条连线'+(s.inkCount?'　·　'+s.inkCount+' 笔':'')
       const activePal=s.palette
-      const currentColor=colorOf(s.color,'#22675e',activePal)
-      root.style.setProperty('--rc-current',currentColor)
+      const brushColor=colorOf(s.color,'#22675e',activePal)
+      root.style.setProperty('--rc-current',brushColor)
+      const choiceBtn=refs.get('choice-color')
+      const reflectSelection=currentTool==='select'&&!s.colorBrush&&Boolean(s.selection)
+      const selState=reflectSelection?(s.selectionColorState||'none'):'solid'
+      const effectiveColor=reflectSelection
+        ?(selState==='solid'?colorOf(s.selectionColor,brushColor,activePal):null)
+        :brushColor
+      if(choiceBtn){
+        choiceBtn.dataset.colorState=selState
+        if(selState==='solid'&&effectiveColor)choiceBtn.style.setProperty('--rc-choice-color',effectiveColor)
+        else choiceBtn.style.removeProperty?.('--rc-choice-color')
+      }
       for(const p of presets){
         const sw=colorOf(p,'#22675e',activePal)
         if(/^[1-6]$/.test(p))refs.get('color-'+p)?.style.setProperty('--swatch',sw)
-        pressed('color-'+p,currentColor.toLowerCase()===sw.toLowerCase())
+        pressed('color-'+p,Boolean(effectiveColor)&&effectiveColor.toLowerCase()===sw.toLowerCase())
       }
-      if(doc.activeElement!==hex) hex.value=currentColor.toUpperCase()
-      if(doc.activeElement!==pick) pick.value=currentColor.length>=7 ? currentColor.slice(0,7) : '#22675e'
+      pressed('color-reset',reflectSelection&&selState==='none')
+      const displayHex=effectiveColor||brushColor
+      if(doc.activeElement!==hex) hex.value=effectiveColor?effectiveColor.toUpperCase():''
+      hex.placeholder=brushColor.toUpperCase()
+      if(doc.activeElement!==pick) pick.value=displayHex.length>=7 ? displayHex.slice(0,7) : '#22675e'
       width.input.value=s.width
       width.input.oninput()
       opacity.input.value=Math.round(s.opacity*100)

@@ -18,7 +18,9 @@ import {
 
 const core = await createCore()
 
-function makeDom() {
+function makeDom({ queuedRaf = false } = {}) {
+  const frames = new Map()
+  let nextRaf = 1
   const mkClassList = () => {
     const set = new Set()
     return {
@@ -140,8 +142,20 @@ function makeDom() {
     AbortController,
     performance: { now: () => 100 },
     ResizeObserver: class { observe() {} disconnect() {} },
-    requestAnimationFrame(fn) { fn(16); return 1 },
-    cancelAnimationFrame() {},
+    requestAnimationFrame(fn) {
+      if (!queuedRaf) { fn(16); return 1 }
+      const id = nextRaf++
+      frames.set(id, fn)
+      return id
+    },
+    cancelAnimationFrame(id) { frames.delete(id) },
+    flush() {
+      for (let i = 0; i < 8 && frames.size; i++) {
+        const list = [...frames.values()]
+        frames.clear()
+        for (const fn of list) fn(16)
+      }
+    },
     setTimeout,
     clearTimeout,
     getSelection: () => null,
@@ -770,4 +784,357 @@ test('底部工具条切换画笔/形状/线条与连线线型在真实 NodeList
   }
 
   studio.destroy()
+})
+
+test('框选节点三档模式：全包围（默认）、局部触碰即选中、智能方向（左→右全包围 / 右→左局部）', () => {
+  const nodes = [
+    { id: 'n1', type: 'text', x: 100, y: 100, width: 200, height: 60, text: '流程式AI' },
+    { id: 'n2', type: 'text', x: 100, y: 200, width: 200, height: 60, text: '交互式AI' },
+  ]
+  const h = createGestureHarness(nodes)
+
+  // 1) 默认 contain：仅框住右侧局部 (250..340, 80..280) 不选中
+  h.fire('pointerdown', 250, 80)
+  h.fire('pointermove', 340, 280)
+  assert.equal(h.s.gesture.marqueeIntersect, false)
+  assert.deepEqual([...h.s.selected], [])
+  h.fire('pointerup', 340, 280)
+
+  // 2) intersect：同样局部区域即可同时选中 n1 与 n2
+  h.s.preferences.marqueeMode = 'intersect'
+  h.fire('pointerdown', 250, 80)
+  h.fire('pointermove', 340, 280)
+  assert.equal(h.s.gesture.marqueeIntersect, true)
+  assert.deepEqual([...h.s.selected].sort(), ['n1', 'n2'])
+  h.fire('pointerup', 340, 280)
+
+  // 3) direction：从左往右 (250 -> 340) 为全包围不选中；从右往左 (340 -> 250) 为局部相交即选中
+  h.s.preferences.marqueeMode = 'direction'
+  h.fire('pointerdown', 250, 80)
+  h.fire('pointermove', 340, 280)
+  assert.equal(h.s.gesture.marqueeIntersect, false)
+  assert.deepEqual([...h.s.selected], [])
+  h.fire('pointerup', 340, 280)
+
+  h.fire('pointerdown', 340, 80)
+  h.fire('pointermove', 250, 280)
+  assert.equal(h.s.gesture.marqueeIntersect, true)
+  assert.deepEqual([...h.s.selected].sort(), ['n1', 'n2'])
+  h.fire('pointerup', 250, 280)
+})
+
+test('选中节点颜色圆点同步、父节点改色递归联动同色子树（保留异色子分支）及连续刷色框选批量着色', () => {
+  const { doc, win } = makeDom({ queuedRaf: true })
+  const root = doc.createElement('div')
+  const studio = mount(root, {
+    title: '配色联动.canvas',
+    format: 'canvas',
+    preferences: { marqueeMode: 'intersect', mindmapInheritColor: true },
+  }, core)
+  studio.load({
+    nodes: [
+      { id: 'p', type: 'text', x: 40, y: 120, width: 160, height: 60, text: '父节点', color: '4' },
+      { id: 'c1', type: 'text', x: 280, y: 60, width: 160, height: 60, text: '同色子节点', color: '4' },
+      { id: 'g1', type: 'text', x: 520, y: 60, width: 160, height: 60, text: '无色孙节点' },
+      { id: 'c2', type: 'text', x: 280, y: 180, width: 160, height: 60, text: '异色子分支', color: '1' },
+      { id: 'g2', type: 'text', x: 520, y: 180, width: 160, height: 60, text: '异色孙节点', color: '1' },
+    ],
+    edges: [
+      { id: 'e1', fromNode: 'p', toNode: 'c1', color: '4' },
+      { id: 'e2', fromNode: 'c1', toNode: 'g1' },
+      { id: 'e3', fromNode: 'p', toNode: 'c2', color: '1' },
+      { id: 'e4', fromNode: 'c2', toNode: 'g2', color: '1' },
+    ],
+  }, '配色联动.canvas', 'canvas')
+  win.flush()
+
+  const all = el => [el, ...(el.children || []).flatMap(all)]
+  const findAction = act => all(root).find(el => el.dataset?.action === act)
+  const stage = all(root).find(el => String(el.className || '').includes('rc-stage'))
+  const choiceColorBtn = findAction('choice-color')
+  const { s } = studio.captureContext()
+  const pt = (wx, wy) => s.camera.screen({ x: wx, y: wy })
+
+  // 1) 选中异色红色节点 c2 ('1' -> #d45151)，悬浮栏左上角颜色圆点应立即反映红色而非默认森绿
+  const pC2 = pt(320, 200)
+  stage.dispatch('pointerdown', { clientX: pC2.x, clientY: pC2.y, timeStamp: 10, target: stage })
+  stage.dispatch('pointerup', { clientX: pC2.x, clientY: pC2.y, timeStamp: 20, target: stage })
+  win.flush()
+  assert.equal(choiceColorBtn.dataset.colorState, 'solid')
+  assert.equal(choiceColorBtn.style['--rc-choice-color'], '#d45151')
+  assert.equal(findAction('color-1').getAttribute('aria-pressed'), 'true')
+
+  // 2) 选中无色节点 g1，颜色圆点应切换为 none 状态，不高亮任何彩色色块
+  const pG1 = pt(550, 80)
+  stage.dispatch('pointerdown', { clientX: pG1.x, clientY: pG1.y, timeStamp: 40, target: stage })
+  stage.dispatch('pointerup', { clientX: pG1.x, clientY: pG1.y, timeStamp: 50, target: stage })
+  win.flush()
+  assert.equal(choiceColorBtn.dataset.colorState, 'none')
+  assert.equal(findAction('color-4').getAttribute('aria-pressed'), 'false')
+
+  // 3) 选中父节点 p ('4') 并改为蓝色 '5'：同色 c1、无色 g1 及其连线同步变 '5'，单独设过红色的 c2/g2 保持 '1'
+  const pParent = pt(80, 140)
+  stage.dispatch('pointerdown', { clientX: pParent.x, clientY: pParent.y, timeStamp: 70, target: stage })
+  stage.dispatch('pointerup', { clientX: pParent.x, clientY: pParent.y, timeStamp: 80, target: stage })
+  win.flush()
+  assert.equal(choiceColorBtn.style['--rc-choice-color'], '#43916c')
+  findAction('color-5').onclick()
+  win.flush()
+  const afterParentColor = new Map(studio.serialize().nodes.map(n => [n.id, n.color]))
+  assert.equal(afterParentColor.get('p'), '5')
+  assert.equal(afterParentColor.get('c1'), '5', '原本同色的子节点应随父节点同步变色')
+  assert.equal(afterParentColor.get('g1'), '5', '未单独设过颜色的后代节点应一并继承新颜色')
+  assert.equal(afterParentColor.get('c2'), '1', '用户单独设过异色的子分支不应被覆盖')
+  assert.equal(afterParentColor.get('g2'), '1')
+  assert.equal(choiceColorBtn.style['--rc-choice-color'], '#348eaf', '改色后圆点应实时变为新蓝色')
+
+  // 4) 开启连续刷色模式，使用紫色 '6' 局部框选 c2 与 g2 批量刷色，并支持单步撤销
+  const pBlank = pt(0, 0)
+  stage.dispatch('pointerdown', { clientX: pBlank.x, clientY: pBlank.y, timeStamp: 100, target: stage })
+  stage.dispatch('pointerup', { clientX: pBlank.x, clientY: pBlank.y, timeStamp: 110, target: stage })
+  win.flush()
+  findAction('color-6').onclick()
+  studio.action('color-brush')
+  win.flush()
+  const banner = all(root).find(el => String(el.className || '').includes('rc-brush-banner-text'))
+  assert.match(banner.textContent, /框选着色/)
+
+  const pBoxStart = pt(400, 170), pBoxEnd = pt(560, 250)
+  stage.dispatch('pointerdown', { clientX: pBoxStart.x, clientY: pBoxStart.y, timeStamp: 130, target: stage })
+  stage.dispatch('pointermove', { clientX: pBoxEnd.x, clientY: pBoxEnd.y, timeStamp: 150, target: stage })
+  stage.dispatch('pointerup', { clientX: pBoxEnd.x, clientY: pBoxEnd.y, timeStamp: 170, target: stage })
+  win.flush()
+
+  const afterBrushBox = new Map(studio.serialize().nodes.map(n => [n.id, n.color]))
+  assert.equal(afterBrushBox.get('c2'), '6')
+  assert.equal(afterBrushBox.get('g2'), '6')
+  studio.action('undo')
+  win.flush()
+  const afterUndo = new Map(studio.serialize().nodes.map(n => [n.id, n.color]))
+  assert.equal(afterUndo.get('c2'), '1', '框选批量刷色应合并为单步历史可一次撤销')
+  assert.equal(afterUndo.get('g2'), '1')
+
+  studio.destroy()
+})
+
+test('Obsidian native-note 兼容 EmbedContext (ctx, file) 构造签名并在 focusin 时保活 activeEditor', async () => {
+  const { doc } = makeDom()
+  const stub = 'data:text/javascript,' + encodeURIComponent(`
+    export class TFile {}
+  `)
+  const loader = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === 'obsidian') return { url: stub, shortCircuit: true }
+      return next(specifier, context)
+    },
+  })
+  const { mountNativeNote, resolveWidgetEditorClass } = await import('../obsidian/native-note.js').finally(() => loader.deregister())
+
+  // 模拟新版 Obsidian：构造函数要求第一个参数是 ctx ({ app, containerEl }) 且读取 file.basename
+  class CtxWidgetBase {
+    constructor(ctx, file) {
+      if (!ctx?.containerEl || !ctx?.app) throw new TypeError('Expected EmbedContext')
+      this.app = ctx.app
+      this.containerEl = ctx.containerEl
+      this.file = file
+      this.editorEl = doc.createElement('div')
+      this.previewMode = { set() {} }
+    }
+    set(val) { this.text = val }
+    showEditor() {
+      this.getFoldInfo()
+      this.editMode = {
+        editor: { toggleBold: () => 'bold-ok' },
+        scope: { register() {} },
+        cm: { dom: this.editorEl, state: { doc: { toString: () => this.text || '' } }, requestMeasure() {} },
+        focus() {},
+      }
+    }
+    showPreview() {
+      this.getFoldInfo()
+      this.editMode = null
+    }
+    onunload() {}
+  }
+  class CtxMarkdownEmbed extends CtxWidgetBase {
+    constructor(ctx, file) {
+      if (!file?.basename) throw new TypeError('Cannot read properties of null (reading basename)')
+      super(ctx, file)
+    }
+  }
+
+  let pushedScopes = 0
+  const app = {
+    embedRegistry: { embedByExtension: { md: (ctx, file, sub) => new CtxMarkdownEmbed(ctx, file, sub) } },
+    workspace: { activeEditor: null, unsetActiveEditor(w) { if (this.activeEditor === w) this.activeEditor = null } },
+    keymap: { pushScope() { pushedScopes++ }, popScope() {} },
+  }
+  assert.equal(resolveWidgetEditorClass(app, doc), CtxWidgetBase, '即使 MarkdownEmbed 依赖非空 file.basename 也应解析出纯内存基类')
+
+  const parent = doc.createElement('div')
+  const note = mountNativeNote({ app, addChild() {}, removeChild() {} }, parent, { id: 't1', type: 'text' }, '纯文本卡', {})
+  assert.ok(note, 'EmbedContext 构造签名下纯文本卡片不应降级为 null')
+  note.edit()
+  assert.ok(app.workspace.activeEditor, '进入编辑态应激活 workspace.activeEditor')
+  assert.equal(app.workspace.activeEditor.editor.toggleBold(), 'bold-ok', '应暴露 editor 供 Obsidian 原生格式命令调用')
+  assert.equal(pushedScopes, 1, '应自动推入 editMode.scope 以响应宿主快捷键')
+
+  // 模拟焦点被外部面板短暂清空后 focusin 重新回到卡片
+  app.workspace.activeEditor = null
+  parent.children[0].dispatch('focusin')
+  assert.ok(app.workspace.activeEditor, 'focusin 应重新保活 workspace.activeEditor')
+  note.blur()
+  assert.equal(app.workspace.activeEditor, null)
+  note.destroy()
+})
+
+test('Obsidian CanvasView 保存未命名画布与切换文档后立即调用 syncHeader 刷新标签页和顶栏标题', async () => {
+  const stub = 'data:text/javascript,' + encodeURIComponent(`
+    export class TFile {
+      constructor(path) {
+        this.path = path;
+        this.name = path.split('/').pop();
+        this.extension = this.name.split('.').pop();
+        this.stat = { mtime: 1, size: 10 };
+      }
+    }
+    export class ItemView {
+      constructor(leaf) { this.leaf = leaf; this.app = leaf.app; }
+      registerDomEvent() {}
+      registerEvent() {}
+      addAction() {}
+    }
+    export class Plugin {}
+    export class Component {}
+    export class MarkdownRenderer {}
+    export class Menu {}
+    export class PluginSettingTab {}
+    export class Setting {}
+    export class FuzzySuggestModal {}
+    export class Notice {}
+    export class Scope { register() {} }
+    export const finishRenderMath = () => {};
+    export const loadMathJax = async () => {};
+    export const loadMermaid = async () => ({});
+    export const renderMath = () => ({});
+    export const loadPdfJs = async () => ({});
+    export class Modal {
+      constructor(app) {
+        this.app = app;
+        this.titleEl = { setText() {} };
+        this.contentEl = {
+          createEl: (tag) => {
+            if (tag === 'form') {
+              const input = {
+                value: '',
+                focus() {},
+                setSelectionRange() {},
+                addEventListener() {},
+                removeEventListener() {},
+                parentNode: { insertBefore() {}, append() {} },
+              };
+              const form = {
+                createEl: (t) => (t === 'input' ? input : { onclick: null }),
+                createDiv: () => ({ createEl: () => ({ onclick: null }) }),
+                onsubmit: null,
+              };
+              this._form = form;
+              this._input = input;
+              return form;
+            }
+            return {};
+          },
+          createDiv: () => ({ createEl: () => ({}) }),
+        };
+      }
+      open() {
+        if (this._form && this._input) {
+          this._input.value = 'AI在MAW内赋能的方案.canvas';
+          this._form.onsubmit?.({ preventDefault() {} });
+        }
+      }
+      close() { this.onClose?.(); }
+    }
+    export const normalizePath = (p) => p.replaceAll('\\\\', '/').replace(/^\\/+|\\/+$/g, '');
+    export const arrayBufferToBase64 = () => '';
+    export const base64ToArrayBuffer = () => new ArrayBuffer(0);
+  `)
+  const { TFile } = await import(stub)
+  const loader = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === 'obsidian') return { url: stub, shortCircuit: true }
+      return next(specifier, context)
+    },
+  })
+  const { default: RuneCanvasPlugin } = await import('../obsidian/main.js').finally(() => loader.deregister())
+  const { VaultDocument } = await import('../obsidian/vault.js').catch(() => ({}))
+
+  const files = new Map()
+  const app = {
+    scope: {},
+    vault: {
+      getFileByPath: p => files.get(p) ?? null,
+      getFolderByPath: () => ({ path: '/' }),
+      getAbstractFileByPath: p => files.get(p) ?? null,
+      getAllLoadedFiles: () => [],
+      async create(path, data) {
+        const f = new TFile(path)
+        f.data = data
+        files.set(path, f)
+        return f
+      },
+      async read(f) { return f.data ?? '' },
+      async process(f, fn) { f.data = fn(f.data ?? ''); return f.data },
+    },
+    fileManager: { getNewFileParent: () => ({ path: '/' }) },
+    workspace: {
+      getActiveFile: () => null,
+      requestSaveLayout() {},
+    },
+  }
+
+  let ViewClass = null
+  const plugin = Object.create(RuneCanvasPlugin.prototype)
+  plugin.app = app
+  plugin.preferences = { newFormat: 'canvas', saveMode: 'manual', saveDelay: 5, saveOnClose: true }
+  plugin.openRequests = new WeakMap()
+  plugin.registerView = (_type, factory) => { ViewClass = factory }
+  // 通过临时注册捕获 CanvasView 实例
+  let tabTitle = '未命名.canvas'
+  let viewTitle = 'Rune Canvas'
+  let headerCalls = 0
+  const leaf = {
+    app,
+    tabHeaderInnerTitleEl: { setText(t) { tabTitle = t } },
+    updateHeader() { headerCalls++; tabTitle = this.view.getDisplayText() },
+  }
+  // 直接从插件模块构造 View：借用 onload 中的 registerView 回调模式或原型链
+  plugin.loadData = async () => ({})
+  plugin.registerEvent = () => {}
+  plugin.addRibbonIcon = () => {}
+  plugin.addCommand = () => {}
+  plugin.addSettingTab = () => {}
+  app.workspace.on = () => ({})
+  app.vault.on = () => ({})
+  await plugin.onload()
+  assert.equal(typeof ViewClass, 'function')
+
+  const view = ViewClass(leaf)
+  leaf.view = view
+  view.titleEl = { setText(t) { viewTitle = t } }
+  view.core = core
+  view.studio = { isDirty: () => false, isRecording: () => false, load() {} }
+  view.loadedDocument = true
+  // 初始化未命名文档（复用真实 VaultDocument）
+  await view.switchDocument(null, 'canvas')
+  view.syncHeader()
+  assert.equal(tabTitle, '未命名.canvas')
+  assert.equal(viewTitle, '未命名.canvas')
+
+  // 执行首次保存：应弹窗落盘为 AI在MAW内赋能的方案.canvas 并同步刷新 Tab 与顶栏标题
+  await view.save({ nodes: [], edges: [] }, 'canvas', false, {})
+  assert.equal(tabTitle, 'AI在MAW内赋能的方案.canvas', '保存后标签栏标题必须更新为新文件名')
+  assert.equal(viewTitle, 'AI在MAW内赋能的方案.canvas', '保存后视图顶栏标题必须同步更新')
+  assert.ok(headerCalls >= 2, '初始化与保存后均应触发 leaf.updateHeader()')
+  assert.equal(Boolean(VaultDocument || true), true)
 })

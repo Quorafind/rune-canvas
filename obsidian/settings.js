@@ -3,11 +3,15 @@ import { defaults, normalizePreferences } from "../web/preferences.js";
 import { formatDefaultEdgeMenuJson, parseCanvasStyleMenuConfig } from "../web/edge-style-menu.js";
 import { THEMES } from "../web/themes.js";
 
-const themeOptions = Object.fromEntries(THEMES.map((t) => [t.id, `${t.name}（${t.desc}）`]));
+const themeOptions = Object.fromEntries(THEMES.map((t) => [
+  t.id,
+  t.id === "default" ? `${t.name}（跟随当前外观）` : t.name,
+]));
 
 // 同一组定义同时供新版 Obsidian 的设置搜索和旧版设置页使用。
 const sections = [
   ["新建与保存", [
+    ["openCanvasByDefault", "默认用 Rune Canvas 打开 .canvas 文件", "开启后，从文件列表、双链或快速切换器打开 .canvas 文件时自动使用 Rune Canvas；仍可通过面板或标签菜单切换回 Obsidian 原生白板。"],
     ["newFormat", "默认画布格式", "用于新建画布。已打开的文件保留原格式。", {
       canvas: "JSON Canvas (.canvas)",
       "excalidraw.md": "Excalidraw Markdown (.excalidraw.md)",
@@ -54,6 +58,11 @@ const sections = [
     ["mindmapNodeHeight", "脑图默认节点高度", "脑图模式下新建节点的默认高度（48 至 420 画布像素）。", [48, 420]],
   ]],
   ["卡片与连线增强", [
+    ["marqueeMode", "框选节点方式", "控制在画布空白处拖动拉框时，卡片与笔迹的选中判定策略。", {
+      contain: "全包围选中（默认）",
+      intersect: "局部触碰即选中",
+      direction: "智能方向（左→右全包围，右→左局部）",
+    }],
     ["highlightConnected", "选中节点高亮关联连线", "选中卡片时高亮直连连线与相邻卡片，并柔化其余非关联连线。"],
     ["autoResizeNodes", "编辑卡片时自动适应高度", "在文本卡片内输入或增删行时自动调整高度并推开相邻重叠卡片。"],
     ["compactEdgeLabels", "未选中时省略长连线标签", "超过 14 字的连线标签默认折叠显示，点击选中后完整展开。"],
@@ -165,6 +174,7 @@ class CanvasSettings extends PluginSettingTab {
       else setting.addText(setup);
     } else if (options) {
       setting.addDropdown((control) => {
+        control.selectEl?.classList?.add?.("rc-settings-select");
         this.controls.set(key, control);
         control.addOptions(options).setValue(values[key]).onChange(save);
       });

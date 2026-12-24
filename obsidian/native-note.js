@@ -3,6 +3,21 @@ import { TFile } from "obsidian";
 const cachedWidgetClass = new WeakMap();
 const attachedCmViews = new WeakSet();
 
+function makeProbeFile(app) {
+  const existing = app?.vault?.getMarkdownFiles?.()?.[0];
+  if (existing) return existing;
+  const proto = typeof TFile === "function" && TFile.prototype ? TFile.prototype : Object.prototype;
+  return Object.assign(Object.create(proto), {
+    vault: app?.vault ?? null,
+    path: "__rune_probe__.md",
+    name: "__rune_probe__.md",
+    basename: "__rune_probe__",
+    extension: "md",
+    stat: { ctime: 0, mtime: 0, size: 0 },
+    parent: app?.vault?.getRoot?.() ?? { path: "/", name: "" },
+  });
+}
+
 /**
  * 从 Obsidian 原生 Markdown 嵌入注册表解析纯内存 WidgetEditorView 基类，
  * 避免依赖压缩后的内部类名，也绝不创建 iframe。
@@ -10,31 +25,40 @@ const attachedCmViews = new WeakSet();
 export function resolveWidgetEditorClass(app, ownerDoc = null) {
   if (!app || typeof app !== "object") return null;
   if (cachedWidgetClass.has(app)) return cachedWidgetClass.get(app);
-  const factory = app.embedRegistry?.embedByExtension?.md;
-  if (typeof factory !== "function") {
-    cachedWidgetClass.set(app, null);
-    return null;
-  }
+  const probeFile = makeProbeFile(app);
+  const factory = app.embedRegistry?.embedByExtension?.md ??
+    app.embedRegistry?.getEmbedCreator?.(probeFile);
+  if (typeof factory !== "function") return null;
   const doc = ownerDoc ?? (typeof activeDocument !== "undefined" ? activeDocument : null) ??
     (typeof window !== "undefined" ? window.document : null);
   const probe = doc ? doc.createElement("div") : null;
   if (!probe) return null;
   let sample = null;
   let resolved = null;
+  const probeCtx = {
+    app,
+    containerEl: probe,
+    sourcePath: "",
+    linktext: probeFile.path || "__rune_probe__",
+    displayMode: false,
+    showInline: false,
+    depth: 0,
+    addChild() {},
+    removeChild() {},
+  };
   try {
-    sample = factory({ app, containerEl: probe, displayMode: false }, null, "");
-    let proto = sample && Object.getPrototypeOf(sample);
-    while (proto && proto !== Object.prototype) {
-      const parent = Object.getPrototypeOf(proto);
-      // MarkdownEmbed 覆写 loadFile 负责读写磁盘；其父类 WidgetEditorView 提供纯内存预览/编辑双态。
-      if (typeof parent?.showEditor === "function" && typeof parent?.showPreview === "function") {
-        resolved = parent.constructor;
-        break;
-      }
-      proto = parent;
+    try {
+      sample = factory(probeCtx, probeFile, "");
+    } catch {
+      sample = factory({ app, containerEl: probe, displayMode: false }, null, "");
     }
-    if (!resolved && typeof sample?.showEditor === "function" && typeof sample?.showPreview === "function") {
-      resolved = sample.constructor;
+    // 沿原型链向上定位最顶层具备 showEditor/showPreview 的纯内存基类 WidgetEditorView。
+    let cur = sample && Object.getPrototypeOf(sample);
+    while (cur && cur !== Object.prototype) {
+      if (typeof cur.showEditor === "function" && typeof cur.showPreview === "function") {
+        resolved = cur.constructor;
+      }
+      cur = Object.getPrototypeOf(cur);
     }
   } catch {
     resolved = null;
@@ -42,7 +66,7 @@ export function resolveWidgetEditorClass(app, ownerDoc = null) {
     try { sample?.unload?.(); } catch { /* 探测实例销毁异常可忽略 */ }
     probe.remove();
   }
-  cachedWidgetClass.set(app, resolved);
+  if (resolved) cachedWidgetClass.set(app, resolved);
   return resolved;
 }
 
@@ -92,6 +116,7 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
   }
 
   let currentText = initial || "";
+  let dynamicText = null;
   let editing = false;
   let disposed = false;
   let listenerAttachedFor = null;
@@ -103,59 +128,107 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
     hooks.onChange?.(next);
   }
 
-  class CanvasWidgetEditor extends WidgetEditorView {
-    constructor() {
-      super(app, hostEl, targetFile, { mode: "preview" });
-      this.editable = !readOnly;
-      // 显式关闭 iframe，直接使用 Obsidian 内置 CodeMirror 6.18+ 原生 scaleX/scaleY 缩放。
-      this.useIframe = false;
-      this.scope = null;
-    }
-    get path() {
-      return targetFile?.path || view.document?.source?.path || "";
-    }
-    save(data, immediately = false) {
-      this.text = data;
-      this.dirty = false;
-      this.requestSave?.cancel?.();
-      emitChange(data);
-      if (!editing && this._loaded && this.previewMode) {
-        this.previewMode.set(data);
-      }
-    }
-    applyScope(scope) {
-      if (scope === this.scope) return;
-      if (this.scope) app.keymap?.popScope?.(this.scope);
-      this.scope = scope;
-      if (scope) {
-        // 确保编辑原生 Markdown 卡片时按 Ctrl/Cmd+S 先同步草稿，再触发画布保存，不被编辑器 Scope 吞掉。
-        if (typeof scope.register === "function" && !scope._runeSaveBound) {
-          scope._runeSaveBound = true;
-          for (const [mods, as] of [[["Mod"], false], [["Mod", "Shift"], true]]) {
-            scope.register(mods, "s", (event) => {
-              if (event?.defaultPrevented) return;
-              event?.preventDefault?.();
-              event?.stopPropagation?.();
-              const latest = readCmDoc();
-              if (latest !== null) emitChange(latest);
-              void view.studio?.action?.(as ? "save-as" : "save");
-              return false;
-            });
-          }
+  function createWidget(ctorMode) {
+    const probeFallback = targetFile ?? makeProbeFile(app);
+    const embedCtx = {
+      app,
+      containerEl: hostEl,
+      sourcePath: targetFile?.path || view.document?.source?.path || "",
+      linktext: targetFile?.path || "",
+      displayMode: false,
+      showInline: false,
+      depth: 0,
+    };
+    class CanvasWidgetEditor extends WidgetEditorView {
+      constructor() {
+        if (ctorMode === "ctx") {
+          super(embedCtx, probeFallback, "");
+          if (!targetFile) this.file = null;
+        } else {
+          super(app, hostEl, targetFile, { mode: "preview" });
         }
-        app.keymap?.pushScope?.(scope);
+        this.editable = !readOnly;
+        // 显式关闭 iframe，直接使用 Obsidian 内置 CodeMirror 6.18+ 原生 scaleX/scaleY 缩放。
+        this.useIframe = false;
+        this.scope = null;
+      }
+      get path() {
+        return targetFile?.path || view.document?.source?.path || "";
+      }
+      getFile() {
+        return this.file ?? null;
+      }
+      getHoverSource() {
+        return this.editMode ? "editor" : "preview";
+      }
+      getFoldInfo() {
+        if (this._localFoldInfo) return this._localFoldInfo;
+        return this.file ? (this.app?.foldManager?.load?.(this.file) ?? null) : null;
+      }
+      onMarkdownFold() {
+        const info = this.getMode?.() === "preview"
+          ? this.previewMode?.renderer?.getFoldInfo?.()
+          : this.editMode?.getFoldInfo?.();
+        if (info) this._localFoldInfo = info;
+        if (this.file && info) this.app?.foldManager?.save?.(this.file, info);
+      }
+      async loadFile() {
+        // 草稿托管模式不主动从磁盘重载，统一使用内存文本快照。
+      }
+      save(data, immediately = false) {
+        void immediately;
+        this.text = data;
+        this.dirty = false;
+        this.requestSave?.cancel?.();
+        emitChange(data);
+        if (!editing && this._loaded && this.previewMode) {
+          this.previewMode.set(dynamicText ?? data);
+        }
+      }
+      applyScope(scope) {
+        if (scope === this.scope) return;
+        if (this.scope) app.keymap?.popScope?.(this.scope);
+        this.scope = scope;
+        if (scope) {
+          // 确保编辑原生 Markdown 卡片时按 Ctrl/Cmd+S 先同步草稿，再触发画布保存，不被编辑器 Scope 吞掉。
+          if (typeof scope.register === "function" && !scope._runeSaveBound) {
+            scope._runeSaveBound = true;
+            for (const [mods, as] of [[["Mod"], false], [["Mod", "Shift"], true]]) {
+              scope.register(mods, "s", (event) => {
+                if (event?.defaultPrevented) return;
+                event?.preventDefault?.();
+                event?.stopPropagation?.();
+                const latest = readCmDoc();
+                if (latest !== null) emitChange(latest);
+                void view.studio?.action?.(as ? "save-as" : "save");
+                return false;
+              });
+            }
+          }
+          app.keymap?.pushScope?.(scope);
+        }
+      }
+      onunload() {
+        this.requestSave?.cancel?.();
+        this.applyScope(null);
+        super.onunload();
       }
     }
-    onunload() {
-      this.requestSave?.cancel?.();
-      this.applyScope(null);
-      super.onunload();
+    const inst = new CanvasWidgetEditor();
+    if ((inst.containerEl && inst.containerEl !== hostEl) || (inst.app && inst.app !== app)) {
+      throw new Error("WidgetEditorView constructor signature mismatch");
     }
+    return inst;
   }
 
   let widget;
   try {
-    widget = new CanvasWidgetEditor();
+    try {
+      widget = createWidget("app");
+    } catch {
+      hostEl.replaceChildren?.();
+      widget = createWidget("ctx");
+    }
     view.addChild(widget);
     widget.set(currentText, true);
   } catch {
@@ -262,11 +335,25 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
     cmCleanup = () => ac.abort();
   }
 
+  function applyPreview() {
+    if (disposed || editing) return;
+    const shown = dynamicText ?? currentText;
+    if (typeof widget.previewMode?.set === "function") {
+      widget.previewMode.set(shown);
+    } else {
+      widget.set(shown, true);
+    }
+  }
+
   function edit(event) {
     if (disposed || readOnly) return;
     if (editing) {
+      if (app.workspace) app.workspace.activeEditor = widget;
       widget.editMode?.focus?.();
       return;
+    }
+    if (widget.text !== currentText) {
+      widget.set(currentText, true);
     }
     editing = true;
     hostEl.dataset.interactive = "";
@@ -277,6 +364,12 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
       : undefined;
     widget.useIframe = false;
     widget.showEditor(coords);
+    if (!widget.editor && widget.editMode?.editor) {
+      widget.editor = widget.editMode.editor;
+    }
+    if (!widget.scope && widget.editMode?.scope) {
+      widget.applyScope(widget.editMode.scope);
+    }
     attachCmListeners();
     if (hasCodeMirrorScaleSupport(widget.editMode?.cm)) {
       hostEl.dataset.cmScaled = "true";
@@ -286,14 +379,19 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
   function blur() {
     if (disposed || !editing) return;
     const latest = readCmDoc();
-    if (latest !== null) emitChange(latest);
+    if (latest !== null && latest !== currentText) {
+      dynamicText = null;
+      emitChange(latest);
+    }
     detachCmListeners();
     editing = false;
     hostEl.removeAttribute("data-interactive");
     hostEl.classList.remove("rc-native-editing");
     widget.requestSave?.cancel?.();
+    widget.applyScope?.(null);
     widget.showPreview(false);
     widget.set(currentText, true);
+    if (dynamicText !== null) applyPreview();
     if (app.workspace?.activeEditor === widget) {
       app.workspace.unsetActiveEditor?.(widget);
     }
@@ -305,13 +403,29 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
     const value = next || "";
     if (value === currentText) return;
     currentText = value;
+    dynamicText = null;
     widget.set(value, true);
+  }
+
+  function setDynamicPreview(rendered) {
+    if (disposed) return;
+    const next = typeof rendered === "string" ? rendered : null;
+    if (next === dynamicText) return;
+    dynamicText = next;
+    applyPreview();
   }
 
   function onZoom() {
     if (disposed || !editing) return;
     widget.editMode?.cm?.requestMeasure?.();
   }
+
+  // 焦点重回编辑中的卡片时保活 activeEditor，确保 Obsidian 内置与插件编辑器命令/自定义快捷键始终命中当前卡片。
+  hostEl.addEventListener("focusin", () => {
+    if (!disposed && editing && app.workspace) {
+      app.workspace.activeEditor = widget;
+    }
+  });
 
   // 预览态允许点击任务复选框、链接、折叠箭头与代码复制按钮，其余点击交给画布选择和拖动。
   hostEl.addEventListener("pointerdown", (event) => {
@@ -336,5 +450,5 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
     hostEl.remove();
   }
 
-  return { edit, blur, setText, onZoom, destroy };
+  return { edit, blur, setText, setDynamicPreview, onZoom, destroy };
 }

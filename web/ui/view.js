@@ -41,6 +41,7 @@ export function createView(root,s,host,core,actions) {
   const floating=layer(world,'rc-floating')
   const entries=new Map(), sourceRequests=new Map()
   const byId = new Map(), mediaEntries=new Map()
+  const baseVersions=new Map(), dynamicRendered=new Map()
   const surface=runeSurface(stage,s,{getCurve,resolve},actions.repaint)
   const lodHelpers={isShape,isMarkdown:markdown,specOf}
   let atlas,disabled=false,batch=null,layout,layoutNodes,layoutFolds,indexedNodes
@@ -107,7 +108,9 @@ export function createView(root,s,host,core,actions) {
   let generation=0, lastScale=0, currentDrag=null
   function remove(entry) {
     entry.dead=true
-    mediaEntries.delete(entry.el.dataset.key)
+    const key=entry.el.dataset.key
+    mediaEntries.delete(key)
+    dynamicRendered.delete(key)
     entry.note?.destroy()
     entry.media?.destroy()
     entry.base?.destroy()
@@ -345,11 +348,69 @@ export function createView(root,s,host,core,actions) {
     for(const entry of entries.values()) remove(entry)
     clearPdfCache(host)
     entries.clear(); sourceRequests.clear(); byId.clear()
+    baseVersions.clear(); dynamicRendered.clear()
     ink.cancel()
   }
   function source(node) {
     if(markdown(node))return s.drafts.get(node.file) ?? s.originals.get(node.file)
     return node.text
+  }
+  function upstreamBasesOf(nodeId) {
+    syncById()
+    const primary=[], secondary=[]
+    for(const e of s.edges){
+      if(!e||e.fromNode===e.toNode)continue
+      if(e.toNode===nodeId){
+        const src=byId.get(e.fromNode)
+        if(isBase(src)&&!primary.includes(src.id))primary.push(src.id)
+      }else if(e.fromNode===nodeId){
+        const dst=byId.get(e.toNode)
+        if(isBase(dst)&&!primary.includes(dst.id)&&!secondary.includes(dst.id))secondary.push(dst.id)
+      }
+    }
+    return secondary.length?[...primary,...secondary.filter(id=>!primary.includes(id))]:primary
+  }
+  function syncDynamicNote(entry,node,force=false) {
+    if(!entry?.note||entry.dead||!node||typeof host.renderDynamicCard!=='function'||typeof host.hasDynamicSyntax!=='function')return
+    const raw=source(node)||''
+    const baseIds=upstreamBasesOf(node.id)
+    const isDynamic=baseIds.length>0&&Boolean(host.hasDynamicSyntax(raw))
+    entry.el.classList.toggle('rc-dynamic-card',isDynamic)
+    entry.el.classList.toggle('rc-base-linked',baseIds.length>0)
+    if(!isDynamic){
+      entry.dynamicKey=''
+      entry.dynamicSeq=(entry.dynamicSeq||0)+1
+      dynamicRendered.delete(node.id)
+      entry.note.setDynamicPreview?.(null)
+      return
+    }
+    if(s.active===node.id){
+      entry.dynamicKey=''
+      return
+    }
+    const key=baseIds.map(id=>id+':'+(baseVersions.get(id)||0)).join(',')+'\n'+raw
+    if(!force&&entry.dynamicKey===key)return
+    entry.dynamicKey=key
+    const seq=(entry.dynamicSeq=(entry.dynamicSeq||0)+1)
+    Promise.resolve().then(()=>host.renderDynamicCard(node,raw,baseIds)).then(rendered=>{
+      if(entry.dead||entry.dynamicSeq!==seq)return
+      if(typeof rendered==='string'){
+        dynamicRendered.set(node.id,rendered)
+        if(s.active!==node.id)entry.note.setDynamicPreview?.(rendered)
+      }
+    }).catch(()=>{
+      if(!entry.dead&&entry.dynamicSeq===seq)entry.dynamicKey=''
+    })
+  }
+  function notifyBaseData(baseId) {
+    if(!baseId)return
+    baseVersions.set(baseId,(baseVersions.get(baseId)||0)+1)
+    syncById()
+    for(const [id,entry] of entries){
+      if(!entry.note||entry.dead)continue
+      const node=byId.get(id)
+      if(node&&upstreamBasesOf(id).includes(baseId))syncDynamicNote(entry,node,true)
+    }
   }
   function edit(id,event) {
     let entry=entries.get(id)
@@ -392,11 +453,16 @@ export function createView(root,s,host,core,actions) {
         onChange:value=>actions.editText(node.id,value),
         onBlur() {
           entry.el.classList.remove('rc-editing')
-          if(s.active===node.id) { s.active=null; actions.leftEdit() }
+          if(s.active===node.id) {
+            s.active=null
+            syncDynamicNote(entry,byId.get(node.id)||node,true)
+            actions.leftEdit()
+          }
         }
       }
       const initial=source(node)||''
       entry.note=host.mountNote?.(parent,node,initial,hooks) || createNote(parent,initial,hooks)
+      syncDynamicNote(entry,byId.get(node.id)||node)
     }
     if(!markdown(node) || source(node)!=null) return install()
     const wait=append(parent,'rc-file-message','读取中…')
@@ -602,6 +668,7 @@ export function createView(root,s,host,core,actions) {
     }
     if(entry.stripe){entry.stripe.hidden=!node.color;entry.stripe.style.backgroundColor=color}
     if(entry.note && s.active!==node.id)entry.note.setText(source(node)||'')
+    if(entry.note)syncDynamicNote(entry,node)
     if(node.excalidraw?.type==='image' && Number.isFinite(node.excalidraw.angle)) el.style.transform='rotate('+node.excalidraw.angle+'rad)'
   }
   function arrange(viewportOnly=false) {
@@ -1038,6 +1105,7 @@ export function createView(root,s,host,core,actions) {
         class:isRegion?'rc-region-box':'',
       }
       if(isRegion)attrs['stroke-dasharray']=6*unit+' '+4*unit
+      else if(g.marqueeIntersect)attrs['stroke-dasharray']=4.5*unit+' '+3*unit
       controls.append(svg(doc,'rect',attrs))
     } else if(s.pendingRegion){
       const r=s.pendingRegion
@@ -1263,6 +1331,13 @@ export function createView(root,s,host,core,actions) {
     cursor()
   }
   return {stage,world,ink,reset,draw,edit,editEdgeLabel,editShapeText,blur,resolve,hit,getCurve,cursor,
+    upstreamBasesOf,notifyBaseData,
+    getDynamicText:id=>dynamicRendered.get(id)??null,
+    refreshDynamicCard(id){
+      syncById()
+      const entry=entries.get(id), node=byId.get(id)
+      if(entry?.note&&node)syncDynamicNote(entry,node,true)
+    },
     destroy(){surface?.destroy();reset();videoPool.destroy()},
     enter(id){
       let entry=entries.get(id)

@@ -30,8 +30,9 @@ A high-performance infinite canvas built with **Rust 2024** and **Rune**, target
 - **JSON Canvas & Excalidraw Interchange**: Open, edit, and save across `.canvas` ([JSON Canvas 1.0](https://jsoncanvas.org/spec/1.0/)), `.excalidraw`, and Obsidian `.excalidraw.md` (`json` and LZ-String `compressed-json` fences), preserving YAML frontmatter, surrounding notes, element links, and custom metadata.
 - **Rich Embeds & Offline Rendering**: Double-click **LaTeX** formulas or **Mermaid** diagrams to edit source with live preview; double-click **PDF** cards to switch pages and crop regions interactively. Everything renders offline using bundled KaTeX, Mermaid, and PDF.js.
 - **Obsidian Native Integration**:
-  - Zero-`iframe` native CodeMirror Live Preview on text and `.md` file cards.
-  - Native **Obsidian Bases** (`.base`) database card embeds.
+  - Zero-`iframe` native CodeMirror Live Preview on text and `.md` file cards, with zero-shift pixel alignment between preview and edit modes and full host editor shortcut/command pass-through.
+  - Native **Obsidian Bases** (`.base`) database card embeds and **Base-driven dynamic cards** powered by Obsidian `Templater` syntax (`<% %>` / `<%* %>`, delegating directly to `templater-obsidian`'s WASM parser when enabled with a built-in fallback), live row-click binding, and one-click static freeze.
+  - Optional **"Open .canvas files with Rune Canvas by default"** setting with loop-free handoff back to Obsidian's built-in Canvas.
   - Read-only Rune canvas previews for `![[board.canvas]]` inside regular Markdown notes.
   - Up to **5 levels** of zoom-in nested `.canvas` sub-boards.
 - **Drawing, Shapes & Arrangement**: Pen (`P`), pencil (`B`), highlighter (`M`), eraser (`E`), shapes (`R`/`O`/`D`/`A`/`L`), grouping (`Ctrl+G`), and **21 arrangement/layout modes** (`Ctrl+Shift+L` — align, distribute, match size, grid, masonry, radial, and edge-aware flow).

@@ -2,7 +2,7 @@ import { append, ask, chrome, icon } from './ui/chrome.js'
 import { createSearchPanel, openQuickLinkPicker } from './ui/search-panel.js'
 import { layersPanel } from './ui/layers-panel.js'
 import { delayCall, stopDelay } from './timers.js'
-import { Camera, anchor, bounds, clamp, colorOf, contains, isDarkSurface, uid } from './ui/geometry.js'
+import { Camera, anchor, bounds, clamp, colorOf, contains, curve, isDarkSurface, marqueeHits, uid } from './ui/geometry.js'
 import { EDGE_DASHES, EDGE_DASH_LABELS, EDGE_SHAPE_LABELS, edgeStyleOf } from './ui/edge-path.js'
 import { applyEdgeStyleAttr, resolveEdgeMenuConfig } from './edge-style-menu.js'
 import { captureRegionPng, copyRegionPngToClipboard, saveRegionPng } from './region-capture.js'
@@ -401,7 +401,7 @@ export function mount(root,host,core,navigation={}) {
     }
     return out
   }
-  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,toggleMindmapCollapse,mindmapEnabled:()=>mindmapConfig().enabled,subtreeIds,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,dropRegionBox,touchFeedback,touchUndo,touchRedo,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
+  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,brushSelection,toggleMindmapCollapse,mindmapEnabled:()=>mindmapConfig().enabled,subtreeIds,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,dropRegionBox,touchFeedback,touchUndo,touchRedo,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
   if(leave&&!inline){
     const back=append(root,'rc-sub-back','← 返回上一级  ·  第 '+depth+' 层','button')
     back.dataset.interactive=''
@@ -603,13 +603,23 @@ export function mount(root,host,core,navigation={}) {
       collapsed:Boolean(singleNode?.collapsed),
       canSplitHeadings:Boolean(singleNode&&!isShape(singleNode)&&!specOf(singleNode)&&(singleNode.type==='text'||markdown(singleNode))),
     }
+    const baseIdsForMenu=singleNode&&!isShape(singleNode)&&!specOf(singleNode)&&(singleNode.type==='text'||markdown(singleNode))&&typeof host.renderDynamicCard==='function'
+      ?(view.upstreamBasesOf?.(singleNode.id)||[])
+      :[]
+    const rawForMenu=baseIdsForMenu.length
+      ?(markdown(singleNode)?(s.drafts.get(singleNode.file)??s.originals.get(singleNode.file)??''):(singleNode.text||''))
+      :''
+    const dynamicCardMenu=baseIdsForMenu.length?{
+      connected:true,
+      active:Boolean(host.hasDynamicSyntax?.(rawForMenu)),
+    }:null
     const items=canvasMenuItems({edge,edgeStyle:edge?edgeStyleOf(edge):null,edgeMenuConfig:currentEdgeMenuConfig(),target:node,count:chosen.length+s.selectedInk.size,
       selectedNodes:chosen.length,selectedInk:s.selectedInk.size,
       selectedInkGroup:hasInkGroupSelection(),canGroupInk:canGroupInk(),
       hasHidden:hasAnyHidden(),layersOpen:layersUi.isOpen(),
       groupFolded:Boolean(singleNode?.type==='group'&&s.collapsed.has(singleNode.id)),
       groups:chosen.filter(n=>n.type==='group').length,canPaste:!!clipboard,vault:!!host.pickVaultFile,
-      canReveal:Boolean(host.revealFile),mindmap:mindmapMenu,
+      canReveal:Boolean(host.revealFile),mindmap:mindmapMenu,dynamicCard:dynamicCardMenu,
       aiActions:host.ai?host.ai.actionsFor(aiSelectionMeta()):null,
       canEdit:node&&!isDrawing(node)&&(node.type!=='file'||markdown(node)||isBase(node)||isCanvas(node)||specOf(node))},(name,val)=>{
       if(generation===docGeneration&&!signal.aborted)return action(name,val,at)
@@ -702,12 +712,36 @@ export function mount(root,host,core,navigation={}) {
       else if(choice==='save-as')await save(s.format,true)
     }finally{s.locked=false;if(!signal.aborted)view.stage.focus({preventScroll:true})}
   }
+  function resolveSelectionColor(edge) {
+    const rawColors = []
+    if (edge) {
+      rawColors.push(edge.color || null)
+    } else {
+      for (const n of s.nodes) {
+        if (!s.selected.has(n.id)) continue
+        if (isShape(n)) rawColors.push(n.color || n.excalidraw?.strokeColor || null)
+        else rawColors.push(n.color || null)
+      }
+      for (const st of s.strokes) {
+        if (!s.selectedInk.has(st.id)) continue
+        rawColors.push(st.color || null)
+      }
+    }
+    if (!rawColors.length) return { state: 'brush', color: null }
+    const resolved = rawColors.map(c => c ? colorOf(c, null, s.palette) : null)
+    const first = resolved[0]
+    const same = resolved.every(c => (c || '').toLowerCase() === (first || '').toLowerCase())
+    if (!same) return { state: 'mixed', color: null }
+    if (!first) return { state: 'none', color: null }
+    return { state: 'solid', color: first }
+  }
   function chromeUpdate(){
     const edge=s.edges.find(b=>b.id===s.edge)
     const target=s.selected.size?s.nodes.find(n=>s.selected.has(n.id)):null
     const selectedGroups=s.selected.size>1?s.nodes.reduce((sum,n)=>sum+Number(n.type==='group'&&s.selected.has(n.id)),0):Number(target?.type==='group')
     const selectedShapes = selectedNodes().filter(isShape)
     const shapeStyleTarget = selectedShapes.length ? selectedShapes[0].excalidraw : null
+    const selColor = resolveSelectionColor(edge)
     ui.update({
       preferences:s.preferences,
       title:s.title,format:s.format,saving:s.saving,loading,dirty,saveError,pinned:s.pinned,recording:!!recorder,
@@ -726,7 +760,7 @@ export function mount(root,host,core,navigation={}) {
       searchOpen:searchUi.isOpen,colorBrush:s.colorBrush,
       undo:!!past.length,redo:!!future.length,zoom:s.camera.z,
       nodeCount:s.nodes.length,edgeCount:s.edges.filter(e=>e.fromNode!==e.toNode).length,inkCount:s.strokes.length,
-      color:s.color,width:s.width,opacity:s.opacity,
+      color:s.color,selectionColor:selColor.color,selectionColorState:selColor.state,width:s.width,opacity:s.opacity,
       palette:s.palette,themeId:s.themeId,boardTheme:typeof s.board?.runeTheme==='string'?s.board.runeTheme:null,
       shapeStyleTarget,shapeStyle:s.shapeStyle,isShapeTool:primitives.includes(s.tool),
       mindmap:mindmapConfig()
@@ -800,6 +834,89 @@ export function mount(root,host,core,navigation={}) {
     s.board = res.canvas
     commit(prev)
   }
+  function recolorNodesPatch(seedIterable, nextColor, { forceDirectOutEdges = false } = {}) {
+    const seedSet = new Set(seedIterable)
+    if (!seedSet.size) return {}
+    const byId = new Map(s.nodes.map(n => [n.id, n]))
+    const norm = raw => {
+      const resolved = raw ? colorOf(raw, null, s.palette) : null
+      return resolved ? resolved.toLowerCase() : ''
+    }
+    const targetNorm = norm(nextColor)
+    const outByNode = new Map()
+    for (const e of s.edges) {
+      if (!e || e.fromNode === e.toNode) continue
+      let list = outByNode.get(e.fromNode)
+      if (!list) { list = []; outByNode.set(e.fromNode, list) }
+      list.push(e)
+    }
+    const nodeIds = new Set()
+    const edgeIds = new Set()
+    for (const id of seedSet) {
+      if (byId.has(id)) nodeIds.add(id)
+    }
+    const inherit = Boolean(mindmapConfig().inheritColor)
+    if (inherit && s.edges.length) {
+      const queue = []
+      for (const id of nodeIds) {
+        const n = byId.get(id)
+        if (n && n.type !== 'group') queue.push({ id, oldNorm: norm(n.color) })
+      }
+      while (queue.length) {
+        const { id, oldNorm } = queue.shift()
+        const isSeed = seedSet.has(id)
+        for (const e of outByNode.get(id) || []) {
+          const child = byId.get(e.toNode)
+          if (!child || child.type === 'group') {
+            if (isSeed && (forceDirectOutEdges || norm(e.color) === oldNorm || norm(e.color) === '')) {
+              edgeIds.add(e.id)
+            }
+            continue
+          }
+          if (nodeIds.has(child.id)) {
+            edgeIds.add(e.id)
+            continue
+          }
+          const childNorm = norm(child.color)
+          // 仅递归同步原本与父节点同色或未单独设过颜色的子节点，保留用户单独改过异色的子分支。
+          if (childNorm === oldNorm || childNorm === '') {
+            nodeIds.add(child.id)
+            edgeIds.add(e.id)
+            queue.push({ id: child.id, oldNorm: childNorm || oldNorm })
+          } else if (isSeed && (forceDirectOutEdges || norm(e.color) === oldNorm || norm(e.color) === '')) {
+            edgeIds.add(e.id)
+          }
+        }
+      }
+    } else if (forceDirectOutEdges && s.edges.length) {
+      for (const id of nodeIds) {
+        for (const e of outByNode.get(id) || []) edgeIds.add(e.id)
+      }
+    }
+    const patch = {}
+    let nodesChanged = false
+    const nextNodes = s.nodes.map(n => {
+      if (!nodeIds.has(n.id)) return n
+      const sameRaw = (n.color || null) === (nextColor || null)
+      if (sameRaw && norm(n.color) === targetNorm && (!isShape(n) || norm(n.excalidraw?.strokeColor) === targetNorm)) {
+        return n
+      }
+      nodesChanged = true
+      return recolor(n, nextColor, s.palette)
+    })
+    if (nodesChanged) patch.nodes = nextNodes
+    if (edgeIds.size && s.edges.length) {
+      let edgesChanged = false
+      const nextEdges = s.edges.map(e => {
+        if (!edgeIds.has(e.id)) return e
+        if ((e.color || null) === (nextColor || null) && norm(e.color) === targetNorm) return e
+        edgesChanged = true
+        return recolor(e, nextColor, s.palette)
+      })
+      if (edgesChanged) patch.edges = nextEdges
+    }
+    return patch
+  }
   function brushTarget(node, edgeId) {
     if (edgeId != null) {
       const nextEdges = s.edges.map(e => e.id === edgeId ? recolor(e, s.color, s.palette) : e)
@@ -809,16 +926,54 @@ export function mount(root,host,core,navigation={}) {
       return
     }
     if (!node) return
-    const outSet = new Set(core.connectedSubgraph ? (core.connectedSubgraph(s.board, [node.id])?.outgoingEdges || []) : [])
-    const patch = {
-      nodes: s.nodes.map(n => n.id === node.id ? recolor(n, s.color, s.palette) : n),
-    }
-    if (outSet.size && s.edges.length) {
-      patch.edges = s.edges.map(e => outSet.has(e.id) ? recolor(e, s.color, s.palette) : e)
-    }
+    const patch = recolorNodesPatch([node.id], s.color, { forceDirectOutEdges: true })
     clear()
     s.selected.add(node.id)
-    change(patch)
+    if (Object.keys(patch).length) change(patch)
+    else repaint()
+  }
+  function brushSelection(box = null, intersectMode = false) {
+    const patch = s.selected.size
+      ? recolorNodesPatch(s.selected, s.color, { forceDirectOutEdges: true })
+      : {}
+    if (s.selectedInk.size) {
+      const strokeColor = colorOf(s.color, '#213130', s.palette)
+      let inkChanged = false
+      const nextInk = s.strokes.map(st => {
+        if (!s.selectedInk.has(st.id) || st.color === strokeColor) return st
+        inkChanged = true
+        return { ...st, color: strokeColor }
+      })
+      if (inkChanged) patch.runeInk = nextInk
+    }
+    // 若框选区域未命中节点与笔迹，可批量刷中点或两端落在框内的可见连线
+    if (!s.selected.size && !s.selectedInk.size && box && s.edges.length) {
+      const byId = new Map(s.nodes.map(n => [n.id, n]))
+      const hitEdgeIds = new Set()
+      for (const e of s.edges) {
+        if (s.hidden.has(e.fromNode) || s.hidden.has(e.toNode)) continue
+        const from = byId.get(e.fromNode), to = byId.get(e.toNode)
+        if (!from || !to) continue
+        const c = curve(s.display(from), s.display(to), e.fromSide, e.toSide)
+        if (!c) continue
+        const edgeBox = {
+          x: Math.min(c.p.x, c.q.x, c.mid.x),
+          y: Math.min(c.p.y, c.q.y, c.mid.y),
+          width: Math.max(c.p.x, c.q.x, c.mid.x) - Math.min(c.p.x, c.q.x, c.mid.x),
+          height: Math.max(c.p.y, c.q.y, c.mid.y) - Math.min(c.p.y, c.q.y, c.mid.y),
+        }
+        if (marqueeHits(box, intersectMode ? { x: c.mid.x, y: c.mid.y, width: 0, height: 0 } : edgeBox, 'contain', false) ||
+            (intersectMode && marqueeHits(box, edgeBox, 'intersect', false) && contains(box, c.mid))) {
+          hitEdgeIds.add(e.id)
+        }
+      }
+      if (hitEdgeIds.size) {
+        patch.edges = s.edges.map(e => hitEdgeIds.has(e.id) ? recolor(e, s.color, s.palette) : e)
+        if (hitEdgeIds.size === 1) s.edge = [...hitEdgeIds][0]
+      }
+    }
+    if (Object.keys(patch).length) change(patch)
+    else repaint()
   }
   function probeNestedDrop(worldPt, clientX, clientY, memberIds, strokeIds, copy = false) {
     const hasNodes = Boolean(memberIds?.size)
@@ -2091,18 +2246,16 @@ export function mount(root,host,core,navigation={}) {
   }
   function applyStyle(key,value){
     if(key==='opacity')value/=100
-    s[key]=value
+    if(key!=='color'||value!=null)s[key]=value
     const update={}
-    if(s.selected.size) update.nodes=s.nodes.map(n=>{
-      if(!s.selected.has(n.id))return n
-      if(key==='color')return recolor(n,value,s.palette)
-      if(!isShape(n))return n
-      const style=key==='width'?{strokeWidth:value}:{opacity:value*100}
-      return {...n,excalidraw:{...n.excalidraw,...style}}
-    })
-    if(key==='color'&&s.selected.size&&mindmapConfig().inheritColor&&s.edges.length){
-      const nextEdges=s.edges.map(e=>s.selected.has(e.fromNode)?recolor(e,value,s.palette):e)
-      if(nextEdges.some((e,i)=>e!==s.edges[i]))update.edges=nextEdges
+    if(key==='color'&&s.selected.size){
+      Object.assign(update,recolorNodesPatch(s.selected,value))
+    }else if(s.selected.size){
+      update.nodes=s.nodes.map(n=>{
+        if(!s.selected.has(n.id)||!isShape(n))return n
+        const style=key==='width'?{strokeWidth:value}:{opacity:value*100}
+        return {...n,excalidraw:{...n.excalidraw,...style}}
+      })
     }
     if(s.selectedInk.size)update.runeInk=s.strokes.map(st=>s.selectedInk.has(st.id)?{...st,[key]:key==='color'?colorOf(value,'#213130',s.palette):value}:st)
     if(s.edge!=null&&key==='color') update.edges=s.edges.map(e=>e.id===s.edge?recolor(e,value,s.palette):e)
@@ -2637,7 +2790,7 @@ export function mount(root,host,core,navigation={}) {
           gestures.finishPolyline?.()
           gestures.cancel()
           s.tool='select'
-          ui.notice('连续刷色模式已开启：点击节点或连线即可着色，按 Esc 退出')
+          ui.notice('连续刷色模式已开启：单击或框选即可着色，按 Esc 退出')
         }else{
           ui.notice('已退出连续刷色模式')
         }
@@ -2946,6 +3099,47 @@ export function mount(root,host,core,navigation={}) {
           const target=selectedNodes()[0]
           if(!target||target.type==='group'){ui.notice('请先选中一张卡片再快速连线');break}
           openQuickLink(target)
+          break
+        }
+        case 'dynamic-fill-sample':{
+          const target=selectedNodes()[0]
+          if(!target||isShape(target)||specOf(target)||(target.type!=='text'&&!markdown(target)))break
+          const baseIds=view.upstreamBasesOf?.(target.id)||[]
+          if(!baseIds.length){ui.notice('请先将 Bases 数据库节点连线到此卡片');break}
+          const sample=host.sampleDynamicTemplate?.(baseIds)
+          if(typeof sample!=='string'||!sample.trim())break
+          let cur=''
+          if(markdown(target))cur=s.drafts.get(target.file)??s.originals.get(target.file)??(await host.readText?.(target.file))??''
+          else cur=target.text||''
+          const next=cur.trim()?cur.replace(/\s+$/,'')+'\n\n'+sample:sample
+          editText(target.id,next)
+          ui.notice('已填入 Base 动态模板（双击卡片可编辑 <% %> 语法）')
+          break
+        }
+        case 'dynamic-freeze':{
+          const target=selectedNodes()[0]
+          if(!target||isShape(target)||specOf(target)||(target.type!=='text'&&!markdown(target)))break
+          const baseIds=view.upstreamBasesOf?.(target.id)||[]
+          let cur=''
+          if(markdown(target))cur=s.drafts.get(target.file)??s.originals.get(target.file)??(await host.readText?.(target.file))??''
+          else cur=target.text||''
+          if(!host.hasDynamicSyntax?.(cur)){ui.notice('当前卡片已是静态文本');break}
+          let rendered=view.getDynamicText?.(target.id)
+          if(typeof rendered!=='string'&&typeof host.renderDynamicCard==='function'){
+            rendered=await host.renderDynamicCard(target,cur,baseIds)
+          }
+          if(typeof rendered==='string'){
+            editText(target.id,rendered)
+            ui.notice('已将动态渲染结果固化为静态文本（可按 Ctrl+Z 撤销）')
+          }
+          break
+        }
+        case 'dynamic-refresh':{
+          const target=selectedNodes()[0]
+          if(target){
+            view.refreshDynamicCard?.(target.id)
+            ui.notice('已刷新 Base 动态卡片数据')
+          }
           break
         }
         case 'ai-cancel':
@@ -3257,6 +3451,7 @@ export function mount(root,host,core,navigation={}) {
     },
     isRecovered:()=>restored,isOwnDirty:()=>dirty,flushEdit:()=>view.blur(),
     rename(nextTitle,nextFormat=s.format){s.title=nextTitle;s.format=nextFormat;chromeUpdate()},
+    notifyBaseData(baseId,snap){view.notifyBaseData?.(baseId,snap)},
     refreshTheme(){syncTheme();view.refreshTheme?.();expanded?.studio?.refreshTheme?.();repaint()},
     refreshEdgeStyleMenu(){currentEdgeMenuConfig();chromeUpdate();repaint(true)},
     captureContext:()=>({s,root,view,core}),

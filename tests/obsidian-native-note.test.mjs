@@ -17,6 +17,9 @@ test('Obsidian native-note 源码严格满足无 iframe、CM6 缩放检测与草
   assert.match(notesCss, /--font-text-size/, '原生 Live Preview 必须对齐宿主字号变量')
   assert.match(notesCss, /is-readable-line-width/, '原生卡片必须解除 readable-line-width 居中限宽避免跳动')
   assert.match(notesCss, /\.cm-scroller/, '编辑态必须由 CM6 原生 .cm-scroller 承担内边距与滚动')
+  assert.match(notesCss, /--file-folding-offset\s*:\s*0px/, '必须归零折叠偏移避免编辑态右移')
+  assert.match(notesCss, /\.cm-gutters\s*\{[^}]*display\s*:\s*none/, '卡片内必须隐藏行号与装订线栏避免编辑态右移')
+  assert.match(notesCss, /--checkbox-margin-inline-start/, '任务复选框与列表缩进必须在预览态与编辑态零偏移对齐')
 
   const studioCss = await readFile(new URL('../web/studio.css', import.meta.url), 'utf8')
   assert.match(studioCss, /--rc-card\s*:\s*var\(--background-primary/, 'Obsidian 宿主下卡片背景必须跟随主题变量')

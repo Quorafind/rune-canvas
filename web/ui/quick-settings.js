@@ -280,6 +280,11 @@ export function quickSettings(root, {change, boardTheme, reset, global, close, n
   toggle(view, 'highlightConnected', '高亮关联连线', '选中卡片时突出显示相连的边与邻居节点')
   toggle(view, 'autoResizeNodes', '输入时自动扩展卡片', '编辑文本卡片时自动按内容高度扩展并推开相邻卡片')
   toggle(view, 'compactEdgeLabels', '未选中时折叠长连线标签', '长连线标签仅在选中该连线时完整显示')
+  selectField(view, 'marqueeMode', '框选命中方式', [
+    ['contain', '全包围选中（默认）'],
+    ['intersect', '局部触碰即选中'],
+    ['direction', '智能方向（左→右全包围，右→左局部）'],
+  ])
   selectField(view, 'editEnterMode', '编辑时 Enter 键', [
     ['newline', '换行（Esc/Ctrl+Enter 结束）'],
     ['mindmap-finish', '脑图模式结束（Shift+Enter 换行）'],

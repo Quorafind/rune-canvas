@@ -291,6 +291,12 @@
   --embed-border-bottom:none;
   --embed-padding:0;
   --file-margins:16px 20px;
+  --file-folding-offset:0px;
+  --checkbox-margin-inline-start:0.61em;
+  --list-indent-editing:0.96em;
+}
+.rc-studio.rc-studio .rc-native-note .cm-gutters {
+  display:none;
 }
 .rc-studio.rc-studio .rc-native-note.markdown-embed .markdown-embed-link,
 .rc-studio.rc-studio .rc-native-note.markdown-embed .markdown-embed-title {
@@ -344,10 +350,22 @@
 }
 .rc-studio.rc-studio .rc-native-note .cm-contentContainer,
 .rc-studio.rc-studio .rc-native-note .cm-content {
+  max-width:none;
+  width:100%;
+  margin:0;
   padding:0;
 }
 .rc-studio.rc-studio .rc-native-note .markdown-preview-section > div:first-child > :first-child {
   margin-top:0;
+}
+.rc-studio.rc-studio .rc-native-note .cm-content > .cm-line.HyperMD-header:first-child {
+  padding-top:0;
+}
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view ul:not(.contains-task-list) > li {
+  margin-inline-start:1.69em;
+}
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view blockquote {
+  padding-inline-start:0.9125em;
 }
 .rc-studio.rc-studio .rc-md-header + .rc-annotation .rc-native-note .markdown-preview-view,
 .rc-studio.rc-studio .rc-md-header + .rc-annotation .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller {
