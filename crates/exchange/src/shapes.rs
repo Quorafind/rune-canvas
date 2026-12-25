@@ -257,7 +257,9 @@ fn preset_polygon(kind: &str) -> Option<(&'static [[f64; 2]], bool)> {
     }
 }
 
-fn build_local_points(world: &[[f64; 2]], close_loop: bool) -> Result<([f64; 4], [f64; 2], Vec<[f64; 2]>), String> {
+type LocalPoints = ([f64; 4], [f64; 2], Vec<[f64; 2]>);
+
+fn build_local_points(world: &[[f64; 2]], close_loop: bool) -> Result<LocalPoints, String> {
     if world.len() < 2 {
         return Err("折线至少需要两个点".into());
     }

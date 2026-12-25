@@ -17,7 +17,8 @@ pub use drawings::{
 };
 pub use kit::{
     KitSession, kit_auto_link, kit_connected, kit_fit_nodes, kit_fold_cards, kit_link_pair,
-    kit_mindmap_op, kit_mindmap_state, kit_resize_node, kit_search,
+    kit_mindmap_op, kit_mindmap_state, kit_optimize_layout, kit_resize_node, kit_search,
+    kit_smart_drop,
 };
 pub use markdown::{parse_markdown, toggle_task};
 pub use strokes::{bounds, erase, hit, make_svg, outline, remove_svg_proxy};

@@ -54,12 +54,26 @@
   min-height: 0;
   width: 100%;
   height: 100%;
+}
+
+.rc-morz-root .rc-morz-note-preview {
+  overflow: hidden;
+}
+
+.rc-morz-root .rc-morz-note-editor {
   overflow: auto;
+  scrollbar-gutter: auto;
+  scrollbar-width: thin;
 }
 
 .rc-morz-root .rc-morz-note-editor .cm-editor {
   height: 100%;
   background: transparent;
+}
+
+.rc-morz-root .rc-morz-note-editor .cm-scroller {
+  scrollbar-gutter: auto;
+  scrollbar-width: thin;
 }
 
 .rc-morz-root.rc-morz-drop-active::after {

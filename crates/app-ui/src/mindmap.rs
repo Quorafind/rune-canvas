@@ -61,9 +61,9 @@ impl State {
             .collect();
         self.apply_mindmap_canvas(next, &selected);
         self.message = Some(if cfg.enabled {
-            "已切换到脑图模式（Tab 子节点 · Enter 兄弟节点 · Space 编辑）".into()
+            "已切换到脑图模式（Tab 子节点 · Enter 兄弟/子节点 · Space 编辑）".into()
         } else {
-            "已切换到自由画布模式（脑图快捷键仍保持直通）".into()
+            "已切换到自由画布模式（Enter 编辑卡片 · Tab 仍可快捷新建关联子卡）".into()
         });
     }
 
@@ -598,6 +598,7 @@ mod tests {
             extra: Default::default(),
         });
         state.scene.select(0);
+        state.mindmap.enabled = true;
         // 不挂载后台 DEMO 加载轮询，避免外部磁盘文件异步覆盖内存测试画布。
         let mut rt = Runtime::new(state, crate::view, (1280., 800.), Env::new(false, 1.0));
         rt.on_key = Some(State::key);

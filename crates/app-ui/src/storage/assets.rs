@@ -213,6 +213,17 @@ pub(super) fn matches_disk(path: &Path, expected: &[u8]) -> io::Result<bool> {
     Ok(file.read(&mut buffer[..1])? == 0)
 }
 
+/// `截图.canvas.png` 里的 `.canvas` 来自 Obsidian 画布粘贴，不属于图片标题。
+fn image_stem(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    for suffix in [".canvas", ".excalidraw"] {
+        if lower.ends_with(suffix) {
+            return &name[..name.len() - suffix.len()];
+        }
+    }
+    name
+}
+
 /// 始终只取最后一段，隔离 Excalidraw 的不可信文件名和外部卷上的特殊字符。
 fn filename(name: &str) -> (String, String) {
     let base = Path::new(name.rsplit(['/', '\\']).next().unwrap_or_default());
@@ -240,6 +251,9 @@ fn filename(name: &str) -> (String, String) {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or(raw)
+    } else if MediaKind::of(base) == Some(MediaKind::Image) {
+        // Obsidian 粘贴的图片可能带 xxx.canvas.png 这类画布后缀，附件名只保留标题。
+        image_stem(raw)
     } else {
         raw
     };
@@ -443,5 +457,19 @@ impl Session {
             drawing,
             size,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_image_names_drop_canvas_and_excalidraw_suffixes() {
+        assert_eq!(filename("截图.canvas.png").0, "截图");
+        assert_eq!(filename("草稿.v2.canvas.webp").0, "草稿.v2");
+        assert_eq!(filename("绘图.excalidraw.png").0, "绘图");
+        // 普通笔记里的 .canvas 是标题的一部分，不做清理。
+        assert_eq!(filename("普通.canvas.md").0, "普通.canvas");
     }
 }

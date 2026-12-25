@@ -438,9 +438,33 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
       } else {
         insert(lineEnding());
       }
-    } else if (key === 'tab' && !event.shiftKey) {
+    } else if (key === 'tab') {
       event.preventDefault();
-      insert('  ');
+      if (!event.shiftKey) {
+        insert('  ');
+      } else {
+        const sel = selection();
+        if (!sel) return;
+        const a = Math.min(sel.anchor, sel.focus), b = Math.max(sel.anchor, sel.focus);
+        const lineStart = source.lastIndexOf('\n', Math.max(0, a - 1)) + 1;
+        const chunk = source.slice(lineStart, b);
+        const lines = chunk.split('\n');
+        let firstRemoved = 0;
+        let totalRemoved = 0;
+        const out = lines.map((ln, idx) => {
+          const m = ln.match(/^(?: {1,2}|\t)/);
+          if (!m) return ln;
+          if (idx === 0) firstRemoved = m[0].length;
+          totalRemoved += m[0].length;
+          return ln.slice(m[0].length);
+        });
+        if (totalRemoved > 0) {
+          const nextSource = source.slice(0, lineStart) + out.join('\n') + source.slice(b);
+          const nextAnchor = Math.max(lineStart, a - firstRemoved);
+          const nextFocus = Math.max(lineStart, b - totalRemoved);
+          change(nextSource, { anchor: nextAnchor, focus: nextFocus }, sel);
+        }
+      }
     }
   }
 
@@ -484,7 +508,6 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
     for (const attr of ['contenteditable', 'data-interactive', 'role', 'aria-multiline']) {
       root.removeAttribute(attr);
     }
-    root.scrollTop = 0;
     if (dynamicPreview !== null && shown !== dynamicPreview) {
       renderShown(dynamicPreview, null, false);
     }
@@ -576,5 +599,14 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
   }
 
   setText(initial);
-  return { setText, setDynamicPreview, edit, blur, destroy, get editing() { return editing; } };
+  return {
+    setText,
+    setDynamicPreview,
+    edit,
+    blur,
+    destroy,
+    getScrollTop: () => root.scrollTop,
+    setScrollTop(value) { root.scrollTop = Math.max(0, Number(value) || 0); },
+    get editing() { return editing; },
+  };
 }

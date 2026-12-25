@@ -3,7 +3,7 @@
 //! 多级 Markdown 标题拆分与 Markdown 大纲导出。
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use canvas_schema::{Canvas, Color, Edge, End, Node, NodeKind, Side};
+use canvas_schema::{Canvas, Color, Edge, End, Node, NodeKind, Side, ext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -169,7 +169,7 @@ impl Config {
     }
 
     pub fn from_canvas(canvas: &Canvas, fallback: Self) -> Self {
-        let Some(obj) = canvas.extra.get("runeMindmap").and_then(Value::as_object) else {
+        let Some(obj) = canvas.extra.get(ext::RUNE_MINDMAP).and_then(Value::as_object) else {
             return fallback.clamp();
         };
         Self {
@@ -213,7 +213,7 @@ impl Config {
     pub fn write_to_canvas(self, canvas: &mut Canvas) {
         let c = self.clamp();
         canvas.extra.insert(
-            "runeMindmap".into(),
+            ext::RUNE_MINDMAP.into(),
             json!({
                 "enabled": c.enabled,
                 "direction": c.direction.code(),
@@ -229,15 +229,11 @@ impl Config {
 }
 
 pub fn is_collapsed(node: &Node) -> bool {
-    node.extra.get("collapsed").and_then(Value::as_bool) == Some(true)
+    ext::get_bool(&node.extra, ext::NODE_COLLAPSED)
 }
 
 fn set_collapsed(node: &mut Node, collapsed: bool) {
-    if collapsed {
-        node.extra.insert("collapsed".into(), Value::Bool(true));
-    } else {
-        node.extra.remove("collapsed");
-    }
+    ext::set_bool(&mut node.extra, ext::NODE_COLLAPSED, collapsed);
 }
 
 pub struct Forest {
@@ -437,6 +433,30 @@ struct TreeNode {
     children: Vec<(usize, TreeNode)>,
 }
 
+fn sort_children(
+    canvas: &Canvas,
+    kids: &mut [(usize, usize)],
+    vertical: bool,
+    order: Option<&Vec<usize>>,
+) {
+    if let Some(order) = order {
+        kids.sort_by_key(|&(_, i)| order.iter().position(|&n| n == i).unwrap_or(usize::MAX));
+        return;
+    }
+    // 换向前按旧生长轴的横截面读兄弟顺序，再沿新轴排布。
+    let old_axis = kids.iter().filter_map(|&(edge, _)| {
+        canvas.edges()[edge].from_side.map(|side| matches!(side, Side::Top | Side::Bottom))
+    }).next();
+    let vertical = old_axis.filter(|&axis| kids.iter().all(|&(edge, _)| {
+        canvas.edges()[edge].from_side.is_some_and(|side| matches!(side, Side::Top | Side::Bottom) == axis)
+    })).unwrap_or(vertical);
+    kids.sort_by_key(|&(edge, i)| {
+        let n = &canvas.nodes()[i];
+        let (x, y) = (i128::from(n.x) * 2 + i128::from(n.width), i128::from(n.y) * 2 + i128::from(n.height));
+        (if vertical { x } else { y }, edge)
+    });
+}
+
 fn build_tree_node(
     canvas: &Canvas,
     forest: &Forest,
@@ -453,18 +473,7 @@ fn build_tree_node(
             .filter_map(|&ei| Some((ei, *forest.by_id.get(&canvas.edges()[ei].to_node)?)))
             .collect()
     };
-    if let Some(ord) = order_override.and_then(|m| m.get(&idx)) {
-        kids.sort_by_key(|&(_, ci)| ord.iter().position(|&x| x == ci).unwrap_or(usize::MAX));
-    } else {
-        kids.sort_by(|&(_, a), &(_, b)| {
-            let (na, nb) = (&canvas.nodes()[a], &canvas.nodes()[b]);
-            if vertical {
-                na.x.cmp(&nb.x).then_with(|| na.y.cmp(&nb.y))
-            } else {
-                na.y.cmp(&nb.y).then_with(|| na.x.cmp(&nb.x))
-            }
-        });
-    }
+    sort_children(canvas, &mut kids, vertical, order_override.and_then(|m| m.get(&idx)));
     let children = kids
         .into_iter()
         .map(|(ei, ci)| (ei, build_tree_node(canvas, forest, ci, vertical, order_override)))
@@ -583,14 +592,7 @@ pub fn layout_tree(
             unassigned = raw_kids;
         }
         let sort_list = |list: &mut Vec<(usize, usize)>| {
-            if let Some(ord) = order_override.and_then(|m| m.get(&root_idx)) {
-                list.sort_by_key(|&(_, ci)| ord.iter().position(|&x| x == ci).unwrap_or(usize::MAX));
-            } else {
-                list.sort_by(|&(_, a), &(_, b)| {
-                    let (na, nb) = (&canvas.nodes()[a], &canvas.nodes()[b]);
-                    na.y.cmp(&nb.y).then_with(|| na.x.cmp(&nb.x))
-                });
-            }
+            sort_children(canvas, list, false, order_override.and_then(|m| m.get(&root_idx)));
         };
         sort_list(&mut right_raw);
         sort_list(&mut left_raw);
@@ -1342,16 +1344,15 @@ fn outline_label(node: &Node, note_texts: &HashMap<String, String>) -> String {
             .unwrap_or("（空节点）")
             .to_owned(),
         NodeKind::File { file, .. } => {
-            if let Some(body) = note_texts.get(file).or_else(|| note_texts.get(&node.id)) {
-                if let Some(first) = body
+            if let Some(body) = note_texts.get(file).or_else(|| note_texts.get(&node.id))
+                && let Some(first) = body
                     .lines()
                     .map(str::trim)
                     .find(|l| !l.is_empty())
                     .map(|l| l.trim_start_matches('#').trim())
                     .filter(|l| !l.is_empty())
-                {
-                    return first.to_owned();
-                }
+            {
+                return first.to_owned();
             }
             format!("[[{file}]]")
         }

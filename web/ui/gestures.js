@@ -1,6 +1,7 @@
 import {anchor,bounds,clamp,dist,contains,gridTarget,guideIndex,marqueeHits,objectGuide,objectGuideSet,ports,rect,rectDistance,sides,uid,visualBounds} from './geometry.js'
 import {transform} from '../ink.js'
 import {delayCall,stopDelay} from '../timers.js'
+import {detectMac,isMacContextClick,isMod} from '../input/modifiers.js'
 
 export const brushes = ['pen','pencil','highlighter','eraser']
 export const linearPrimitives = ['line','arrow','elbow-arrow','curve-arrow','polygon']
@@ -17,12 +18,135 @@ export function installGestures(s, view, api, signal) {
   let multiTap=null, pinchCarry=null, activePenId=null, lastPenTime=-1e9
   let lastClient=null, lastMods={altKey:false,shiftKey:false,ctrlKey:false,metaKey:false}
   const doc=stage.ownerDocument
+  const isMac=detectMac(doc?.defaultView)
   /** 返回该笔迹所属逻辑组合的全部笔迹 ID（未编组时返回自身单元素数组）。 */
   function inkGroupIds(strokeId) {
     if (strokeId == null) return []
     const hit = (s.strokes || []).find(st => st.id === strokeId)
     if (!hit?.groupId) return [strokeId]
     return s.strokes.filter(st => st.groupId === hit.groupId).map(st => st.id)
+  }
+  function collectDragInk() {
+    const dragInk = new Set(s.selectedInk)
+    const groups = (s.nodes || []).filter(n => n.type === 'group' && s.selected.has(n.id))
+    if (groups.length) {
+      for (const stroke of s.strokes || []) {
+        if (groups.some(n => contains(n, ink.bounds(stroke)))) dragInk.add(stroke.id)
+      }
+    }
+    return dragInk
+  }
+  /**
+   * 节点/笔迹拖拽修饰键代数（8 种组合全覆盖，与 Rust 桌面端严格一致）：
+   * - 无修饰键：常规移动（脑图模式默认携带下游子树）
+   * - Shift：水平/垂直正交轴向锁定移动
+   * - Alt（+ Shift）：原地拖拽复制（+ 正交锁定）
+   * - Mod (Ctrl/⌘)：靠近自动连线（脑图模式改接父节点）
+   * - Mod + Shift：断开既有连线（脑图模式脱离父节点）
+   * - Mod + Alt（+ Shift）：进出子画布（+ 复制）+ 临时禁吸附 + 脑图仅单移父节点
+   */
+  function resolveMoveMode(mods) {
+    const mod = isMod(mods, isMac)
+    const alt = Boolean(mods?.altKey)
+    const shift = Boolean(mods?.shiftKey)
+    const nested = mod && alt
+    const duplicate = !mod && alt
+    const detach = mod && shift && !alt
+    const autoLink = mod && !shift && !alt
+    const axisLock = !mod && shift
+    const bypassSnap = nested
+    return { mod, alt, shift, nested, duplicate, detach, autoLink, axisLock, bypassSnap }
+  }
+  function buildCloneTemplate(g, memberSet, dragInkSet) {
+    const baseNodes = g.before?.nodes || []
+    const baseEdges = g.before?.edges || []
+    const baseStrokes = g.before?.runeInk || []
+    const idMap = new Map()
+    const clonedNodes = []
+    const nodeIndices = []
+    for (const n of baseNodes) {
+      if (!memberSet?.has(n.id)) continue
+      const nextId = uid()
+      idMap.set(n.id, nextId)
+      const copy = structuredClone(n)
+      copy.id = nextId
+      nodeIndices.push(baseNodes.length + clonedNodes.length)
+      clonedNodes.push(copy)
+    }
+    const clonedEdges = []
+    for (const e of baseEdges) {
+      const from = idMap.get(e.fromNode)
+      const to = idMap.get(e.toNode)
+      if (!from || !to || from === to) continue
+      const copy = structuredClone(e)
+      copy.id = uid()
+      copy.fromNode = from
+      copy.toNode = to
+      clonedEdges.push(copy)
+    }
+    const groupMap = new Map()
+    const clonedStrokes = []
+    const strokeIndices = []
+    const strokeIdMap = new Map()
+    for (const st of baseStrokes) {
+      if (!dragInkSet?.has(st.id)) continue
+      const nextId = uid()
+      strokeIdMap.set(st.id, nextId)
+      const copy = structuredClone(st)
+      copy.id = nextId
+      if (copy.groupId) {
+        let nextGroup = groupMap.get(copy.groupId)
+        if (!nextGroup) {
+          nextGroup = uid()
+          groupMap.set(copy.groupId, nextGroup)
+        }
+        copy.groupId = nextGroup
+      }
+      strokeIndices.push(baseStrokes.length + clonedStrokes.length)
+      clonedStrokes.push(copy)
+    }
+    const selectedNodeIds = [...s.selected].map(id => idMap.get(id)).filter(Boolean)
+    const selectedStrokeIds = [...s.selectedInk].map(id => strokeIdMap.get(id)).filter(Boolean)
+    return {
+      nodes: [...baseNodes, ...clonedNodes],
+      edges: [...baseEdges, ...clonedEdges],
+      strokes: [...baseStrokes, ...clonedStrokes],
+      nodeIndices,
+      strokeIndices,
+      selectedNodeIds: selectedNodeIds.length ? selectedNodeIds : [...idMap.values()],
+      selectedStrokeIds: selectedStrokeIds.length ? selectedStrokeIds : [...strokeIdMap.values()],
+    }
+  }
+  function updateMarquee(g, p, altKey) {
+    g.marquee = rect(g.start, p)
+    const mode = s.preferences?.marqueeMode || 'contain'
+    const leftward = p.x < g.start.x
+    const invert = Boolean(altKey)
+    let hitIntersect = mode === 'intersect' || (mode === 'direction' && leftward)
+    if (invert) hitIntersect = !hitIntersect
+    g.marqueeIntersect = hitIntersect
+    s.selected = new Set(g.old)
+    s.selectedInk = new Set(g.oldInk)
+    for (const n of s.nodes) {
+      if (!s.hidden.has(n.id) && marqueeHits(g.marquee, s.display(n), mode, leftward, invert)) {
+        s.selected.add(n.id)
+      }
+    }
+    const hitGroups = new Set()
+    for (const stroke of s.strokes) {
+      if (stroke.hidden || s.hiddenInk?.has(stroke.id)) continue
+      if (marqueeHits(g.marquee, ink.bounds(stroke), mode, leftward, invert)) {
+        s.selectedInk.add(stroke.id)
+        if (stroke.groupId) hitGroups.add(stroke.groupId)
+      }
+    }
+    if (hitGroups.size) {
+      for (const stroke of s.strokes) {
+        if (!stroke.hidden && !s.hiddenInk?.has(stroke.id) && stroke.groupId && hitGroups.has(stroke.groupId)) {
+          s.selectedInk.add(stroke.id)
+        }
+      }
+    }
   }
   function sameAltHover(a,b){
     if(a===b)return true
@@ -145,16 +269,14 @@ export function installGestures(s, view, api, signal) {
       g.detachMindmap = false
       return
     }
-    const isAlt = Boolean(mods?.altKey && !mods?.ctrlKey && !mods?.metaKey)
-    const isAutoLink = Boolean(!isAlt && (mods?.ctrlKey || mods?.metaKey))
-    const isDetach = Boolean(!isAlt && !isAutoLink && mods?.shiftKey)
+    const mode = resolveMoveMode(mods)
     const mmOn = Boolean(api.mindmapEnabled?.())
     const activeMembers = g.activeMembers || g.members
-    if (isAutoLink) {
+    if (mode.autoLink) {
       g.detachEdges = null
       g.detachMindmap = false
       g.autoLink = findAutoLinkTarget(g, activeMembers, mmOn)
-    } else if (isDetach) {
+    } else if (mode.detach) {
       g.autoLink = null
       g.detachMindmap = mmOn
       const detach = computeDetachEdges(g.before, activeMembers, mmOn)
@@ -200,22 +322,27 @@ export function installGestures(s, view, api, signal) {
       ctrlKey: Boolean(mods?.ctrlKey),
       metaKey: Boolean(mods?.metaKey),
     }
+    const nestedMod = isMod(lastMods, isMac) && lastMods.altKey
     if (fromKeyboard && s.gesture?.kind === 'move' && s.gesture.moved && (s.gesture.members?.size || s.gesture.dragInk?.size) && lastClient) {
       const p = cam.world(screen(lastClient))
       const synthetic = { ...lastMods, clientX: lastClient.clientX, clientY: lastClient.clientY }
       sizeOrMove(s.gesture, p, synthetic)
-      const nextDrop = lastMods.altKey && !lastMods.ctrlKey && !lastMods.metaKey
+      const nextDrop = nestedMod
         ? (api.probeNestedDrop?.(p, lastClient.clientX, lastClient.clientY, s.gesture.members, s.gesture.dragInk, lastMods.shiftKey) ?? null)
         : null
       s.gesture.dropTarget = nextDrop
       updateMoveLinkModes(s.gesture, lastMods)
+      api.repaint(true)
+    } else if (fromKeyboard && s.gesture?.kind === 'marquee' && s.gesture.moved && lastClient) {
+      const p = cam.world(screen(lastClient))
+      updateMarquee(s.gesture, p, lastMods.altKey)
       api.repaint(true)
     } else if (s.gesture?.kind === 'extract' && Boolean(s.gesture.copy) !== lastMods.shiftKey) {
       s.gesture.copy = lastMods.shiftKey
       api.repaint(false)
     }
     let next = null
-    if (lastClient && lastMods.altKey && !lastMods.ctrlKey && !lastMods.metaKey &&
+    if (lastClient && nestedMod &&
         !s.gesture && s.active == null && !s.locked && !s.space && s.tool === 'select') {
       const p = cam.world(screen(lastClient))
       if (ink.hit(s.strokes, p, 5 / cam.z, s.hiddenInk) == null) {
@@ -493,6 +620,11 @@ export function installGestures(s, view, api, signal) {
   }
   on('pointerdown',e=>{
     guard=null
+    // macOS 上 Control+左键单击用于唤起系统右键菜单，画布必须放行，不启动任何手势或改动选区。
+    if(isMacContextClick(e,isMac)){
+      blankTap=null
+      return
+    }
     const pType=e.pointerType||'mouse'
     if(pType==='pen'){
       activePenId=e.pointerId
@@ -638,6 +770,7 @@ export function installGestures(s, view, api, signal) {
     } else if(e.target.dataset.port!=null) wire(g,e.target,e)
     else if(e.target.dataset.resize!=null) {
       g.kind='resize';g.key=e.target.dataset.resize
+      g.resizeDir=e.target.dataset.resizeDir||'se'
       g.initial=s.nodes.find(n=>n.id===g.key)
     } else if(e.target.dataset.inkResize!=null) {
       g.kind='ink-size'
@@ -668,8 +801,10 @@ export function installGestures(s, view, api, signal) {
       const node=st==null?view.hit(at):null
       const id=st??node?.id, selection=st==null?s.selected:s.selectedInk
       const hitInkIds=st!=null?inkGroupIds(st):[]
+      const mod=isMod(e,isMac)
+      const nestedMod=mod&&e.altKey
       s.edge=null
-      if(e.altKey&&!e.ctrlKey&&!e.metaKey&&e.button===0&&s.tool==='select'&&!s.space&&st==null&&node){
+      if(nestedMod&&e.button===0&&s.tool==='select'&&!s.space&&st==null&&node){
         const extracted=api.probeNestedCard?.(node.id,e.clientX,e.clientY)
         if(extracted){
           s.altHover=null
@@ -687,7 +822,7 @@ export function installGestures(s, view, api, signal) {
           g.kind='move'
           g.primaryId=id
           g.members=api.members()
-          g.dragInk=new Set(s.selectedInk)
+          g.dragInk=collectDragInk()
         }
       } else if(id!=null&&st==null&&node&&s.colorBrush&&s.tool==='select'&&e.button===0){
         api.brushTarget?.(node,null)
@@ -717,11 +852,13 @@ export function installGestures(s, view, api, signal) {
           },280)
         },260)
       } else if(id!=null){
-        const multi=Boolean(e.shiftKey||e.ctrlKey||e.metaKey)
+        const altCloneStart=Boolean(e.altKey&&!mod)
+        const multi=Boolean(!e.altKey&&(e.shiftKey||mod))
         const alreadySelected=st!=null?hitInkIds.every(k=>s.selectedInk.has(k)):selection.has(id)
+        const wasSoleSelected=st==null&&node!=null&&s.selected.size===1&&s.selected.has(id)&&s.selectedInk.size===0&&s.edge==null
         if(!multi&&!alreadySelected)api.clear()
-        if(multi&&alreadySelected) {
-          // 延后到松手未发生拖动时再反选，确保已选节点同样可直接 Shift+拖动断线或 Ctrl/Cmd+拖动自动连线。
+        if(multi&&alreadySelected&&!altCloneStart) {
+          // 延后到松手未发生拖动时再反选，确保已选节点同样可直接 Shift 正交拖动、Mod 拖动自动连线或 Mod+Shift 断线。
           g.toggleOnClick={id,ids:st!=null?hitInkIds:[id],isInk:st!=null}
         } else if(st!=null) {
           for(const gid of hitInkIds)s.selectedInk.add(gid)
@@ -730,12 +867,10 @@ export function installGestures(s, view, api, signal) {
         }
         g.kind='move'
         g.primaryId=st==null?id:null
+        g.editOnTap=Boolean(wasSoleSelected&&plain(e)&&!g.toggleOnClick&&api.canSingleClickEdit?.(node,e))
+        g.tapNode=g.editOnTap?node:null
         g.members=api.members()
-        g.dragInk=new Set(s.selectedInk)
-        const groups=s.nodes.filter(n=>n.type==='group'&&s.selected.has(n.id))
-        if(groups.length)for(const stroke of s.strokes){
-          if(groups.some(n=>contains(n,ink.bounds(stroke))))g.dragInk.add(stroke.id)
-        }
+        g.dragInk=collectDragInk()
         if(isTouch){
           const extracted=st==null&&node?api.probeNestedCard?.(node.id,g.clientX,g.clientY):null
           longPressTimer=delayCall(doc,()=>{
@@ -772,7 +907,7 @@ export function installGestures(s, view, api, signal) {
             api.context?.({clientX:g.clientX,clientY:g.clientY,target:g.targetEl},g.start)
           },240)
         },320)
-      } else if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&e.button===0&&s.tool==='select'){
+      } else if(mod&&!e.shiftKey&&!e.altKey&&e.button===0&&s.tool==='select'){
         g.kind='region-box'
         g.blank=false
       } else {
@@ -809,9 +944,10 @@ export function installGestures(s, view, api, signal) {
     return {nodes,strokes,box:bounds(moving),index:others.length?guideIndex(others):null,members:memberSet}
   }
   function sizeOrMove(g,p,e) {
-    const isAlt=Boolean(e?.altKey&&!e?.ctrlKey&&!e?.metaKey)
-    const carrySubtree=g.kind==='move'&&g.members?.size&&!isAlt&&Boolean(api.mindmapEnabled?.())&&
-      Boolean(e?.shiftKey||e?.ctrlKey||e?.metaKey)
+    const mode=g.kind==='move'?resolveMoveMode(e):{bypassSnap:Boolean(e?.altKey),axisLock:false,duplicate:false,nested:false}
+    const mmOn=Boolean(api.mindmapEnabled?.())
+    // 脑图模式下拖拽父节点默认携带下游整棵子树；按住 Mod+Alt 时仅单移当前节点（突破约束）。
+    const carrySubtree=g.kind==='move'&&g.members?.size&&mmOn&&!mode.nested
     const activeGeom=carrySubtree
       ?(g.subtreeGeometry??=dragGeometry(g,expandSubtreeMembers(g.members)))
       :(g.baseGeometry??=dragGeometry(g,g.members))
@@ -821,10 +957,14 @@ export function installGestures(s, view, api, signal) {
     if(!r)return
     const prefs=s.preferences,resize=g.kind!=='move'
     const tolerance=(prefs?.guideTolerance??6)/cam.z
-    const rawX=p.x-g.start.x,rawY=p.y-g.start.y
+    let rawX=p.x-g.start.x,rawY=p.y-g.start.y
+    if(!resize&&mode.axisLock){
+      if(Math.abs(rawX)>=Math.abs(rawY))rawY=0
+      else rawX=0
+    }
     const proposed=resize?{...r,width:r.width+rawX,height:r.height+rawY}:{...r,x:r.x+rawX,y:r.y+rawY}
     function align(key,delta) {
-      if(e.altKey||Math.abs(delta)<.5)return Math.round(delta)
+      if(mode.bypassSnap||Math.abs(delta)<.5)return Math.round(delta)
       const match=prefs?.snapObjects!==false&&objectGuide(index,key,proposed,resize,tolerance)
       if(match)return Math.round(delta+match.delta)
       const value=proposed[key]+(resize?(key==='x'?proposed.width:proposed.height):0)
@@ -834,14 +974,80 @@ export function installGestures(s, view, api, signal) {
     const dx=align('x',rawX),dy=align('y',rawY)
     const next={...g.before}
     let box
+    let customResizeGuides=false
+    g.duplicating=false
     if(g.kind==='resize') {
       const n=g.initial
-      let width=Math.max(16,n.width+dx),height=Math.max(16,n.height+dy)
-      if(e.shiftKey)height=Math.max(16,Math.round(width*n.height/Math.max(1,n.width)))
-      box={...n,width,height}
-      if(width!==n.width||height!==n.height){
-        next.nodes=g.before.nodes.slice()
-        next.nodes[nodes[0]]=box
+      const dir=g.resizeDir||'se'
+      if(dir==='se'){
+        let width=Math.max(16,n.width+dx),height=Math.max(16,n.height+dy)
+        if(e.shiftKey)height=Math.max(16,Math.round(width*n.height/Math.max(1,n.width)))
+        box={...n,width,height}
+        if(width!==n.width||height!==n.height){
+          next.nodes=g.before.nodes.slice()
+          next.nodes[nodes[0]]=box
+        }
+      }else{
+        customResizeGuides=true
+        const moveW=dir.includes('w'), moveE=dir.includes('e')
+        const moveN=dir.includes('n'), moveS=dir.includes('s')
+        const right=n.x+n.width, bottom=n.y+n.height
+        const snapEdge=(axis,target,rawDelta)=>{
+          if(mode.bypassSnap||Math.abs(rawDelta)<.5)return Math.round(target)
+          if(prefs?.snapObjects!==false&&index){
+            const probe=axis==='x'
+              ? {x:target,y:n.y,width:0,height:n.height}
+              : {x:n.x,y:target,width:n.width,height:0}
+            const match=objectGuide(index,axis,probe,true,tolerance,'edge')
+            if(match)return Math.round(match.at)
+          }
+          const grid=gridTarget(target,prefs,cam.z)
+          return Math.round(grid??target)
+        }
+        let x=n.x, y=n.y, width=n.width, height=n.height
+        if(moveE){
+          width=Math.max(16,snapEdge('x',right+rawX,rawX)-n.x)
+        }else if(moveW){
+          const left=snapEdge('x',n.x+rawX,rawX)
+          width=Math.max(16,right-left)
+          x=right-width
+        }
+        if(moveS){
+          height=Math.max(16,snapEdge('y',bottom+rawY,rawY)-n.y)
+        }else if(moveN){
+          const top=snapEdge('y',n.y+rawY,rawY)
+          height=Math.max(16,bottom-top)
+          y=bottom-height
+        }
+        if(e.shiftKey&&(moveE||moveW)&&(moveN||moveS)){
+          height=Math.max(16,Math.round(width*n.height/Math.max(1,n.width)))
+          if(moveN)y=bottom-height
+        }
+        box={...n,x,y,width,height}
+        if(x!==n.x||y!==n.y||width!==n.width||height!==n.height){
+          next.nodes=g.before.nodes.slice()
+          next.nodes[nodes[0]]=box
+        }
+        g.guides=null
+        if(!mode.bypassSnap&&prefs?.smartGuides!==false){
+          g.guides={box}
+          if(moveE||moveW){
+            const activeX=Math.abs(rawX)>=.5
+            const atX=moveW?box.x:box.x+box.width
+            const probeX={x:atX,y:box.y,width:0,height:box.height}
+            const mX=index&&objectGuide(index,'x',probeX,true,activeX?tolerance:1e-6,'edge')
+            if(mX)g.guides.x=mX
+            else if(activeX&&gridTarget(atX,prefs,cam.z)===atX)g.guides.x={at:atX,refs:[],kind:'grid'}
+          }
+          if(moveN||moveS){
+            const activeY=Math.abs(rawY)>=.5
+            const atY=moveN?box.y:box.y+box.height
+            const probeY={x:box.x,y:atY,width:box.width,height:0}
+            const mY=index&&objectGuide(index,'y',probeY,true,activeY?tolerance:1e-6,'edge')
+            if(mY)g.guides.y=mY
+            else if(activeY&&gridTarget(atY,prefs,cam.z)===atY)g.guides.y={at:atY,refs:[],kind:'grid'}
+          }
+        }
       }
     } else if(g.kind==='ink-size') {
       const scaleX=clamp((r.width+dx)/Math.max(r.width,.01),.05,32)
@@ -851,7 +1057,24 @@ export function installGestures(s, view, api, signal) {
         next.runeInk=g.before.runeInk.slice()
         for(const i of strokes)next.runeInk[i]=transform(next.runeInk[i],{scaleX,scaleY,originX:r.x,originY:r.y})
       }
+    } else if(mode.duplicate&&(nodes.length||strokes.length)) {
+      g.duplicating=true
+      const cloneKey=carrySubtree?'subtree':'base'
+      const tpl=(g.cloneTemplates??={})[cloneKey]??=buildCloneTemplate(g,g.activeMembers,g.dragInk)
+      g.activeClone=tpl
+      box={...r,x:r.x+dx,y:r.y+dy}
+      next.nodes=tpl.nodes.slice()
+      for(const i of tpl.nodeIndices){
+        const n=next.nodes[i]
+        next.nodes[i]={...n,x:n.x+dx,y:n.y+dy}
+      }
+      if(tpl.edges.length!==(g.before.edges||[]).length)next.edges=tpl.edges
+      if(tpl.strokeIndices.length){
+        next.runeInk=tpl.strokes.slice()
+        for(const i of tpl.strokeIndices)next.runeInk[i]=transform(next.runeInk[i],{x:dx,y:dy})
+      }
     } else {
+      g.activeClone=null
       box={...r,x:r.x+dx,y:r.y+dy}
       if((dx||dy)&&nodes.length){
         next.nodes=g.before.nodes.slice()
@@ -867,20 +1090,22 @@ export function installGestures(s, view, api, signal) {
     }
     // 按最终几何重新计算参考线，防止等比缩放和最小尺寸约束留下误导性的线。
     // 同时允许边缘与中心对齐同框呈现，并对奇偶尺寸节点的整数居中容忍 0.5px 固有舍入差。
-    g.guides=null
-    if(!e.altKey&&prefs?.smartGuides!==false){
-      g.guides={box}
-      for(const key of ['x','y']){
-        const active=Math.abs(key==='x'?rawX:rawY)>=.5
-        const edgeTol=active?tolerance:1e-6
-        const centerTol=active?Math.max(tolerance,0.501):0.501
-        const match=objectGuideSet(index,key,box,resize,edgeTol,centerTol)
-        const at=box[key]+(resize?(key==='x'?box.width:box.height):0)
-        if(match)g.guides[key]=match
-        else if(active&&gridTarget(at,prefs,cam.z)===at)g.guides[key]={at,refs:[],kind:'grid'}
+    if(!customResizeGuides){
+      g.guides=null
+      if(!mode.bypassSnap&&prefs?.smartGuides!==false){
+        g.guides={box}
+        for(const key of ['x','y']){
+          const active=Math.abs(key==='x'?rawX:rawY)>=.5
+          const edgeTol=active?tolerance:1e-6
+          const centerTol=active?Math.max(tolerance,0.501):0.501
+          const match=objectGuideSet(index,key,box,resize,edgeTol,centerTol)
+          const at=box[key]+(resize?(key==='x'?box.width:box.height):0)
+          if(match)g.guides[key]=match
+          else if(active&&gridTarget(at,prefs,cam.z)===at)g.guides[key]={at,refs:[],kind:'grid'}
+        }
       }
     }
-    s.board=next.nodes===g.before.nodes&&next.runeInk===g.before.runeInk?g.before:next
+    s.board=next.nodes===g.before.nodes&&next.runeInk===g.before.runeInk&&next.edges===g.before.edges?g.before:next
   }
   function drawShape(g,p,e) {
     const lock=e.shiftKey
@@ -1026,29 +1251,14 @@ export function installGestures(s, view, api, signal) {
         g.marquee=rect(g.start,p)
         g.guides={box:g.marquee}
       } else if(g.kind==='marquee'){
-        g.marquee=rect(g.start,p)
-        const mode=s.preferences?.marqueeMode||'contain'
-        const leftward=p.x<g.start.x
-        g.marqueeIntersect=mode==='intersect'||(mode==='direction'&&leftward)
-        s.selected=new Set(g.old);s.selectedInk=new Set(g.oldInk)
-        for(const n of s.nodes)if(!s.hidden.has(n.id)&&marqueeHits(g.marquee,s.display(n),mode,leftward))s.selected.add(n.id)
-        const hitGroups=new Set()
-        for(const stroke of s.strokes){
-          if(stroke.hidden||s.hiddenInk?.has(stroke.id))continue
-          if(marqueeHits(g.marquee,ink.bounds(stroke),mode,leftward)){
-            s.selectedInk.add(stroke.id)
-            if(stroke.groupId)hitGroups.add(stroke.groupId)
-          }
-        }
-        if(hitGroups.size){
-          for(const stroke of s.strokes)if(!stroke.hidden&&!s.hiddenInk?.has(stroke.id)&&stroke.groupId&&hitGroups.has(stroke.groupId))s.selectedInk.add(stroke.id)
-        }
+        updateMarquee(g,p,e.altKey)
       } else if(g.kind==='shape') drawShape(g,p,e)
       else if(g.kind==='vertex') dragVertex(g,p,e)
       else if(['move','resize','ink-size'].includes(g.kind)) {
         sizeOrMove(g,p,e)
         if(g.kind==='move'&&(g.members?.size||g.dragInk?.size)){
-          g.dropTarget=e.altKey&&!e.ctrlKey&&!e.metaKey
+          const nestedMod=isMod(e,isMac)&&e.altKey
+          g.dropTarget=nestedMod
             ?(api.probeNestedDrop?.(p,e.clientX,e.clientY,g.members,g.dragInk,Boolean(e.shiftKey))??null)
             :null
           updateMoveLinkModes(g,e)
@@ -1156,6 +1366,14 @@ export function installGestures(s, view, api, signal) {
       edgeTap=null
     }
     if(editedEdgeByTap)return
+    if(!g.moved&&g.kind==='move'&&g.editOnTap&&g.tapNode&&plain(e)&&!s.locked){
+      const targetNode=g.tapNode
+      guard={here,time:e.timeStamp,type:e.pointerType}
+      s.gesture=null
+      api.repaint()
+      api.edit?.(targetNode,e)
+      return
+    }
     if(g.kind==='region-box'){
       const box=g.marquee
       const valid=Boolean(g.moved&&box&&box.width>=12/cam.z&&box.height>=12/cam.z&&!s.locked)
@@ -1163,6 +1381,8 @@ export function installGestures(s, view, api, signal) {
       s.gesture=null
       if(valid){
         api.dropRegionBox?.({rect:{...box},clientX:e.clientX,clientY:e.clientY,event:e})
+      }else if(!g.moved){
+        api.clear()
       }
       api.repaint()
       return
@@ -1224,6 +1444,10 @@ export function installGestures(s, view, api, signal) {
       void api.completeInject?.(finished)
       api.repaint()
       return
+    }else if(g.kind==='move'&&g.moved&&g.duplicating&&g.activeClone){
+      s.selected=new Set(g.activeClone.selectedNodeIds)
+      s.selectedInk=new Set(g.activeClone.selectedStrokeIds)
+      s.edge=null
     }else if(g.kind==='move'&&g.moved&&g.autoLink){
       const {targetId,movingId,fromSide,toSide,replaceEdgeIds}=g.autoLink
       const nextEdges=(s.edges||[]).filter(edge=>!replaceEdgeIds?.has(edge.id))
@@ -1326,18 +1550,38 @@ export function installGestures(s, view, api, signal) {
     blankTap=null
     if(s.gesture)s.gesture.blank=false
     if(e.target.closest('[data-interactive]'))return
+    if(!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey&&e.target.closest?.('.rc-node.rc-selected:not(.rc-card-folded)')){
+      const scroller=e.target.closest?.('.cm-scroller, .markdown-preview-view, .rc-note')
+      if(scroller&&scroller.scrollHeight>scroller.clientHeight+1){
+        const factor=e.deltaMode===1?16:e.deltaMode===2?s.h:1
+        const dy=e.deltaY*factor
+        if((dy>0&&scroller.scrollTop+scroller.clientHeight<scroller.scrollHeight-0.5)||(dy<0&&scroller.scrollTop>0.5))return
+      }
+    }
     e.preventDefault()
     if(s.gesture)return
     const factor=e.deltaMode===1?16:e.deltaMode===2?s.h:1
     const dx=e.deltaX*factor,dy=e.deltaY*factor
-    if(e.shiftKey||(!e.ctrlKey&&(dx||Math.abs(dy)<18))) {
+    const mode=s.preferences?.wheelMode||'auto'
+    const zoomMod=Boolean(e.ctrlKey||e.metaKey)
+    let doZoom=false
+    if(zoomMod){
+      doZoom=true
+    }else if(mode==='pan'){
+      doZoom=false
+    }else if(mode==='zoom'){
+      doZoom=!e.shiftKey&&!e.altKey
+    }else{
+      doZoom=!e.shiftKey&&!dx&&Math.abs(dy)>=18
+    }
+    if(!doZoom) {
       cam.stop()
       cam.x-=e.shiftKey&&!dx?dy:dx;cam.y-=e.shiftKey&&!dx?0:dy
     } else {
-      const factor=Math.exp(clamp(-dy*(e.ctrlKey?.012:.002),-.8,.8))
+      const scale=Math.exp(clamp(-dy*(zoomMod?.012:.002),-.8,.8))
       const point=screen(e)
-      if(api.nestedWheel?.(point,factor))return
-      cam.zoom(zoomAnchor(point),factor)
+      if(api.nestedWheel?.(point,scale))return
+      cam.zoom(zoomAnchor(point),scale)
     }
     api.repaint(false)
   },{passive:false})

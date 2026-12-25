@@ -26,6 +26,7 @@ const obsidianStub = "data:text/javascript," + encodeURIComponent(`
     registerEvent() {}
     addAction() {}
   }
+  export class FileView extends ItemView { async setState() {} }
   export class Plugin extends Component {
     constructor(app, manifest) { super(); this.app = app; this.manifest = manifest; }
   }

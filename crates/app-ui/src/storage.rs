@@ -85,6 +85,11 @@ fn editable_text(path: &Path) -> bool {
     editable_note(path) || is_base(path)
 }
 
+/// 引用卡片可以加载并编辑的普通笔记（含 Bases），不含 Excalidraw 与笔迹文件。
+pub fn is_editable_text_path(path: &Path) -> bool {
+    editable_text(path)
+}
+
 #[derive(Debug)]
 pub struct Attachment {
     pub file: String,
@@ -112,6 +117,7 @@ pub struct Document {
 }
 
 /// 在预览工作线程中打开一层，不递归构建渲染树。祖先检查使用返回的规范绝对路径。
+#[cfg(test)]
 pub fn read_embedded_canvas(path: &Path) -> Result<Document, String> {
     read_embedded_canvas_with_root(path, None)
 }
@@ -144,7 +150,7 @@ struct Snapshot {
 }
 
 enum Job {
-    Save(Option<PathBuf>, Box<Snapshot>),
+    Save(Option<PathBuf>, Box<Snapshot>, Files, Links),
     Attach(Vec<PathBuf>),
 }
 
@@ -165,6 +171,7 @@ pub struct Storage {
 }
 
 impl Storage {
+    #[cfg(test)]
     pub fn open(path: impl Into<PathBuf>) -> Self {
         Self::open_with_root(path, None)
     }
@@ -173,6 +180,7 @@ impl Storage {
         Self::start(Some(path.into()), asset_root)
     }
 
+    #[cfg(test)]
     pub fn empty() -> Self {
         Self::empty_with_root(None)
     }
@@ -208,12 +216,14 @@ impl Storage {
                 }
                 for job in inbox {
                     let event = match job {
-                        Job::Save(None, snapshot) => {
-                            Event::Saved(session.commit(*snapshot).map_err(|e| e.to_string()))
-                        }
-                        Job::Save(Some(path), snapshot) => Event::SavedAs(
+                        Job::Save(None, snapshot, adopted, links) => Event::Saved(
                             session
-                                .save_as(&path, *snapshot)
+                                .commit_with_notes(*snapshot, adopted, links)
+                                .map_err(|e| e.to_string()),
+                        ),
+                        Job::Save(Some(path), snapshot, adopted, links) => Event::SavedAs(
+                            session
+                                .save_as_with_notes(&path, *snapshot, adopted, links)
                                 .map(Box::new)
                                 .map_err(|e| e.to_string()),
                         ),
@@ -252,10 +262,23 @@ impl Storage {
         self.send(Job::Attach(paths), State::Attaching)
     }
 
+    #[cfg(test)]
     pub fn save_with_ink(
         &mut self,
         canvas: Canvas,
         markdown: Files,
+        strokes: Vec<Stroke>,
+    ) -> Result<(), String> {
+        self.save_with_notes(canvas, markdown, Files::new(), Links::new(), strokes)
+    }
+
+    /// 带引用笔记与新增附件的保存；`adopted` 是本次新加入、尚未登记原文的笔记。
+    pub fn save_with_notes(
+        &mut self,
+        canvas: Canvas,
+        markdown: Files,
+        adopted: Files,
+        links: Links,
         strokes: Vec<Stroke>,
     ) -> Result<(), String> {
         self.send(
@@ -266,16 +289,31 @@ impl Storage {
                     markdown,
                     strokes,
                 }),
+                adopted,
+                links,
             ),
             State::Saving,
         )
     }
 
+    #[cfg(test)]
     pub fn save_as(
         &mut self,
         path: PathBuf,
         canvas: Canvas,
         markdown: Files,
+        strokes: Vec<Stroke>,
+    ) -> Result<(), String> {
+        self.save_as_with_notes(path, canvas, markdown, Files::new(), Links::new(), strokes)
+    }
+
+    pub fn save_as_with_notes(
+        &mut self,
+        path: PathBuf,
+        canvas: Canvas,
+        markdown: Files,
+        adopted: Files,
+        links: Links,
         strokes: Vec<Stroke>,
     ) -> Result<(), String> {
         self.send(
@@ -286,6 +324,8 @@ impl Storage {
                     markdown,
                     strokes,
                 }),
+                adopted,
+                links,
             ),
             State::SavingAs,
         )
@@ -589,7 +629,43 @@ impl Session {
         Ok(edits)
     }
 
+    /// 引用卡片和共享笔记在 UI 线程已落盘；登记原文后，后续编辑才能按普通笔记保存。
+    fn adopt(&mut self, markdown: &Files, adopted: &Files, links: &Links) -> io::Result<()> {
+        for (file, path) in links {
+            if !self.attachments.contains_key(file) {
+                self.attachments.insert(file.clone(), path.clone());
+            }
+        }
+        for (path, original) in adopted {
+            if self.originals.contains_key(path) {
+                continue;
+            }
+            let disk = fs::read_to_string(path).map_err(|err| {
+                io::Error::other(format!("无法读取引用笔记 {} · {err}", path.display()))
+            })?;
+            let snapshot = markdown.get(path).map(String::as_str);
+            if content(&disk) != original && Some(content(&disk)) != snapshot {
+                return Err(io::Error::other(format!(
+                    "引用笔记已被外部修改，未覆盖 {}",
+                    path.display()
+                )));
+            }
+            self.originals.insert(path.clone(), disk);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     fn commit(&mut self, snapshot: Snapshot) -> io::Result<()> {
+        self.commit_with_notes(snapshot, Files::new(), Links::new())
+    }
+
+    fn commit_with_notes(
+        &mut self,
+        snapshot: Snapshot,
+        adopted: Files,
+        links: Links,
+    ) -> io::Result<()> {
         let Snapshot {
             mut canvas,
             markdown,
@@ -597,9 +673,10 @@ impl Session {
         } = snapshot;
         let path = self
             .path
-            .as_ref()
+            .clone()
             .ok_or_else(|| io::Error::other("新建画布请先另存为文件"))?;
         self.write_ink(&mut canvas, &strokes)?;
+        self.adopt(&markdown, &adopted, &links)?;
         let notes = self.changed_notes(markdown)?;
         let bundle = self.browser.as_ref();
         let write_document = canvas != self.canvas || bundle.is_some_and(|b| b.changed(&notes));
@@ -609,17 +686,17 @@ impl Session {
             edits.push((path, text, permissions));
         }
         if write_document {
-            let permissions = self.verify(path)?;
+            let permissions = self.verify(&path)?;
             let mut bundled;
             let output = if let Some(bundle) = bundle {
                 bundled = canvas.clone();
-                bundle.restore(&mut bundled, &self.originals[path], &edits)?;
+                bundle.restore(&mut bundled, &self.originals[&path], &edits)?;
                 &bundled
             } else {
                 &canvas
             };
             let text = export::encode_with_root(
-                path,
+                &path,
                 output,
                 &strokes,
                 &self.attachments,
@@ -627,7 +704,7 @@ impl Session {
             )?;
             edits.push((
                 path.clone(),
-                preserve_bom(&self.originals[path], text),
+                preserve_bom(&self.originals[&path], text),
                 permissions,
             ));
         }

@@ -80,6 +80,32 @@ test('五向脑图布局（LR / RL / BI / TB / BT）均保持根节点不动、�
   }
 })
 
+test('向下切换左右布局时，按旧轴保留不同高度兄弟卡片的顺序并重算间距', () => {
+  const node = (id, x, height) => ({ id, type: 'text', x, y: 50, width: 120, height, text: id })
+  const base = {
+    nodes: [node('root', 0, 80), node('left', -180, 230), node('right', 180, 70)],
+    edges: [
+      { id: 'a', fromNode: 'root', toNode: 'left' },
+      { id: 'b', fromNode: 'root', toNode: 'right' },
+    ],
+  }
+  const layout = (board, direction) => layoutMindmapTree(core, board, 'root', {
+    direction, horizontalGap: 145, verticalGap: 31,
+  })
+  const down = layout(base, 'TB')
+  // 纵向拖动第一张卡后，旧 Y 轴不能取代原先的左右顺序。
+  const nudged = { ...down, nodes: down.nodes.map(n => n.id === 'left' ? { ...n, y: n.y + 28 } : n) }
+  for (const direction of ['LR', 'RL']) {
+    const next = layout(nudged, direction)
+    const [root, first, second] = next.nodes
+    assert.equal(second.y - (first.y + first.height), 31)
+    assert.equal(direction === 'LR' ? first.x - root.x - root.width : root.x - first.x - first.width, 145)
+    assert.deepEqual(layout(next, 'TB').nodes, down.nodes)
+  }
+  const both = layout(down, 'BI')
+  assert.deepEqual(both.edges.map(edge => edge.fromSide), ['right', 'left'])
+})
+
 test('环路安全、折叠隐藏与计数、兄弟重排与删除焦点交接', () => {
   const board = {
     nodes: [

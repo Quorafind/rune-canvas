@@ -222,7 +222,18 @@ impl Session {
         Ok(links)
     }
 
+    #[cfg(test)]
     pub(super) fn save_as(&mut self, path: &Path, snapshot: Snapshot) -> io::Result<Document> {
+        self.save_as_with_notes(path, snapshot, Files::new(), Links::new())
+    }
+
+    pub(super) fn save_as_with_notes(
+        &mut self,
+        path: &Path,
+        snapshot: Snapshot,
+        adopted: Files,
+        links: Links,
+    ) -> io::Result<Document> {
         let Snapshot {
             mut canvas,
             markdown,
@@ -239,6 +250,7 @@ impl Session {
         }
         canvas.validate().map_err(io::Error::other)?;
         self.write_ink(&mut canvas, &strokes)?;
+        self.adopt(&markdown, &adopted, &links)?;
         let notes = self.changed_notes(markdown)?;
         let links = self.relocate(&mut canvas, &notes, dir, &target)?;
         let text = encode_with_root(&target, &canvas, &strokes, &links, self.asset_root.as_deref())?;

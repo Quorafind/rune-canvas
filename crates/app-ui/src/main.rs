@@ -2,6 +2,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
 mod arrangement;
+mod card_ops;
+mod cards;
 mod context_menu;
 mod controls;
 mod diagrams;
@@ -19,6 +21,7 @@ mod nested;
 mod nested_bar;
 mod nested_preview;
 mod notes;
+mod offscreen;
 mod pages;
 mod paint;
 mod palette;

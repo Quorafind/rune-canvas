@@ -322,7 +322,9 @@ function shouldSkipDomEl(el) {
   return false
 }
 
-async function cloneStyledSubtree(src, doc, tokens, win) {
+const NOTE_CONTAINERS = '.rc-annotation, .rc-note, .rc-native-note, .markdown-embed-content, .markdown-preview-view, .markdown-preview-sizer'
+
+async function cloneStyledSubtree(src, doc, tokens, win, fullNote = false) {
   if (src.nodeType === 3) return doc.createTextNode(src.nodeValue || '')
   if (src.nodeType !== 1 || shouldSkipDomEl(src)) return null
 
@@ -393,11 +395,14 @@ async function cloneStyledSubtree(src, doc, tokens, win) {
     if (tag === 'li' && src.classList?.contains?.('task-list-item')) {
       parts.push('list-style:none')
     }
+    if (fullNote && src.matches?.(NOTE_CONTAINERS)) {
+      parts.push('position:relative', 'inset:auto', 'height:auto', 'min-height:0', 'max-height:none', 'overflow:visible')
+    }
     if (parts.length) dst.setAttribute('style', parts.join(';'))
   }
 
   for (const child of Array.from(src.childNodes || [])) {
-    const cloned = await cloneStyledSubtree(child, doc, tokens, win)
+    const cloned = await cloneStyledSubtree(child, doc, tokens, win, fullNote)
     if (cloned) dst.appendChild(cloned)
   }
   return dst
@@ -407,7 +412,7 @@ async function cloneStyledSubtree(src, doc, tokens, win) {
  * 将已渲染的真实卡片 DOM（含 Obsidian Markdown 复选框、加粗、标题、代码块、折叠标题栏、Bases 等）
  * 按目标像素 dpr 倍高清栅格化，保留 100% 所见即所得排版且不 Taint。
  */
-async function rasterizeHtmlCard(domEl, width, height, dpr, tokens, win, isSafeDrawable) {
+async function rasterizeHtmlCard(domEl, width, height, dpr, tokens, win, isSafeDrawable, fullNote = false) {
   if (!domEl || typeof win?.XMLSerializer !== 'function' || typeof win?.getComputedStyle !== 'function') {
     return null
   }
@@ -415,7 +420,7 @@ async function rasterizeHtmlCard(domEl, width, height, dpr, tokens, win, isSafeD
   if (!bodyEl || !bodyEl.isConnected) return null
   try {
     const doc = domEl.ownerDocument
-    const clonedBody = await cloneStyledSubtree(bodyEl, doc, tokens, win)
+    const clonedBody = await cloneStyledSubtree(bodyEl, doc, tokens, win, fullNote)
     if (!clonedBody) return null
     // 将克隆根节点规范为相对容器全撑满，去除父级画布坐标偏移
     const wrapper = typeof doc.createElementNS === 'function'
@@ -761,35 +766,106 @@ async function renderNestedCanvasCard(ctx, node, r, view, tokens, palette, dpr, 
 }
 
 async function renderBoardRegion({
-  ctx, s, root, view, core, rect, dpr, tokens, doc, win, isSafeDrawable, depth = 0, drawPaper = true,
+  ctx, s, root, view, core, rect, dpr, tokens, doc, win, isSafeDrawable, depth = 0, drawPaper = true, card,
 }) {
   const width = Math.max(1, Math.round(rect.width))
   const height = Math.max(1, Math.round(rect.height))
 
-  // 1) 底纸与点阵网格
+  // 1) 底纸与背景参考纹理
   if (drawPaper) {
     ctx.fillStyle = tokens['--rc-paper']
     ctx.fillRect(rect.x, rect.y, width, height)
     if (s.preferences?.gridVisible !== false) {
       const step = Math.max(16, Math.round(gridStep(s.preferences, 1)))
-      ctx.fillStyle = tokens['--rc-dot']
+      const gridStyle = s.preferences?.gridStyle || 'dots'
+      const inkColor = tokens['--rc-dot'] || tokens['--rc-dim']
       const startX = Math.floor(rect.x / step) * step
       const startY = Math.floor(rect.y / step) * step
-      for (let gx = startX; gx <= rect.x + width; gx += step) {
-        for (let gy = startY; gy <= rect.y + height; gy += step) {
-          ctx.beginPath()
-          ctx.arc(gx, gy, 1, 0, Math.PI * 2)
-          ctx.fill()
+      const endX = rect.x + width
+      const endY = rect.y + height
+      ctx.save()
+      ctx.fillStyle = inkColor
+      ctx.strokeStyle = inkColor
+      ctx.lineWidth = 1
+      if (gridStyle === 'lines') {
+        ctx.globalAlpha = 0.2
+        ctx.beginPath()
+        for (let gx = startX; gx <= endX; gx += step) {
+          ctx.moveTo(gx + 0.5, rect.y)
+          ctx.lineTo(gx + 0.5, endY)
+        }
+        for (let gy = startY; gy <= endY; gy += step) {
+          ctx.moveTo(rect.x, gy + 0.5)
+          ctx.lineTo(endX, gy + 0.5)
+        }
+        ctx.stroke()
+      } else if (gridStyle === 'blueprint') {
+        const majorStep = step * 5
+        ctx.globalAlpha = 0.13
+        ctx.beginPath()
+        for (let gx = startX; gx <= endX; gx += step) {
+          if (gx % majorStep === 0) continue
+          ctx.moveTo(gx + 0.5, rect.y)
+          ctx.lineTo(gx + 0.5, endY)
+        }
+        for (let gy = startY; gy <= endY; gy += step) {
+          if (gy % majorStep === 0) continue
+          ctx.moveTo(rect.x, gy + 0.5)
+          ctx.lineTo(endX, gy + 0.5)
+        }
+        ctx.stroke()
+        ctx.globalAlpha = 0.28
+        ctx.beginPath()
+        for (let gx = startX; gx <= endX; gx += step) {
+          if (gx % majorStep !== 0) continue
+          ctx.moveTo(gx + 0.5, rect.y)
+          ctx.lineTo(gx + 0.5, endY)
+        }
+        for (let gy = startY; gy <= endY; gy += step) {
+          if (gy % majorStep !== 0) continue
+          ctx.moveTo(rect.x, gy + 0.5)
+          ctx.lineTo(endX, gy + 0.5)
+        }
+        ctx.stroke()
+      } else if (gridStyle === 'cross') {
+        ctx.globalAlpha = 0.34
+        ctx.beginPath()
+        for (let gx = startX; gx <= endX; gx += step) {
+          for (let gy = startY; gy <= endY; gy += step) {
+            ctx.moveTo(gx - 3, gy + 0.5)
+            ctx.lineTo(gx + 3, gy + 0.5)
+            ctx.moveTo(gx + 0.5, gy - 3)
+            ctx.lineTo(gx + 0.5, gy + 3)
+          }
+        }
+        ctx.stroke()
+      } else if (gridStyle === 'ruled') {
+        ctx.globalAlpha = 0.2
+        ctx.beginPath()
+        for (let gy = startY; gy <= endY; gy += step) {
+          ctx.moveTo(rect.x, gy + 0.5)
+          ctx.lineTo(endX, gy + 0.5)
+        }
+        ctx.stroke()
+      } else {
+        ctx.globalAlpha = 0.38
+        for (let gx = startX; gx <= endX; gx += step) {
+          for (let gy = startY; gy <= endY; gy += step) {
+            ctx.beginPath()
+            ctx.arc(gx, gy, 0.72, 0, Math.PI * 2)
+            ctx.fill()
+          }
         }
       }
+      ctx.restore()
     }
   }
 
   // 2) 节点图层
   const nodeElements = collectDirectNodeElements(root)
-  for (const node of s.nodes) {
+  for (const node of card ? [card.node] : s.nodes) {
     if (s.hidden.has(node.id)) continue
-    const r = s.display(node)
+    const r = card?.rect ?? s.display(node)
     if (!intersects(r, rect)) continue
 
     if (node.type === 'group') {
@@ -897,7 +973,9 @@ async function renderBoardRegion({
     }
 
     // 文本 / Markdown 笔记 / Bases 卡片：优先通过真实 DOM 2× 高清还原排版与复选框，失败时回退纯文本绘制
-    const htmlImg = await rasterizeHtmlCard(domEl, r.width, r.height, dpr, tokens, win, isSafeDrawable)
+    const hasNote = domEl?.querySelector?.('.markdown-preview-view, .rc-note')
+    const htmlImg = card?.fullNote && (node.runeFolded || !hasNote) ? null :
+      await rasterizeHtmlCard(domEl, r.width, r.height, dpr, tokens, win, isSafeDrawable, card?.fullNote)
     if (htmlImg) {
       const accent = drawCardShell(ctx, node, r, tokens, s.palette, { withStripe: false })
       ctx.save()
@@ -909,12 +987,13 @@ async function renderBoardRegion({
       continue
     }
 
-    const bodyText = markdown(node)
-      ? (s.drafts.get(node.file) ?? s.originals.get(node.file) ?? node.file ?? '')
-      : (node.text ?? node.file ?? '')
+    const bodyText = card?.text ?? (markdown(node)
+      ? (node.subpath ? s.originals.get(node.file + node.subpath) : s.drafts.get(node.file) ?? s.originals.get(node.file)) ?? node.file ?? ''
+      : node.text ?? node.file ?? '')
     drawTextCardFallback(ctx, node, r, bodyText, tokens, s.palette)
   }
 
+  if (card) return
   // 3) 连线图层
   const byId = new Map(s.nodes.map(n => [n.id, n]))
   const resolveNode = id => {
@@ -958,21 +1037,32 @@ async function renderBoardRegion({
   }
 }
 
-export async function captureRegionPng({ s, root, view, core, rect, maxEdge = 6144 }) {
+export async function captureRegionPng({ s, root, view, core, rect, maxEdge = 6144, card }) {
   const doc = root.ownerDocument
   const win = hostGlobal(doc)
-  const width = Math.max(1, Math.round(rect.width))
-  const height = Math.max(1, Math.round(rect.height))
-  const dpr = clamp(
-    Math.max(2, Number(win.devicePixelRatio) || 2),
-    1,
-    Math.min(3, maxEdge / Math.max(width, height, 1))
-  )
   const canvas = doc.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(width * dpr))
-  canvas.height = Math.max(1, Math.round(height * dpr))
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('当前环境不支持离屏 Canvas 渲染')
+
+  if (card) {
+    const { node, fullNote, text } = card
+    rect = s.display(node)
+    if (fullNote) {
+      const header = markdown(node) ? 40 : 0
+      const dom = collectDirectNodeElements(root).get(node.id)
+      const note = dom?.querySelector?.('.markdown-preview-view, .rc-note')
+      ctx.font = '14px Inter, "Microsoft YaHei UI", system-ui, sans-serif'
+      const fallbackHeight = 46 + header + wrapLines(ctx, text, Math.max(40, rect.width - 32)).length * 22
+      const contentHeight = note?.scrollHeight ? note.scrollHeight + header + 4 : 0
+      rect = { ...rect, height: Math.max(rect.height, contentHeight, fallbackHeight) }
+    }
+    card = { ...card, rect }
+  }
+  const width = Math.max(1, Math.round(rect.width))
+  const height = Math.max(1, Math.round(rect.height))
+  const dpr = Math.min(3, Math.max(2, Number(win.devicePixelRatio) || 2), maxEdge / Math.max(width, height))
+  canvas.width = Math.max(1, Math.round(width * dpr))
+  canvas.height = Math.max(1, Math.round(height * dpr))
 
   const tokens = readThemeTokens(root, win)
   const isSafeDrawable = createTaintProbe(doc)
@@ -994,7 +1084,8 @@ export async function captureRegionPng({ s, root, view, core, rect, maxEdge = 61
     win,
     isSafeDrawable,
     depth: 0,
-    drawPaper: true,
+    drawPaper: !card,
+    card,
   })
 
   ctx.restore()

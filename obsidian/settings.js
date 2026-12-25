@@ -2,6 +2,7 @@ import { Notice, PluginSettingTab, Setting } from "obsidian";
 import { defaults, normalizePreferences } from "../web/preferences.js";
 import { formatDefaultEdgeMenuJson, parseCanvasStyleMenuConfig } from "../web/edge-style-menu.js";
 import { THEMES } from "../web/themes.js";
+import { attachFolderSuggest } from "./path-suggest.js";
 
 const themeOptions = Object.fromEntries(THEMES.map((t) => [
   t.id,
@@ -22,13 +23,37 @@ const sections = [
     }],
     ["saveDelay", "自动保存等待时间", "停止编辑后等待 2 至 120 秒再保存。", [2, 120]],
     ["saveOnClose", "关闭画布时自动保存", "关闭画布标签页前自动保存已有文件的修改。未命名画布、恢复的草稿、存在冲突或正在录音时仍保留恢复草稿。"],
+    ["newNoteLocation", "新建笔记存放位置", "在画布中新建 Markdown 笔记或将文本卡片转为笔记文件时的默认保存目录。", {
+      "obsidian-default": "跟随 Obsidian 默认位置",
+      "canvas-folder": "当前画布所在文件夹",
+      "canvas-subfolder": "当前画布下的子文件夹",
+      "custom-folder": "库内指定固定文件夹",
+    }],
+    ["newNoteFolder", "新建笔记指定文件夹", "填写库内相对路径（留空表示库根目录）。仅在存放位置设为「库内指定固定文件夹」时启用。", {
+      type: "folder", placeholder: "例如：Notes/Canvas",
+    }],
+    ["newNoteSubfolder", "当前画布下的子文件夹名", "支持用 {canvas} 代表当前画布同名子文件夹。仅在存放位置设为「当前画布下的子文件夹」时启用。", {
+      type: "text", placeholder: "cards 或 {canvas}",
+    }],
   ]],
   ["网格与缩放", [
     ["colorTheme", "默认配色主题", "适用于未单独指定配色主题的画布。单张画布可在快捷设置中保存专属主题，且不改写源文件 1–6 号预设色值。", themeOptions],
     ["gridVisible", "显示网格", "隐藏网格后仍可单独启用吸附。"],
+    ["gridStyle", "背景纹理样式", "选择画布背景的参考纹理样式（与网格间距及网格吸附坐标严格对齐）。", {
+      dots: "柔和点阵（默认）",
+      lines: "方格细线",
+      blueprint: "双级工程方格",
+      cross: "十字准星",
+      ruled: "横线信纸",
+    }],
     ["gridSnap", "吸附到网格", "移动或调整卡片大小时对齐网格。"],
     ["gridSize", "网格间距", "4 至 160 个画布像素。", [4, 160]],
     ["zoomToPointer", "围绕指针缩放", "关闭后以画布视口中心为缩放中心。"],
+    ["wheelMode", "鼠标滚轮行为", "自定义滚轮默认缩放或平移（自动模式下触控板双指平移、滚轮缩放）。", {
+      auto: "自动识别（触控板平移 / 滚轮缩放）",
+      pan: "滚动平移画布（按 Ctrl/Cmd 缩放）",
+      zoom: "滚动缩放画布（Shift 横移 / Alt 纵移）",
+    }],
   ]],
   ["辅助线与吸附", [
     ["smartGuides", "显示智能辅助线", "拖动卡片时显示边缘和中心对齐线。"],
@@ -44,9 +69,25 @@ const sections = [
     ["columns", "布局列数", "用于网格和瀑布流。0 表示自动，最多 100 列。", [0, 100]],
     ["fit", "自动调整组框", "排列组内对象后，让组框适配内容。"],
     ["padding", "组内边距", "组框与内容之间保留 0 至 512 个画布像素。", [0, 512]],
+    ["deleteGroupContents", "删除分组时一并删除组内内容", "默认开启（与主流白板一致）：选中分组删除时连同组内卡片、子分组与笔迹一并删除。关闭后仅删除分组外框；若只需拆框保留内容也可使用 Ctrl+Shift+G。"],
+    ["dropArrangeMode", "批量拖入默认排列", "一次性拖入多个文件或文件夹时的默认排版方式（开启双链自动连接且存在双链时自动优化为防遮挡有向布局）。", {
+      none: "默认流式摆放",
+      grid: "网格排列",
+      masonry: "瀑布流",
+      "flow-right": "向右流程",
+      "flow-down": "向下流程",
+      row: "横向单排",
+      column: "纵向单列",
+    }],
+    ["dropGroupMode", "批量拖入自动分组", "批量拖入文件后是否自动用分组框包裹（拖入文件夹时自动以文件夹命名）。", {
+      none: "不自动分组",
+      folder: "仅拖入文件夹时自动分组",
+      always: "批量拖入时始终自动分组",
+    }],
+    ["dropAutoLink", "批量拖入自动按双链连接", "若拖入的笔记之间或与画布已有笔记存在双链，自动建立连线并优化布局，避免连线穿过卡片或卡片压在连线上。"],
   ]],
   ["脑图模式", [
-    ["mindmapMode", "默认启用脑图模式", "打开画布时默认显示脑图快捷栏与分支视觉（Tab/Enter/Space/方向键等脑图快捷键始终直通）。"],
+    ["mindmapMode", "默认启用脑图模式", "开启后：Enter 建兄弟/根节点建子节点、Ctrl/Cmd+Shift+方向键定向建子节点、拖动父节点默认携带子树；自由画布模式下 Enter 始终编辑，Ctrl/Cmd+Shift+方向键始终贴边对齐。"],
     ["mindmapDirection", "脑图生长方向", "设置按 Tab 创建子节点与一键整理时的树布局方向。", {
       LR: "向右逻辑图 (LR)", RL: "向左逻辑图 (RL)", BI: "双向平衡脑图 (BI)", TB: "向下组织图 (TB)", BT: "向上树 (BT)",
     }],
@@ -58,10 +99,14 @@ const sections = [
     ["mindmapNodeHeight", "脑图默认节点高度", "脑图模式下新建节点的默认高度（48 至 420 画布像素）。", [48, 420]],
   ]],
   ["卡片与连线增强", [
-    ["marqueeMode", "框选节点方式", "控制在画布空白处拖动拉框时，卡片与笔迹的选中判定策略。", {
+    ["marqueeMode", "框选节点方式", "控制在画布空白处拖动拉框时的选中判定策略；框选途中按住 Alt 可临时反转「全包围 ↔ 触碰相交」。", {
       contain: "全包围选中（默认）",
       intersect: "局部触碰即选中",
       direction: "智能方向（左→右全包围，右→左局部）",
+    }],
+    ["resizeMode", "卡片缩放手柄方式", "选择允许从四边与四角全方向拖拽调整大小，或仅固定右下角手柄拖拽。", {
+      all: "四边与四角自由缩放",
+      corner: "仅右下角手柄",
     }],
     ["highlightConnected", "选中节点高亮关联连线", "选中卡片时高亮直连连线与相邻卡片，并柔化其余非关联连线。"],
     ["autoResizeNodes", "编辑卡片时自动适应高度", "在文本卡片内输入或增删行时自动调整高度并推开相邻重叠卡片。"],
@@ -82,11 +127,19 @@ class CanvasSettings extends PluginSettingTab {
     super(plugin.app, plugin);
     this.plugin = plugin;
     this.controls = new Map();
+    this.cleanups = [];
     this.writes = Promise.resolve();
   }
 
   values() {
     return normalizePreferences(this.plugin.preferences);
+  }
+
+  syncDisabled(values) {
+    this.controls.get("saveDelay")?.setDisabled(values.saveMode !== "idle");
+    this.controls.get("gridStyle")?.setDisabled(!values.gridVisible);
+    this.controls.get("newNoteFolder")?.setDisabled(values.newNoteLocation !== "custom-folder");
+    this.controls.get("newNoteSubfolder")?.setDisabled(values.newNoteLocation !== "canvas-subfolder");
   }
 
   // 只传变动字段，按交互顺序提交；恢复默认值也不触碰未保存保护等其他选项。
@@ -101,7 +154,7 @@ class CanvasSettings extends PluginSettingTab {
       for (const key of Object.keys(patch)) {
         this.controls.get(key)?.setValue(typeof values[key] === "number" ? String(values[key]) : values[key]);
       }
-      this.controls.get("saveDelay")?.setDisabled(values.saveMode !== "idle");
+      this.syncDisabled(values);
     };
     this.writes = this.writes.then(apply, apply);
     return this.writes;
@@ -144,6 +197,7 @@ class CanvasSettings extends PluginSettingTab {
         };
       });
     } else if (options === "textarea") {
+      setting.settingEl?.classList?.add?.("rc-setting-item-textarea");
       setting.addButton?.((button) => {
         button.setButtonText("载入默认模板").onClick(() => {
           const tpl = formatDefaultEdgeMenuJson();
@@ -172,11 +226,40 @@ class CanvasSettings extends PluginSettingTab {
       };
       if (typeof setting.addTextArea === "function") setting.addTextArea(setup);
       else setting.addText(setup);
+    } else if (options && typeof options === "object" && (options.type === "folder" || options.type === "text")) {
+      setting.addText((control) => {
+        const input = control.inputEl;
+        input.type = "text";
+        input.placeholder = options.placeholder || "";
+        input.setAttribute?.("aria-label", name);
+        input.classList?.add?.("rc-settings-text");
+        control.setValue(String(values[key] ?? ""));
+        if (key === "newNoteFolder") control.setDisabled(values.newNoteLocation !== "custom-folder");
+        if (key === "newNoteSubfolder") control.setDisabled(values.newNoteLocation !== "canvas-subfolder");
+        this.controls.set(key, control);
+        const commitValue = (raw) => {
+          const normalized = normalizePreferences({ [key]: raw })[key];
+          control.setValue(normalized);
+          return save(normalized);
+        };
+        input.onchange = () => commitValue(input.value);
+        input.onkeydown = (event) => {
+          if (event.isComposing || event.defaultPrevented || !["Enter", "Escape"].includes(event.key)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.key === "Escape") control.setValue(String(this.values()[key] ?? ""));
+          input.blur();
+        };
+        if (options.type === "folder" && input?.ownerDocument) {
+          this.cleanups.push(attachFolderSuggest(input, this.plugin.app, { onCommit: commitValue }));
+        }
+      });
     } else if (options) {
       setting.addDropdown((control) => {
         control.selectEl?.classList?.add?.("rc-settings-select");
         this.controls.set(key, control);
         control.addOptions(options).setValue(values[key]).onChange(save);
+        if (key === "gridStyle") control.setDisabled(!values.gridVisible);
       });
     } else {
       setting.addToggle((control) => {
@@ -213,6 +296,7 @@ class CanvasSettings extends PluginSettingTab {
 
   // 1.13 之前的版本通过 display() 构建界面。
   display() {
+    while (this.cleanups.length) this.cleanups.pop()();
     this.containerEl.empty();
     this.controls.clear();
     const render = (item) => {

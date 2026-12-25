@@ -13,6 +13,7 @@ const CSS_MODULES = [
   'quick-settings',
   'history',
   'layers',
+  'backlinks',
   'nested',
   'context-menu',
   'tooltips',

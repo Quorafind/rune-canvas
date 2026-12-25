@@ -104,6 +104,54 @@ fn draw_file_is_rendered_read_only_on_parent_and_child_boards() {
     assert_eq!(fs::read_to_string(asset).unwrap(), source);
 }
 
+#[test]
+fn nested_canvas_keeps_parent_shared_note_registration() {
+    use crate::state::Action;
+    let (dir, mut rt) = ready();
+    rt.state.auto_save = false;
+    let child = dir.path().join("子.canvas");
+    fs::write(&child, r#"{"nodes":[]}"#).unwrap();
+    let child_index = rt.state.scene.add(canvas_schema::Node::new(
+        "child-card",
+        700,
+        0,
+        460,
+        340,
+        canvas_schema::NodeKind::File {
+            file: "子.canvas".into(),
+            subpath: None,
+        },
+    ));
+    rt.state
+        .links
+        .insert("子.canvas".into(), child.canonicalize().unwrap());
+    let left = rt.state.scene.index_of("left").unwrap();
+    rt.state.scene.select(left);
+    let mut tx = rune::Tx::default();
+    rt.state.act(Action::CardShareCopy, &mut tx);
+    let note = dir.path().join("日出.md").canonicalize().unwrap();
+    assert!(rt.state.adopted_notes.contains_key(&note));
+    rt.state.scene.select(child_index);
+    rt.state.enter_nested(child_index);
+    wait_for(&mut rt, |s| s.nesting.depth() == 1);
+    assert!(
+        rt.state.adopted_notes.is_empty(),
+        "子画布不应继承父级待登记笔记"
+    );
+    rt.state.leave_nested();
+    assert_eq!(rt.state.nesting.depth(), 0);
+    assert!(rt.state.adopted_notes.contains_key(&note));
+    rt.state.act(Action::Save, &mut tx);
+    wait_for(&mut rt, |s| !s.saving && s.message.is_none());
+    let saved = canvas_schema::Canvas::from_json(
+        &fs::read_to_string(dir.path().join("测试.canvas")).unwrap(),
+    )
+    .unwrap();
+    assert!(saved.nodes().iter().any(|node| {
+        matches!(&node.kind, canvas_schema::NodeKind::File { file, .. } if file == "日出.md")
+    }));
+}
+
 fn child_document(file: &str) -> String {
     serde_json::json!({"nodes":[
         {"id":"ref","type":"file","file":file,"x":0,"y":0,"width":460,"height":340},
@@ -629,8 +677,8 @@ fn edits_after_save_request_stay_dirty() {
     assert!(rt.state.dirty);
     assert_eq!(rt.state.source(1), Some("# latest"));
     click(&mut rt, "node-right");
-    // node-right 有父节点时 Enter 全局直通建兄弟节点，按 F2（或短按 Space / 双击）进入编辑态。
-    key(&mut rt, Key::Function(2));
+    // 自由画布模式下即使节点有父边，Enter 也直接进入编辑态。
+    key(&mut rt, Key::Enter);
     key(&mut rt, Key::Text("!".into()));
     assert_eq!(rt.state.source(1), Some("# latest!"));
     key(&mut rt, Key::Command('s'));
@@ -893,7 +941,7 @@ fn palette_closes_on_blank_press_and_edit_enter_mode_cycles_cleanly() {
     assert_eq!(rt.state.edit_enter_mode, crate::state::EditEnterMode::Finish);
     assert!(rt.state.should_enter_finish());
 
-    // 3. 脑图模式拖动断父边带子树 & Ctrl/Cmd 自动连线到附近节点
+    // 3. 脑图模式默认拖拽携带子树、Ctrl+Alt 单移父节点、Ctrl+Shift 断父边带子树 & Ctrl/Cmd 自动连线
     let mut canvas = canvas_schema::Canvas::default();
     canvas.nodes_mut().extend([
         canvas_schema::Node::new(
@@ -946,7 +994,16 @@ fn palette_closes_on_blank_press_and_edit_enter_mode_cycles_cleanly() {
     rt.state.scene.select(1);
     rt.state.scene.down(Point::new(220., 30.), 1., false);
     rt.state.scene.move_to(Point::new(220., 130.), 1.);
-    rt.state.update_drag_link(true, false, false, true);
+    // 默认无修饰键：脑图模式下携带下游子树移动，且不触发断连
+    rt.state.update_drag_link(false, false, false, true);
+    assert!(rt.state.drag_link.detach_edges.is_empty());
+    assert_eq!(rt.state.scene.canvas.nodes()[2].y, 100);
+    // Ctrl+Alt：仅单移父节点，下游子树无损复位回原位
+    rt.state.update_drag_link(false, true, true, true);
+    assert!(rt.state.drag_link.detach_edges.is_empty());
+    assert_eq!(rt.state.scene.canvas.nodes()[2].y, 0);
+    // Ctrl+Shift：携带子树并触发脱离父节点断连
+    rt.state.update_drag_link(true, true, false, true);
     assert_eq!(rt.state.drag_link.detach_edges, vec![0]);
     assert!(rt.state.drag_link.detach_mindmap);
     assert_eq!(rt.state.scene.canvas.nodes()[2].y, 100);
@@ -1443,4 +1500,327 @@ fn layers_panel_hide_cards_and_persisted_group_fold() {
     // 6. ToggleLayers 动作开关面板
     rt.state.act(Action::ToggleLayers, &mut tx);
     assert!(!rt.state.layers_open);
+}
+
+#[test]
+fn desktop_card_reference_copy_and_add_reference() {
+    use crate::state::Action;
+    let (_dir, mut rt) = ready();
+    rt.state.auto_save = false;
+    let right = rt.state.scene.index_of("right").unwrap();
+    rt.state.scene.select(right);
+    rt.update(|s, tx| s.act(Action::CardCopyReference, tx));
+    let write = rt.take_copy_request().expect("复制引用应写入系统剪贴板");
+    assert_eq!(&*write, "![[手记.md]]");
+    assert_eq!(rt.state.copied_reference.as_deref(), Some("![[手记.md]]"));
+    rt.update(|s, tx| s.act(Action::CardAddReference, tx));
+    rt.frame(1. / 60.);
+    let copies = rt
+        .state
+        .scene
+        .canvas
+        .nodes()
+        .iter()
+        .filter(|node| {
+            matches!(&node.kind, canvas_schema::NodeKind::File { file, .. } if file == "手记.md")
+        })
+        .count();
+    assert_eq!(copies, 2, "添加卡片引用应再插入一张同文件卡片");
+    assert_eq!(rt.state.scene.selected_indices().count(), 1);
+}
+
+#[test]
+fn desktop_text_card_becomes_shared_note_and_survives_save() {
+    use crate::state::Action;
+    let (dir, mut rt) = ready();
+    rt.state.auto_save = false;
+    let left = rt.state.scene.index_of("left").unwrap();
+    rt.state.scene.select(left);
+    rt.update(|s, tx| s.act(Action::CardShareCopy, tx));
+    let write = rt.take_copy_request().expect("转为共享笔记后应复制双链");
+    assert_eq!(&*write, "![[日出.md]]");
+    let note = dir.path().join("日出.md");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "# 日出\n**林海**");
+    assert!(matches!(
+        &rt.state.scene.canvas.nodes()[left].kind,
+        canvas_schema::NodeKind::File { file, subpath } if file == "日出.md" && subpath.is_none()
+    ));
+    rt.update(|s, tx| s.act(Action::Save, tx));
+    wait_for(&mut rt, |s| !s.saving && s.message.is_none());
+    let saved = canvas_schema::Canvas::from_json(
+        &fs::read_to_string(dir.path().join("测试.canvas")).unwrap(),
+    )
+    .unwrap();
+    assert!(saved.nodes().iter().any(|node| {
+        matches!(&node.kind, canvas_schema::NodeKind::File { file, .. } if file == "日出.md")
+    }));
+    // 共享笔记按普通笔记重新加载，后续编辑走同一文件。
+    let mut reopened = Runtime::new(
+        State::open(dir.path().join("测试.canvas")),
+        view,
+        SIZE,
+        Env::new(false, 1.0),
+    );
+    reopened.poll = Some(State::poll);
+    wait_for(&mut reopened, |s| s.ready);
+    assert!(
+        reopened
+            .state
+            .markdown
+            .keys()
+            .any(|path| path.ends_with("日出.md"))
+    );
+}
+
+#[test]
+fn desktop_paste_wikilinks_create_reference_cards_and_plain_text_creates_card() {
+    let (_dir, mut rt) = ready();
+    rt.state.auto_save = false;
+    let before = rt.state.scene.canvas.nodes().len();
+    rt.state
+        .paste_card_text("![[手记.md]]\n[[手记.md#标题]]".into());
+    assert_eq!(rt.state.scene.canvas.nodes().len(), before + 2);
+    let subpath = rt
+        .state
+        .scene
+        .canvas
+        .nodes()
+        .iter()
+        .any(|node| {
+            matches!(&node.kind, canvas_schema::NodeKind::File { file, subpath } if file == "手记.md" && subpath.as_deref() == Some("#标题"))
+        });
+    assert!(subpath, "整行双链应保留标题片段");
+    assert!(
+        rt.state
+            .markdown
+            .keys()
+            .any(|path| path.ends_with("手记.md"))
+    );
+    rt.state
+        .paste_card_text("来自剪贴板的文字\n第二行".into());
+    let last = rt.state.scene.canvas.nodes().last().unwrap();
+    assert!(matches!(
+        &last.kind,
+        canvas_schema::NodeKind::Text { text } if text == "来自剪贴板的文字\n第二行"
+    ));
+}
+
+#[test]
+fn desktop_backlinks_panel_lists_sources_and_links_them() {
+    let (dir, mut rt) = ready();
+    rt.state.auto_save = false;
+    fs::write(dir.path().join("来源.md"), "引用 [[手记]]\n").unwrap();
+    let right = rt.state.scene.index_of("right").unwrap();
+    rt.state.scene.select(right);
+    rt.update(|s, _| s.open_backlinks());
+    wait_for(&mut rt, |s| !s.backlinks.loading);
+    let source = rt
+        .state
+        .backlinks
+        .entries
+        .iter()
+        .find(|entry| entry.relative == "来源.md")
+        .map(|entry| entry.path.clone())
+        .expect("扫描应发现引用当前笔记的来源文件");
+    let nodes = rt.state.scene.canvas.nodes().len();
+    let edges = rt.state.scene.canvas.edges().len();
+    rt.state.insert_backlink(&source, true);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.scene.canvas.nodes().len(), nodes + 1);
+    assert_eq!(rt.state.scene.canvas.edges().len(), edges + 1);
+    assert!(rt.state.scene.canvas.nodes().iter().any(|node| {
+        matches!(&node.kind, canvas_schema::NodeKind::File { file, .. } if file == "来源.md")
+    }));
+    // 重复关联复用已有卡片，不叠加节点或连线。
+    rt.state.insert_backlink(&source, true);
+    assert_eq!(rt.state.scene.canvas.nodes().len(), nodes + 1);
+    assert_eq!(rt.state.scene.canvas.edges().len(), edges + 1);
+}
+
+#[test]
+fn cross_canvas_copy_remaps_file_reference_against_attachment_root() {
+    use crate::state::Action;
+    let (dir, mut rt) = ready();
+    rt.state.auto_save = false;
+    let root = dir.path().to_owned();
+    let source_dir = root.join("甲");
+    fs::create_dir_all(source_dir.join("卡片")).unwrap();
+    let note = source_dir.join("卡片/来源.md");
+    fs::write(&note, "内容").unwrap();
+    let note = note.canonicalize().unwrap();
+    rt.state.dir = source_dir;
+    rt.state
+        .links
+        .insert("卡片/来源.md".into(), note.clone());
+    let index = rt.state.scene.add(canvas_schema::Node::new(
+        "cross-ref",
+        0,
+        0,
+        200,
+        120,
+        canvas_schema::NodeKind::File {
+            file: "卡片/来源.md".into(),
+            subpath: None,
+        },
+    ));
+    rt.state.scene.select(index);
+    let mut tx = rune::Tx::default();
+    rt.state.act(Action::Copy, &mut tx);
+    assert_eq!(rt.state.copied_files.len(), 1);
+    let mut clip = rt.state.clipboard.clone().unwrap();
+    // 打开另一画布：附件根目录仍是 vault，画布位于乙目录。
+    rt.state.asset_root = Some(root.clone());
+    rt.state.dir = root.join("乙");
+    assert_eq!(
+        crate::cards::relative_reference(&rt.state.dir, rt.state.asset_root.as_deref(), &note),
+        Some("甲/卡片/来源.md".into())
+    );
+    rt.state.remap_copied_files(&mut clip);
+    assert_eq!(clip.node_files().collect::<Vec<_>>(), vec!["甲/卡片/来源.md"]);
+    assert_eq!(rt.state.links.get("甲/卡片/来源.md"), Some(&note));
+}
+
+#[test]
+fn desktop_long_text_card_image_expands_beyond_viewport() {
+    use crate::state::Action;
+    let (_dir, mut rt) = ready();
+    rt.state.auto_save = false;
+    let left = rt.state.scene.index_of("left").unwrap();
+    rt.state
+        .write_source(left, format!("# 长文\n{}", "正文一行\n".repeat(40)));
+    wait_for(&mut rt, |s| {
+        s.previews
+            .get("left")
+            .is_some_and(|preview| preview.source.contains("长文"))
+    });
+    let bitmap = rt.state.card_bitmap(left).unwrap();
+    let card = rt.state.scene.rect(left);
+    assert!(bitmap.height as f32 > card.height as f32);
+    assert!(bitmap.width > 1 && bitmap.height > 1);
+    assert!(
+        bitmap.rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0),
+        "离屏渲染应包含可见像素"
+    );
+    rt.state.setup(std::sync::Arc::new(|| {}));
+    rt.state.scene.select(left);
+    rt.update(|s, tx| s.act(Action::CardCopyPng, tx));
+    let write = rt.take_copy_request().expect("复制图片应写入系统剪贴板");
+    assert!(write.copy_image_id().is_some(), "剪贴板请求应携带图片");
+}
+
+#[test]
+fn desktop_modifiers_and_shortcuts_follow_unified_spec() {
+    let (_dir, mut rt) = ready();
+    rt.state.scene.snap.grid_snap = false;
+    rt.state.scene.snap.snap_objects = false;
+    rt.state.camera = animation::Camera::default();
+
+    // 1. 0 键重置缩放到 100%
+    rt.state.camera.zoom_at(Point::new(400., 300.), 1.5);
+    for _ in 0..90 {
+        rt.frame(1. / 60.);
+    }
+    assert!((rt.state.camera.zoom() - 1.5).abs() < 0.05);
+    key(&mut rt, Key::Text("0".into()));
+    for _ in 0..90 {
+        rt.frame(1. / 60.);
+    }
+    assert!((rt.state.camera.zoom() - 1.0).abs() < 0.02);
+
+    // 2. 脑图模式 vs 自由画布模式分流：
+    // 自由画布下选根节点 left 按 Enter -> 进入编辑态；
+    // 自由画布下选多卡按 Ctrl+Shift+Left -> 左对齐；
+    rt.state.camera = animation::Camera::default();
+    rt.state.scene.select(0);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.editing.index, Some(0), "自由画布下 Enter 应编辑卡片");
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.editing.index.is_none());
+
+    // 开启脑图模式后：选根节点 left 按 Enter -> 新建子节点；选子节点按 Enter -> 新建兄弟节点
+    rt.state.mindmap_set_mode(true);
+    let before_mm = rt.state.scene.canvas.nodes().len();
+    rt.state.scene.select(0);
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.scene.canvas.nodes().len(),
+        before_mm + 1,
+        "脑图模式下根节点按 Enter 应新建子节点"
+    );
+    key(&mut rt, Key::Escape);
+    // 新建的子节点处于选中态且有父节点，按 Enter 应新建兄弟节点
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.scene.canvas.nodes().len(),
+        before_mm + 2,
+        "脑图模式下子节点按 Enter 应新建兄弟节点"
+    );
+    key(&mut rt, Key::Escape);
+
+    // 脑图模式下单选非分组卡按 Ctrl+Shift+Down -> 定向新建子节点
+    let before_dir = rt.state.scene.canvas.nodes().len();
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::CMD | Mods::SHIFT,
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state.scene.canvas.nodes().len(),
+        before_dir + 1,
+        "脑图模式下 Ctrl+Shift+方向键应定向建子节点"
+    );
+    key(&mut rt, Key::Escape);
+
+    // 3. Ctrl+X 剪切：复制到内部剪贴板并删除原卡，Ctrl+Z 撤销恢复
+    rt.state.mindmap_set_mode(false);
+    let before_cut = rt.state.scene.canvas.nodes().len();
+    let last_idx = before_cut - 1;
+    rt.state.scene.select(last_idx);
+    key(&mut rt, Key::Command('x'));
+    assert!(rt.state.clipboard.is_some());
+    assert_eq!(rt.state.scene.canvas.nodes().len(), before_cut - 1);
+    key(&mut rt, Key::Command('z'));
+    assert_eq!(rt.state.scene.canvas.nodes().len(), before_cut);
+
+    // 4. Alt 原地拖拽复制与 Alt+Shift 正交拖拽复制（及单次 Ctrl+Z 撤销）
+    rt.state.camera = animation::Camera::default();
+    rt.state.scene.select(0);
+    let left_rect = rt.state.screen_rect(0);
+    let sx = left_rect.center().x as f32;
+    let sy = left_rect.center().y as f32;
+    let orig_pos = (
+        rt.state.scene.canvas.nodes()[0].x,
+        rt.state.scene.canvas.nodes()[0].y,
+    );
+    let before_dup = rt.state.scene.canvas.nodes().len();
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods::ALT | Mods::SHIFT));
+    rt.pointer_down(sx, sy);
+    rt.pointer_move(sx + 120., sy + 30.);
+    rt.frame(1. / 60.);
+    assert!(rt.state.drag_duplicate, "Alt+Shift 拖动途中应激活复制预览态");
+    rt.pointer_up(sx + 120., sy + 30.);
+    rt.frame(1. / 60.);
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods::NONE));
+    assert_eq!(
+        rt.state.scene.canvas.nodes().len(),
+        before_dup + 1,
+        "Alt+Shift 拖拽松手应原地创建副本"
+    );
+    assert_eq!(
+        (
+            rt.state.scene.canvas.nodes()[0].x,
+            rt.state.scene.canvas.nodes()[0].y
+        ),
+        orig_pos,
+        "原件必须停留在原始位置"
+    );
+    let cloned = rt.state.scene.canvas.nodes().last().unwrap();
+    assert_eq!(cloned.x, orig_pos.0 + 120, "副本 X 应跟随水平移动 120");
+    assert_eq!(cloned.y, orig_pos.1, "Alt+Shift 应正交锁定 Y 轴不偏移");
+    key(&mut rt, Key::Command('z'));
+    assert_eq!(
+        rt.state.scene.canvas.nodes().len(),
+        before_dup,
+        "单次撤销应删除 Alt 拖拽复制出的副本"
+    );
 }

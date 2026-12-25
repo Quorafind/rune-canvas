@@ -19,6 +19,10 @@
   scrollbar-width:thin;
   scrollbar-color:#b9c9c4 transparent;
 }
+.rc-studio .rc-node.rc-selected:not(.rc-card-folded) .rc-note {
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
 .rc-studio .rc-note[contenteditable] {
   cursor:text;
   user-select:text;
@@ -41,10 +45,6 @@
   position:relative;
   border-radius:4px;
   transition:background-color .14s ease;
-}
-.rc-studio .rc-note:not([contenteditable]) .rc-md-line.rc-md-blank {
-  min-height:.75em;
-  line-height:.75em;
 }
 .rc-studio .rc-note .rc-md-line[data-kind=heading] {
   font-weight:650;
@@ -292,6 +292,8 @@
   --embed-padding:0;
   --file-margins:16px 20px;
   --file-folding-offset:0px;
+  --font-preferred-size:var(--font-text-size);
+  --editor-bottom-space:0px;
   --checkbox-margin-inline-start:0.61em;
   --list-indent-editing:0.96em;
 }
@@ -326,37 +328,96 @@
 .rc-studio.rc-studio .rc-native-note .markdown-preview-view {
   padding:16px 20px;
   overflow:hidden;
+  scrollbar-gutter:auto;
+  scrollbar-width:thin;
   font-family:var(--font-text);
   font-size:var(--font-text-size);
   line-height:var(--line-height-normal);
 }
+.rc-studio.rc-studio .rc-node.rc-selected:not(.rc-card-folded) .rc-native-note .markdown-preview-view {
+  overflow-x:hidden;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
 .rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller {
   padding:16px 20px;
-  overflow-y:auto;
+  overflow:hidden;
+  scrollbar-gutter:auto;
+  scrollbar-width:thin;
   overscroll-behavior:contain;
   font-family:var(--font-text);
   font-size:var(--font-text-size);
   line-height:var(--line-height-normal);
 }
+.rc-studio.rc-studio .rc-node.rc-selected:not(.rc-card-folded) .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller,
+.rc-studio.rc-studio .rc-native-note.rc-native-editing .markdown-source-view.mod-cm6 .cm-scroller {
+  overflow-x:hidden;
+  overflow-y:auto;
+}
+.rc-studio.rc-studio .rc-native-note:not(.rc-native-editing) .cm-editor,
+.rc-studio.rc-studio .rc-native-note:not(.rc-native-editing) .cm-scroller,
+.rc-studio.rc-studio .rc-native-note:not(.rc-native-editing) .cm-content,
+.rc-studio.rc-studio .rc-native-note:not(.rc-native-editing) .cm-line {
+  user-select:none;
+  -webkit-user-select:none;
+  cursor:inherit;
+}
+.rc-studio.rc-studio .rc-native-note:not(.rc-native-editing) .cm-cursorLayer,
+.rc-studio.rc-studio .rc-native-note:not(.rc-native-editing) .cm-selectionLayer {
+  display:none;
+}
+.rc-studio.rc-studio .rc-native-note:not(.rc-native-editing) .cm-line.cm-active {
+  background-color:transparent;
+}
+.rc-studio.rc-studio .rc-native-note:not(.rc-native-editing) :is(.task-list-item-checkbox,.task-list-label,.cm-hmd-internal-link,.cm-link,.cm-url,a.internal-link,a.external-link,.cm-fold-indicator,.collapse-indicator,.copy-code-button) {
+  cursor:pointer;
+}
 .rc-studio.rc-studio .rc-native-note .markdown-preview-view.is-readable-line-width .markdown-preview-sizer,
 .rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6.is-readable-line-width .cm-sizer,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-sizer,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-sizer.has-backlinks,
 .rc-studio.rc-studio .rc-native-note .markdown-preview-sizer,
 .rc-studio.rc-studio .rc-native-note .cm-sizer {
+  --editor-bottom-space:0px;
+  display:flex;
+  flex-direction:column;
   max-width:none;
   width:100%;
   min-height:0;
   margin:0;
   padding:0;
 }
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-sizer > .cm-contentContainer,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-sizer > .cm-contentContainer > .cm-content,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-sizer.has-backlinks > .cm-contentContainer > .cm-content,
 .rc-studio.rc-studio .rc-native-note .cm-contentContainer,
 .rc-studio.rc-studio .rc-native-note .cm-content {
   max-width:none;
   width:100%;
+  min-height:0;
   margin:0;
   padding:0;
 }
-.rc-studio.rc-studio .rc-native-note .markdown-preview-section > div:first-child > :first-child {
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-sizer.has-backlinks > .cm-contentContainer > .cm-content::after,
+.rc-studio.rc-studio .rc-native-note .embedded-backlinks,
+.rc-studio.rc-studio .rc-native-note .inline-title {
+  display:none;
+}
+.rc-studio.rc-studio .rc-native-note .markdown-preview-section > div:first-child > :first-child,
+.rc-studio.rc-studio .rc-native-note .markdown-preview-section > .markdown-preview-pusher + div > :first-child {
   margin-top:0;
+  margin-block-start:0;
+}
+.rc-studio.rc-studio .rc-native-note .markdown-preview-section > div:last-child > :last-child {
+  margin-bottom:0;
+  margin-block-end:0;
+}
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view .task-list-item-checkbox {
+  vertical-align:middle;
+  top:-0.1em;
+}
+.rc-studio.rc-studio .rc-native-note .cm-hashtag {
+  line-height:1;
 }
 .rc-studio.rc-studio .rc-native-note .cm-content > .cm-line.HyperMD-header:first-child {
   padding-top:0;

@@ -583,3 +583,76 @@ fn group_operations_respect_empty_groups_edges_and_live_gestures() {
     assert!(s.undo());
     assert_eq!(s.canvas, before);
 }
+
+#[test]
+fn axis_lock_aspect_resize_marquee_modes_and_port_reconnect_mods() {
+    use scene::MarqueeMode;
+
+    // 1. Shift 正交轴向锁定移动 & Shift 等比缩放
+    let mut s = Scene::new(
+        Canvas::from_json(
+            r#"{
+        "nodes":[
+            {"id":"a","type":"text","x":0,"y":0,"width":200,"height":100,"text":"A"},
+            {"id":"b","type":"text","x":350,"y":0,"width":100,"height":100,"text":"B"}
+        ],
+        "edges":[{"id":"e1","fromNode":"a","toNode":"b","fromSide":"right","toSide":"left"}]
+    }"#,
+        )
+        .unwrap(),
+    );
+    s.snap.grid_snap = false;
+    s.snap.snap_objects = false;
+    s.select(0);
+    s.down(Point::new(50., 50.), 1., false);
+    s.set_drag_modifiers(false, true, false, false);
+    s.move_to(Point::new(150., 80.), 1.);
+    assert_eq!((s.canvas.nodes()[0].x, s.canvas.nodes()[0].y), (100, 0));
+    s.cancel();
+
+    // 等比缩放：200x100 (2:1) 拖动右下角 (200,100) -> (300,120)，X 轴变化 50%，保持 2:1 -> 300x150
+    s.select(0);
+    s.down(Point::new(200., 100.), 1., false);
+    s.set_drag_modifiers(false, false, true, false);
+    s.move_to(Point::new(300., 120.), 1.);
+    assert_eq!(
+        (s.canvas.nodes()[0].width, s.canvas.nodes()[0].height),
+        (300, 150)
+    );
+    s.cancel();
+
+    // 2. MarqueeMode 三档与 Alt 临时反转
+    s.marquee_mode = MarqueeMode::Contain;
+    s.down_with_mods(Point::new(-20., -20.), 1., false, false);
+    s.move_to(Point::new(100., 50.), 1.);
+    assert!(!s.marquee_intersect());
+    assert!(s.selected_indices().next().is_none(), "完全包围模式不应选中仅相交的节点");
+    // 按住 Alt 实时反转 -> 触碰相交选中节点 a
+    s.set_drag_modifiers(false, false, false, true);
+    s.move_to(Point::new(100., 50.), 1.);
+    assert!(s.marquee_intersect());
+    assert_eq!(s.selected_indices().collect::<Vec<_>>(), [0]);
+    s.cancel();
+
+    // 按方向模式：从右往左拖（dx < 0）触发相交选中，从左往右拖（dx > 0）完全包围
+    s.marquee_mode = MarqueeMode::Direction;
+    s.down_with_mods(Point::new(260., 140.), 1., false, false);
+    s.move_to(Point::new(100., 50.), 1.);
+    assert!(s.marquee_intersect());
+    assert_eq!(s.selected_indices().collect::<Vec<_>>(), [0]);
+    s.cancel();
+
+    // 3. 端口重连仅 Shift (reconnect=true)，Ctrl (additive=true, reconnect=false) 新建连线而非重连
+    s.select(0);
+    let port_a_right = Point::new(200., 50.);
+    s.down_with_mods(port_a_right, 1., true, false);
+    s.move_to(Point::new(350., 50.), 1.);
+    assert!(s.up(Point::new(350., 50.), 1.));
+    assert_eq!(
+        s.canvas.edges().len(),
+        2,
+        "Ctrl+拖已有端口（reconnect=false）应新建连线而非重连原边"
+    );
+    assert!(s.undo());
+    assert_eq!(s.canvas.edges().len(), 1);
+}

@@ -169,7 +169,10 @@ function slimNode(n) {
     height: Number.isFinite(n.height) ? Math.round(n.height) : 0,
   }
   if (n.type === 'text') out.text = typeof n.text === 'string' ? n.text : ''
-  else if (n.type === 'file' || n.type === 'draw' || typeof n.file === 'string') out.file = typeof n.file === 'string' ? n.file : ''
+  else if (n.type === 'file' || n.type === 'draw' || typeof n.file === 'string') {
+    out.file = typeof n.file === 'string' ? n.file : ''
+    if (typeof n.subpath === 'string' && n.subpath) out.subpath = n.subpath
+  }
   else if (n.type === 'link') out.url = typeof n.url === 'string' ? n.url : ''
   else if (n.type === 'group' && typeof n.label === 'string') out.label = n.label
   if (n.color != null) out.color = n.color
@@ -189,6 +192,9 @@ function slimEdge(e) {
   if (e.toEnd) out.toEnd = e.toEnd
   if (e.color != null) out.color = e.color
   if (typeof e.label === 'string' && e.label) out.label = e.label
+  if (typeof e.lineType === 'string' && e.lineType) out.lineType = e.lineType
+  if (e.styleAttributes && typeof e.styleAttributes === 'object') out.styleAttributes = e.styleAttributes
+  if (e.runeStyle && typeof e.runeStyle === 'object') out.runeStyle = e.runeStyle
   return out
 }
 
@@ -253,7 +259,10 @@ function applyDelta(board, delta) {
     }
     if (frontItem) out.push(frontItem)
     if (delta.addedNodes?.length) {
-      for (const n of delta.addedNodes) out.push(n)
+      for (const n of delta.addedNodes) {
+        if (n.type === 'group') out.unshift(n)
+        else out.push(n)
+      }
     }
     next.nodes = out
   }
@@ -279,6 +288,14 @@ function applyDelta(board, delta) {
         if (p.color !== undefined) {
           if (p.color === null) delete item.color
           else item.color = p.color
+        }
+        if (p.lineType !== undefined) {
+          if (p.lineType === null) delete item.lineType
+          else item.lineType = p.lineType
+        }
+        if (p.styleAttributes !== undefined) {
+          if (p.styleAttributes === null) delete item.styleAttributes
+          else item.styleAttributes = p.styleAttributes
         }
         out.push(item)
       } else {
@@ -470,6 +487,18 @@ function createKitBridge() {
       const res = JSON.parse(invoke(() => session.auto_link(JSON.stringify(ids))))
       return res ? finishWrite(board, res) : null
     },
+    smartDrop(board, insertedIds = [], noteTexts = {}, resolvedLinks = {}, options = {}) {
+      ensureBoard(board)
+      ensureNotes(noteTexts)
+      ensureLinks(resolvedLinks)
+      const res = JSON.parse(invoke(() => session.smart_drop(JSON.stringify(insertedIds), JSON.stringify(options))))
+      return res ? finishWrite(board, res) : null
+    },
+    optimizeLayout(board, ids = [], options = {}) {
+      ensureBoard(board)
+      const res = JSON.parse(invoke(() => session.optimize_layout(JSON.stringify(ids), JSON.stringify(options))))
+      return res ? finishWrite(board, res) : null
+    },
     linkPair(board, fromId, toId, label = undefined) {
       ensureBoard(board)
       const res = JSON.parse(invoke(() => session.link_pair(String(fromId), String(toId), label ?? undefined)))
@@ -536,6 +565,8 @@ export async function createCore() {
     resizeNodeWithPush: kit.resizeNodeWithPush,
     fitNodes: kit.fitNodes,
     autoLinkNodes: kit.autoLinkNodes,
+    smartDrop: kit.smartDrop,
+    optimizeLayout: kit.optimizeLayout,
     linkPair: kit.linkPair,
     connectedSubgraph: kit.connectedSubgraph,
   }

@@ -128,6 +128,10 @@ export function createSearchPanel(root, { icon, onQuery, onJump, onEdit, onClose
       } else {
         step(event.shiftKey ? -1 : 1)
       }
+    } else if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+      event.preventDefault()
+      input.focus?.({ preventScroll: true })
+      input.select?.()
     } else if (event.key === 'F3' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'g')) {
       event.preventDefault()
       step(event.shiftKey ? -1 : 1)

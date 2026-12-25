@@ -1,4 +1,4 @@
-import { normalizePreferences } from "../web/preferences.js";
+import { PREFERENCE_RANGES, normalizePreferences } from "../web/preferences.js";
 import { THEMES } from "../web/themes.js";
 import { tr } from "./context.js";
 
@@ -14,11 +14,42 @@ const THEME_EN_NAMES = {
 };
 
 /**
- * 注册 Morz 原生设置 Schema（带分组、条件禁用、高级区与完整 en/zh 双语）。
+ * 兼容旧版 Morz 配置里曾漂移的键名，平滑迁移到 web/preferences.js 的真实键名。
+ */
+function migrateLegacyMorzPreferences(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  const next = { ...raw };
+  const aliases = [
+    ["snapGrid", "gridSnap"],
+    ["snapThreshold", "guideTolerance"],
+    ["arrangeGap", "gap"],
+    ["arrangeColumns", "columns"],
+    ["groupPadding", "padding"],
+  ];
+  for (const [legacy, canonical] of aliases) {
+    if (next[canonical] === undefined && next[legacy] !== undefined) {
+      next[canonical] = next[legacy];
+    }
+  }
+  return next;
+}
+
+/**
+ * 注册 Morz 原生设置 Schema（键名与数值范围严格单一真源对齐 web/preferences.js）。
  */
 export function defineMorzSettings(ctx) {
   if (typeof ctx?.settings?.defineSchema !== "function") return;
   const t = (key, en, zh) => tr(ctx, key, en, zh);
+  const [saveDelayMin, saveDelayMax] = PREFERENCE_RANGES.saveDelay;
+  const [gridMin, gridMax] = PREFERENCE_RANGES.gridSize;
+  const [tolMin, tolMax] = PREFERENCE_RANGES.guideTolerance;
+  const [gapMin, gapMax] = PREFERENCE_RANGES.gap;
+  const [colMin, colMax] = PREFERENCE_RANGES.columns;
+  const [padMin, padMax] = PREFERENCE_RANGES.padding;
+  const [mmHGapMin, mmHGapMax] = PREFERENCE_RANGES.mindmapHorizontalGap;
+  const [mmVGapMin, mmVGapMax] = PREFERENCE_RANGES.mindmapVerticalGap;
+  const [mmWMin, mmWMax] = PREFERENCE_RANGES.mindmapNodeWidth;
+  const [mmHMin, mmHMax] = PREFERENCE_RANGES.mindmapNodeHeight;
 
   const generalGroup = t("settings.group.general", "Files & Saving", "新建与保存");
   const canvasGroup = t("settings.group.canvas", "Grid & Zoom", "网格与缩放");
@@ -56,8 +87,8 @@ export function defineMorzSettings(ctx) {
       group: generalGroup,
       label: t("settings.saveDelay", "Idle auto-save delay (seconds)", "停笔自动保存延迟（秒）"),
       type: "number",
-      min: 1,
-      max: 30,
+      min: saveDelayMin,
+      max: saveDelayMax,
       disabledWhen: { key: "saveMode", notEquals: "idle" },
     },
     {
@@ -86,7 +117,32 @@ export function defineMorzSettings(ctx) {
     {
       key: "gridVisible",
       group: canvasGroup,
-      label: t("settings.gridVisible", "Show dot grid", "显示背景网格"),
+      label: t("settings.gridVisible", "Show background grid", "显示背景网格"),
+      type: "boolean",
+    },
+    {
+      key: "gridStyle",
+      group: canvasGroup,
+      label: t("settings.gridStyle", "Background pattern", "背景纹理样式"),
+      type: "select",
+      options: [
+        ["dots", t("settings.gridStyle.dots", "Soft dots (default)", "柔和点阵（默认）")],
+        ["lines", t("settings.gridStyle.lines", "Fine grid lines", "方格细线")],
+        ["blueprint", t("settings.gridStyle.blueprint", "Blueprint major/minor grid", "双级工程方格")],
+        ["cross", t("settings.gridStyle.cross", "Crosshair ticks", "十字准星")],
+        ["ruled", t("settings.gridStyle.ruled", "Ruled horizontal lines", "横线信纸")],
+      ],
+      disabledWhen: { key: "gridVisible", equals: false },
+      help: t(
+        "settings.gridStyle.help",
+        "Choose the canvas background pattern aligned with grid spacing and snapping.",
+        "选择画布背景的参考纹理样式（与网格间距及网格吸附坐标严格对齐）。"
+      ),
+    },
+    {
+      key: "gridSnap",
+      group: canvasGroup,
+      label: t("settings.gridSnap", "Snap to grid", "吸附到网格"),
       type: "boolean",
     },
     {
@@ -94,16 +150,15 @@ export function defineMorzSettings(ctx) {
       group: canvasGroup,
       label: t("settings.gridSize", "Grid spacing (px)", "网格间距（px）"),
       type: "number",
-      min: 8,
-      max: 80,
+      min: gridMin,
+      max: gridMax,
     },
     {
-      key: "zoomStep",
+      key: "zoomToPointer",
       group: canvasGroup,
-      label: t("settings.zoomStep", "Zoom step (%)", "缩放步进（%）"),
-      type: "number",
-      min: 10,
-      max: 50,
+      label: t("settings.zoomToPointer", "Zoom toward pointer", "围绕指针缩放"),
+      type: "boolean",
+      help: t("settings.zoomToPointer.help", "When disabled, zooming stays centered on the viewport.", "关闭后以画布视口中心为缩放中心。"),
     },
     {
       key: "wheelMode",
@@ -113,63 +168,127 @@ export function defineMorzSettings(ctx) {
       options: [
         ["auto", t("settings.wheel.auto", "Auto (pan trackpad / zoom wheel)", "自动识别（触控板平移 / 滚轮缩放）")],
         ["pan", t("settings.wheel.pan", "Pan canvas (Ctrl/Cmd to zoom)", "滚动平移画布（按 Ctrl/Cmd 缩放）")],
-        ["zoom", t("settings.wheel.zoom", "Zoom canvas (Shift to pan)", "滚动缩放画布（按 Shift 平移）")],
+        ["zoom", t("settings.wheel.zoom", "Zoom canvas (Shift horizontal / Alt vertical pan)", "滚动缩放画布（Shift 横移 / Alt 纵移）")],
       ],
     },
 
     {
+      key: "smartGuides",
+      group: snapGroup,
+      label: t("settings.smartGuides", "Show smart alignment guides", "显示智能对齐辅助线"),
+      type: "boolean",
+    },
+    {
       key: "snapObjects",
       group: snapGroup,
-      label: t("settings.snapObjects", "Smart object alignment guides", "对象智能对齐辅助线"),
+      label: t("settings.snapObjects", "Snap to other objects", "吸附到其他对象"),
       type: "boolean",
     },
     {
-      key: "snapGrid",
+      key: "guideTolerance",
       group: snapGroup,
-      label: t("settings.snapGrid", "Snap to grid", "吸附到网格"),
-      type: "boolean",
-    },
-    {
-      key: "snapGap",
-      group: snapGroup,
-      label: t("settings.snapGap", "Equal-spacing snapping", "等距分布吸附"),
-      type: "boolean",
-      advanced: true,
-    },
-    {
-      key: "snapThreshold",
-      group: snapGroup,
-      label: t("settings.snapThreshold", "Snap threshold (px)", "吸附灵敏度（px）"),
+      label: t("settings.guideTolerance", "Alignment tolerance (px)", "对齐容差（px）"),
       type: "number",
-      min: 2,
-      max: 20,
+      min: tolMin,
+      max: tolMax,
       advanced: true,
+    },
+    {
+      key: "snapPorts",
+      group: snapGroup,
+      label: t("settings.snapPorts", "Snap wires to ports", "连线吸附到连接点"),
+      type: "boolean",
     },
 
     {
-      key: "arrangeGap",
+      key: "order",
       group: layoutGroup,
-      label: t("settings.arrangeGap", "Arrange spacing (px)", "排列默认间距（px）"),
-      type: "number",
-      min: 8,
-      max: 120,
+      label: t("settings.order", "Arrange order", "排列顺序"),
+      type: "select",
+      options: [
+        ["visual", t("settings.order.visual", "Visual position", "按位置")],
+        ["layer", t("settings.order.layer", "Layer order", "按图层")],
+        ["reverse", t("settings.order.reverse", "Reverse", "反向")],
+      ],
     },
     {
-      key: "arrangeColumns",
+      key: "gap",
       group: layoutGroup,
-      label: t("settings.arrangeColumns", "Default grid columns", "网格排列默认列数"),
+      label: t("settings.gap", "Arrange spacing (px)", "排列默认间距（px）"),
       type: "number",
-      min: 1,
-      max: 12,
+      min: gapMin,
+      max: gapMax,
     },
     {
-      key: "groupPadding",
+      key: "columns",
       group: layoutGroup,
-      label: t("settings.groupPadding", "Group inner padding (px)", "分组内边距（px）"),
+      label: t("settings.columns", "Default grid columns (0 = auto)", "网格排列默认列数（0 为自动）"),
       type: "number",
-      min: 12,
-      max: 80,
+      min: colMin,
+      max: colMax,
+    },
+    {
+      key: "fit",
+      group: layoutGroup,
+      label: t("settings.fit", "Auto-fit group bounds", "排列后自动调整组框"),
+      type: "boolean",
+    },
+    {
+      key: "padding",
+      group: layoutGroup,
+      label: t("settings.padding", "Group inner padding (px)", "分组内边距（px）"),
+      type: "number",
+      min: padMin,
+      max: padMax,
       advanced: true,
+    },
+    {
+      key: "deleteGroupContents",
+      group: layoutGroup,
+      label: t("settings.deleteGroupContents", "Delete group contents with group", "删除分组时一并删除组内内容"),
+      type: "boolean",
+      help: t(
+        "settings.deleteGroupContents.help",
+        "Enabled by default (standard whiteboard behavior): deleting a group also removes cards, nested groups, and ink inside it. Use Ungroup (Ctrl+Shift+G) to keep contents.",
+        "默认开启（与主流白板一致）：选中分组删除时连同组内卡片、子分组与笔迹一并删除。关闭后仅删除分组外框；仅拆框保留内容可使用 Ctrl+Shift+G。"
+      ),
+    },
+    {
+      key: "dropArrangeMode",
+      group: layoutGroup,
+      label: t("settings.dropArrangeMode", "Default layout on batch drop", "批量拖入默认排列"),
+      type: "select",
+      options: [
+        ["none", t("settings.dropArrange.none", "Default flow", "默认流式摆放")],
+        ["grid", t("settings.dropArrange.grid", "Grid", "网格排列")],
+        ["masonry", t("settings.dropArrange.masonry", "Masonry", "瀑布流")],
+        ["flow-right", t("settings.dropArrange.flowRight", "Flow right", "向右流程")],
+        ["flow-down", t("settings.dropArrange.flowDown", "Flow down", "向下流程")],
+        ["row", t("settings.dropArrange.row", "Single row", "横向单排")],
+        ["column", t("settings.dropArrange.column", "Single column", "纵向单列")],
+      ],
+    },
+    {
+      key: "dropGroupMode",
+      group: layoutGroup,
+      label: t("settings.dropGroupMode", "Auto-group on batch drop", "批量拖入自动分组"),
+      type: "select",
+      options: [
+        ["none", t("settings.dropGroup.none", "Never", "不自动分组")],
+        ["folder", t("settings.dropGroup.folder", "Folders only", "仅拖入文件夹时自动分组")],
+        ["always", t("settings.dropGroup.always", "Always on batch drop", "批量拖入时始终自动分组")],
+      ],
+    },
+    {
+      key: "dropAutoLink",
+      group: layoutGroup,
+      label: t("settings.dropAutoLink", "Auto-link wikilinks on drop", "批量拖入自动按双链连接"),
+      type: "boolean",
+      help: t(
+        "settings.dropAutoLink.help",
+        "Automatically connect wikilinks among dropped and existing notes and optimize layout to prevent edge-card overlaps.",
+        "若拖入的笔记之间或与画布已有笔记存在双链，自动建立连线并优化布局，避免连线穿过卡片或卡片压在连线上。"
+      ),
     },
 
     {
@@ -184,8 +303,23 @@ export function defineMorzSettings(ctx) {
       ],
       help: t(
         "settings.marqueeMode.help",
-        "Choose whether rubber-band marquee requires enclosing nodes completely or touching any part of them.",
-        "控制拖动框选时是需要完全包围节点，还是局部触碰即可选中。"
+        "Hold Alt while dragging a marquee box to temporarily invert enclosed vs. intersect selection.",
+        "控制拖动框选时的选中判定策略；框选途中按住 Alt 可临时反转「全包围 ↔ 触碰相交」。"
+      ),
+    },
+    {
+      key: "resizeMode",
+      group: enhanceGroup,
+      label: t("settings.resizeMode", "Card resize handles", "卡片缩放手柄方式"),
+      type: "select",
+      options: [
+        ["all", t("settings.resizeMode.all", "All four edges & corners", "四边与四角自由缩放")],
+        ["corner", t("settings.resizeMode.corner", "Bottom-right corner only", "仅右下角手柄")],
+      ],
+      help: t(
+        "settings.resizeMode.help",
+        "Choose whether cards can be resized from all edges and corners or only the bottom-right handle.",
+        "选择允许从四边与四角全方向拖拽调整大小，或仅固定右下角手柄拖拽。"
       ),
     },
     {
@@ -242,7 +376,11 @@ export function defineMorzSettings(ctx) {
       group: mindmapGroup,
       label: t("settings.mindmapMode", "Enable MindMap mode by default", "默认开启脑图模式"),
       type: "boolean",
-      help: t("settings.mindmapMode.help", "Shortcuts (Tab/Enter/Space/Alt+Arrows/Mod+/) work globally even when MindMap mode is off.", "即使关闭脑图模式，Tab / Enter / Space / Alt+方向键 / Mod+/ 脑图快捷键仍保持全局直通。"),
+      help: t(
+        "settings.mindmapMode.help",
+        "In MindMap mode, Enter adds sibling/child nodes, Mod+Shift+Arrows add directional children, and dragging a parent carries its subtree. In free canvas mode, Enter edits cards and Mod+Shift+Arrows align selection.",
+        "开启后：Enter 建兄弟/根节点建子节点、Ctrl/Cmd+Shift+方向键定向建子节点、拖动父节点默认携带子树；自由画布模式下 Enter 始终编辑，Ctrl/Cmd+Shift+方向键始终贴边对齐。"
+      ),
     },
     {
       key: "mindmapDirection",
@@ -274,8 +412,8 @@ export function defineMorzSettings(ctx) {
       group: mindmapGroup,
       label: t("settings.mindmapHGap", "Horizontal spacing (px)", "脑图水平间距（px）"),
       type: "number",
-      min: 20,
-      max: 240,
+      min: mmHGapMin,
+      max: mmHGapMax,
       advanced: true,
     },
     {
@@ -283,8 +421,8 @@ export function defineMorzSettings(ctx) {
       group: mindmapGroup,
       label: t("settings.mindmapVGap", "Vertical spacing (px)", "脑图垂直间距（px）"),
       type: "number",
-      min: 10,
-      max: 160,
+      min: mmVGapMin,
+      max: mmVGapMax,
       advanced: true,
     },
     {
@@ -292,8 +430,8 @@ export function defineMorzSettings(ctx) {
       group: mindmapGroup,
       label: t("settings.mindmapWidth", "Default node width (px)", "新脑图节点默认宽度（px）"),
       type: "number",
-      min: 120,
-      max: 600,
+      min: mmWMin,
+      max: mmWMax,
       advanced: true,
     },
     {
@@ -301,8 +439,8 @@ export function defineMorzSettings(ctx) {
       group: mindmapGroup,
       label: t("settings.mindmapHeight", "Default node height (px)", "新脑图节点默认高度（px）"),
       type: "number",
-      min: 44,
-      max: 320,
+      min: mmHMin,
+      max: mmHMax,
       advanced: true,
     },
   ]);
@@ -311,7 +449,7 @@ export function defineMorzSettings(ctx) {
 export async function loadMorzPreferences(ctx) {
   try {
     const raw = await ctx?.settings?.get?.();
-    return normalizePreferences(raw ?? {});
+    return normalizePreferences(migrateLegacyMorzPreferences(raw ?? {}));
   } catch {
     return normalizePreferences({});
   }

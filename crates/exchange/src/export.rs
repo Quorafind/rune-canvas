@@ -494,7 +494,7 @@ impl Scene {
                     .unwrap_or(1)
                     .max(1);
                 let container_w = num(&v["width"], 240.).max(40.);
-                let width = (max_chars as f64 * 14.).min((container_w - 16.).max(48.).min(360.));
+                let width = (max_chars as f64 * 14.).min((container_w - 16.).clamp(48., 360.));
                 let height = (line_count as f64 * 23.).max(24.);
                 let mut l = base(
                     &key,

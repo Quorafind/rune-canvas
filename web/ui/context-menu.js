@@ -4,20 +4,24 @@ import { clamp } from './geometry.js'
 // 每个宿主文档只有一个右键菜单，独立的画中画窗口互不干扰。
 const active = new WeakMap()
 const aliases = {
-  link:'link',image:'import',workflow:'mermaid','file-text':'file',plus:'plus',
-  maximize:'fit',settings:'settings',pencil:'pen',copy:'duplicate',
+  link:'link',image:'import',workflow:'mermaid','file-text':'file',file:'file',plus:'plus',
+  maximize:'fit',settings:'settings',pencil:'pen','pencil-ruler':'pen',copy:'duplicate',
   group:'group',ungroup:'ungroup','bring-to-front':'front','send-to-back':'back',
   'trash-2':'delete','arrow-left':'start','arrow-right':'end','chevron-right':'right',
   'edge-curve':'edge-curve','edge-straight':'edge-straight','edge-elbow':'edge-elbow','edge-wavy':'edge-wavy',
   'edge-dash-solid':'edge-dash-solid','edge-dash-dashed':'edge-dash-dashed','edge-dash-dotted':'edge-dash-dotted',
   'edge-thick':'edge-thick','edge-thicker':'edge-thicker',
-  camera:'camera',download:'download',
+  camera:'camera',download:'download','folder-open':'open',save:'save',history:'history',
+  'help-circle':'help','external-link':'drag-out',
   'eye-off':'eye-off',
   sparkles:'sparkles',
 }
 const paths = {
   eye:'M2 12S5.5 6 12 6S22 12 22 12S18.5 18 12 18S2 12 2 12Z M12 9.5A2.5 2.5 0 1 0 12 14.5A2.5 2.5 0 1 0 12 9.5',
   'file-plus-2':'M5 3H14L19 8V21H5Z M14 3V8H19 M9 14H15 M12 11V17',
+  'file-plus':'M5 3H14L19 8V21H5Z M14 3V8H19 M9 14H15 M12 11V17',
+  paperclip:'M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48',
+  'sliders-horizontal':'M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6',
   'square-dashed':'M7 3H5Q3 3 3 5V7 M10 3H14 M17 3H19Q21 3 21 5V7 M3 10V14 M21 10V14 M3 17V19Q3 21 5 21H7 M10 21H14 M17 21H19Q21 21 21 19V17',
   sigma:'M18 7V4H5L13 12L5 20H18V17',
   'clipboard-paste':'M8 4H5Q4 4 4 6V19Q4 21 6 21H10 M16 4H18Q20 4 20 6V8 M8 3H16V7H8Z M12 11H21V21H12Z M15 14H18M15 18H18',

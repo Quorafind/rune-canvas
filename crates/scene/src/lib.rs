@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 
 use animation::{Point, Rect, Spring, nearest_anchor};
-use canvas_schema::{Canvas, NodeKind, Side as SchemaSide};
+use canvas_schema::{Canvas, NodeKind, Side as SchemaSide, ext};
 pub use commands::Clipboard;
 use history::Change;
 use link::{Anchor, Wire};
@@ -28,8 +28,44 @@ const HISTORY_LIMIT: usize = 64;
 const HANDLE_RADIUS: f64 = 9.0;
 const TAP_DISTANCE: f64 = 3.0;
 
-pub const NODE_HIDDEN_KEY: &str = "runeHidden";
-pub const GROUP_FOLDED_KEY: &str = "runeGroupFolded";
+pub const NODE_HIDDEN_KEY: &str = ext::RUNE_HIDDEN;
+pub const GROUP_FOLDED_KEY: &str = ext::RUNE_GROUP_FOLDED;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MarqueeMode {
+    #[default]
+    Contain,
+    Intersect,
+    Direction,
+}
+
+impl MarqueeMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Contain => Self::Intersect,
+            Self::Intersect => Self::Direction,
+            Self::Direction => Self::Contain,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Contain => "完全包围",
+            Self::Intersect => "触碰相交",
+            Self::Direction => "按方向",
+        }
+    }
+
+    /// 结合拖框水平方向与 Alt 临时反转标志，判定本次框选是否按相交命中。
+    pub fn effective_intersect(self, drag_dx: f64, invert: bool) -> bool {
+        let base = match self {
+            Self::Contain => false,
+            Self::Intersect => true,
+            Self::Direction => drag_dx < 0.0,
+        };
+        base ^ invert
+    }
+}
 
 type Selection = BTreeSet<usize>;
 type Tracks<K> = HashMap<K, Spring>;
@@ -53,7 +89,11 @@ fn step<K>(tracks: &mut Tracks<K>, dt: f64) -> bool {
 
 enum Action {
     Transform(Transform),
-    Marquee { area: Option<Rect>, additive: bool },
+    Marquee {
+        area: Option<Rect>,
+        additive: bool,
+        intersect: bool,
+    },
     Wire(Wire),
     Press,
 }
@@ -63,6 +103,9 @@ struct Gesture {
     before: Selection,
     before_edge: Option<usize>,
     bypass_snap: bool,
+    axis_lock: bool,
+    keep_aspect: bool,
+    marquee_invert: bool,
     toggle_on_click: Option<usize>,
     action: Action,
 }
@@ -77,6 +120,7 @@ pub struct Scene {
     /// 可直接修改文字、颜色等内容。新增节点用 add；替换文档时重新构造 Scene。
     pub canvas: Canvas,
     pub snap: SnapSettings,
+    pub marquee_mode: MarqueeMode,
     indices: HashMap<String, usize>,
     selection: Selection,
     hovered: Option<usize>,
@@ -243,7 +287,7 @@ impl Scene {
             })
             .collect();
         // 先按外层（面积更大）处理，再允许内层群组保留嵌套父链
-        folded_groups.sort_by(|a, b| b.1.cmp(&a.1));
+        folded_groups.sort_by_key(|a| std::cmp::Reverse(a.1));
         self.parents.clear();
         self.parents.resize(nodes.len(), None);
         if animate {
@@ -307,7 +351,7 @@ impl Scene {
         self.canvas
             .nodes()
             .get(index)
-            .is_some_and(|n| n.extra.get("collapsed").and_then(|v| v.as_bool()) == Some(true))
+            .is_some_and(|n| ext::get_bool(&n.extra, ext::NODE_COLLAPSED))
     }
 
     pub fn mindmap_hidden_count(&self, index: usize) -> usize {
@@ -318,7 +362,7 @@ impl Scene {
         self.mm_sides.get(&index).map_or(&[], Vec::as_slice)
     }
 
-    /// 根据 JSON Canvas 节点扩展字段 `collapsed: true` 构建无环森林，同步脑图子树折叠映射。
+    /// 复用 `canvas_kit::mindmap::Forest` 无环森林，同步脑图子树折叠映射与挂件方向。
     pub fn sync_mindmap_folds(&mut self) {
         self.mm_hidden.clear();
         self.mm_counts.clear();
@@ -328,73 +372,22 @@ impl Scene {
         if n_len == 0 {
             return;
         }
-        let mut outgoing: Vec<Vec<(usize, Option<SchemaSide>)>> = vec![Vec::new(); n_len];
-        let mut incoming_non_group: Vec<Vec<(usize, bool)>> = vec![Vec::new(); n_len];
-        for e in self.canvas.edges() {
-            if e.from_node == e.to_node {
-                continue;
-            }
-            let (Some(&a), Some(&b)) =
-                (self.indices.get(&e.from_node), self.indices.get(&e.to_node))
-            else {
-                continue;
-            };
-            outgoing[a].push((b, e.from_side));
-            if !matches!(nodes[a].kind, NodeKind::Group { .. }) {
-                incoming_non_group[b].push((a, e.from_side.is_some() && e.to_side.is_some()));
-            }
-        }
-        // 构建无环生成森林
-        let mut visited = vec![false; n_len];
-        let mut parent: Vec<Option<usize>> = vec![None; n_len];
-        let mut children: Vec<Vec<(usize, Option<SchemaSide>)>> = vec![Vec::new(); n_len];
-        let bfs = |root: usize,
-                   visited: &mut [bool],
-                   parent: &mut [Option<usize>],
-                   children: &mut [Vec<(usize, Option<SchemaSide>)>]| {
-            if visited[root] {
-                return;
-            }
-            visited[root] = true;
-            let mut q = VecDeque::from([root]);
-            while let Some(u) = q.pop_front() {
-                for &(v, side) in &outgoing[u] {
-                    if visited[v] || matches!(nodes[v].kind, NodeKind::Group { .. }) {
-                        continue;
-                    }
-                    visited[v] = true;
-                    parent[v] = Some(u);
-                    children[u].push((v, side));
-                    q.push_back(v);
-                }
-            }
-        };
-        for (i, node) in nodes.iter().enumerate() {
-            if !matches!(node.kind, NodeKind::Group { .. }) && incoming_non_group[i].is_empty() {
-                bfs(i, &mut visited, &mut parent, &mut children);
-            }
-        }
-        let mut rem: Vec<usize> = (0..n_len)
-            .filter(|&i| !visited[i] && !matches!(nodes[i].kind, NodeKind::Group { .. }))
-            .collect();
-        rem.sort_by(|&a, &b| {
-            let ad = incoming_non_group[a].iter().any(|&(_, d)| d);
-            let bd = incoming_non_group[b].iter().any(|&(_, d)| d);
-            ad.cmp(&bd)
-                .then_with(|| nodes[a].x.cmp(&nodes[b].x))
-                .then_with(|| nodes[a].y.cmp(&nodes[b].y))
-        });
-        for i in rem {
-            bfs(i, &mut visited, &mut parent, &mut children);
-        }
+        let edges = self.canvas.edges();
+        let forest = canvas_kit::mindmap::Forest::build(&self.canvas);
 
-        for (i, kids) in children.iter().enumerate() {
-            if kids.is_empty() || matches!(nodes[i].kind, NodeKind::Group { .. }) {
+        for (i, child_edges) in forest.children.iter().enumerate() {
+            if child_edges.is_empty() || matches!(nodes[i].kind, NodeKind::Group { .. }) {
                 continue;
             }
             let mut sides = Vec::new();
-            for &(child, explicit) in kids {
-                let side = explicit.unwrap_or_else(|| {
+            for &ei in child_edges {
+                let Some(edge) = edges.get(ei) else {
+                    continue;
+                };
+                let Some(&child) = forest.by_id.get(&edge.to_node) else {
+                    continue;
+                };
+                let side = edge.from_side.unwrap_or_else(|| {
                     let dx = (nodes[child].x + nodes[child].width / 2)
                         - (nodes[i].x + nodes[i].width / 2);
                     let dy = (nodes[child].y + nodes[child].height / 2)
@@ -423,23 +416,25 @@ impl Scene {
         for i in 0..n_len {
             if matches!(nodes[i].kind, NodeKind::Group { .. })
                 || !self.mindmap_collapsed(i)
-                || children[i].is_empty()
+                || forest.children[i].is_empty()
             {
                 continue;
             }
-            let mut desc = HashSet::new();
-            let mut stack: Vec<usize> = children[i].iter().map(|&(c, _)| c).collect();
-            while let Some(u) = stack.pop() {
-                if desc.insert(u) {
-                    for &(c, _) in &children[u] {
-                        stack.push(c);
-                    }
-                }
+            let sub = forest.subtree(&self.canvas, i);
+            let desc_count = sub.len().saturating_sub(1);
+            if desc_count == 0 {
+                continue;
             }
-            self.mm_counts.insert(i, desc.len());
+            self.mm_counts.insert(i, desc_count);
             let mut depth = 0usize;
             let mut cur = i;
-            while let Some(p) = parent[cur] {
+            while let Some(&pei) = forest.parent_edge.get(&cur) {
+                let Some(p) = edges
+                    .get(pei)
+                    .and_then(|e| forest.by_id.get(&e.from_node).copied())
+                else {
+                    break;
+                };
                 depth += 1;
                 cur = p;
             }
@@ -447,11 +442,9 @@ impl Scene {
         }
         folded.sort_by_key(|&(depth, _)| depth);
         for (_, ancestor) in folded {
-            let mut stack: Vec<usize> = children[ancestor].iter().map(|&(c, _)| c).collect();
-            while let Some(u) = stack.pop() {
-                self.mm_hidden.entry(u).or_insert(ancestor);
-                for &(c, _) in &children[u] {
-                    stack.push(c);
+            for u in forest.subtree(&self.canvas, ancestor) {
+                if u != ancestor {
+                    self.mm_hidden.entry(u).or_insert(ancestor);
                 }
             }
         }
@@ -633,6 +626,13 @@ impl Scene {
         }
     }
 
+    pub fn marquee_intersect(&self) -> bool {
+        match self.action() {
+            Some(Action::Marquee { intersect, .. }) => *intersect,
+            _ => false,
+        }
+    }
+
     /// 参考线均为世界坐标。竖线固定 x，横线固定 y，末两项为另一轴上的起终点。
     pub fn guides(&self) -> impl Iterator<Item = (bool, f64, f64, f64)> + '_ {
         self.guides_detailed()
@@ -655,8 +655,29 @@ impl Scene {
         }
     }
 
+    /// 更新当前拖拽手势的实时修饰键意图（绕过吸附、平移正交锁定、缩放等比锁定、框选相交反转）。
+    pub fn set_drag_modifiers(
+        &mut self,
+        bypass_snap: bool,
+        axis_lock: bool,
+        keep_aspect: bool,
+        marquee_invert: bool,
+    ) {
+        if let Some(drag) = &mut self.gesture {
+            drag.bypass_snap = bypass_snap;
+            drag.axis_lock = axis_lock;
+            drag.keep_aspect = keep_aspect;
+            drag.marquee_invert = marquee_invert;
+        }
+    }
+
     /// 调用方处理相机平移。这里的坐标都是世界坐标，交互半径按屏幕点计算。
     pub fn down(&mut self, at: Point, zoom: f64, shift: bool) {
+        self.down_with_mods(at, zoom, shift, shift);
+    }
+
+    /// 区分累加多选（Shift/Ctrl）与端口重连（仅 Shift && !Ctrl），避免 Ctrl+拖端口误重连。
+    pub fn down_with_mods(&mut self, at: Point, zoom: f64, additive: bool, reconnect: bool) {
         self.cancel();
         if !at.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
             return;
@@ -667,7 +688,7 @@ impl Scene {
         let mut toggle_on_click = None;
         let action = match (self.handle(at, zoom), hit) {
             (Some(Handle::Corner(i)), _) => Action::Transform(Transform::new(self, i, true)),
-            (Some(Handle::Port(pin)), _) => Action::Wire(Wire::new(self, pin, at, shift)),
+            (Some(Handle::Port(pin)), _) => Action::Wire(Wire::new(self, pin, at, reconnect)),
             (None, node)
                 if node.is_none_or(|i| {
                     matches!(self.canvas.nodes()[i].kind, NodeKind::Group { .. })
@@ -677,13 +698,13 @@ impl Scene {
                 Action::Press
             }
             (None, node) => match node {
-                Some(i) if shift && self.selected(i) => {
-                    // 延后到松手未发生拖动时再反选，确保已选节点同样可直接 Shift/Ctrl 拖动断线或自动连线。
+                Some(i) if additive && self.selected(i) => {
+                    // 延后到松手未发生拖动时再反选，确保已选节点同样可直接 Shift/Ctrl 拖动。
                     toggle_on_click = Some(i);
                     Action::Transform(Transform::new(self, i, false))
                 }
                 Some(i) => {
-                    if shift {
+                    if additive {
                         let mut next = before.clone();
                         next.insert(i);
                         self.set_selection(next);
@@ -693,12 +714,13 @@ impl Scene {
                     Action::Transform(Transform::new(self, i, false))
                 }
                 None => {
-                    if !shift {
+                    if !additive {
                         self.clear_selection();
                     }
                     Action::Marquee {
                         area: None,
-                        additive: shift,
+                        additive,
+                        intersect: self.marquee_mode.effective_intersect(0.0, false),
                     }
                 }
             },
@@ -708,6 +730,9 @@ impl Scene {
             before,
             before_edge,
             bypass_snap: false,
+            axis_lock: false,
+            keep_aspect: false,
+            marquee_invert: false,
             toggle_on_click,
             action,
         });
@@ -730,9 +755,18 @@ impl Scene {
                     if moved { delta } else { Point::ZERO },
                     zoom,
                     settings,
+                    drag.axis_lock,
+                    drag.keep_aspect,
                 );
             }
-            Action::Marquee { area, additive } => {
+            Action::Marquee {
+                area,
+                additive,
+                intersect,
+            } => {
+                *intersect = self
+                    .marquee_mode
+                    .effective_intersect(delta.x, drag.marquee_invert);
                 *area = moved.then(|| Rect::new(drag.origin.x, drag.origin.y, delta.x, delta.y));
                 let mut next = if *additive {
                     drag.before.clone()
@@ -740,11 +774,18 @@ impl Scene {
                     Selection::new()
                 };
                 if let Some(rect) = area {
-                    next.extend(
-                        (0..self.canvas.nodes().len()).filter(|&i| {
-                            !self.hidden(i) && rect.contains_rect(self.visual_bounds(i))
-                        }),
-                    );
+                    let hit_intersect = *intersect;
+                    next.extend((0..self.canvas.nodes().len()).filter(|&i| {
+                        if self.hidden(i) {
+                            return false;
+                        }
+                        let b = self.visual_bounds(i);
+                        if hit_intersect {
+                            rect.intersects(b)
+                        } else {
+                            rect.contains_rect(b)
+                        }
+                    }));
                 }
                 self.set_selection(next);
             }

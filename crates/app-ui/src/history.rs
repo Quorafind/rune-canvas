@@ -293,9 +293,9 @@ pub fn format_relative_time(saved_at: u64) -> String {
 fn default_root() -> PathBuf {
     #[cfg(test)]
     {
-        return std::env::temp_dir()
+        std::env::temp_dir()
             .join("rune-canvas-test-history")
-            .join(format!("pid-{}", std::process::id()));
+            .join(format!("pid-{}", std::process::id()))
     }
     #[cfg(not(test))]
     {

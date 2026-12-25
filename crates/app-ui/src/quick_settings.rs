@@ -13,12 +13,10 @@ pub(super) fn button(s: &State, ui: Layout) -> El {
     ui.cell("settings", "快捷设置", Some(s.settings_open))
         .expanded(s.settings_open)
         .on_press(|s: &mut State| {
-            s.palette_open = false;
-            s.arrange_open = false;
-            s.menu_open = false;
-            s.history_open = false;
-            s.help = false;
-            s.settings_open = !s.settings_open;
+            let next = !s.settings_open;
+            s.close_popovers();
+            s.backlinks.close();
+            s.settings_open = next;
         })
         .child(icon(&icons::SETTINGS, 19.).color(if s.settings_open {
             Color::WHITE
@@ -211,6 +209,7 @@ fn theme_picker(s: &State, inner_w: f32, tight: bool, compact: bool, th: &ThemeC
     grid
 }
 
+#[allow(clippy::too_many_arguments)]
 fn toggle(
     key: &'static str,
     title: &'static str,
@@ -351,6 +350,7 @@ fn reset(s: &mut State) {
     s.mindmap = Default::default();
     s.cancel_auto_save();
     s.scene.snap = scene::SnapSettings::default();
+    s.scene.marquee_mode = scene::MarqueeMode::default();
 }
 
 fn header(height: f32, th: &ThemeColors) -> El {
@@ -411,13 +411,14 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
     let room = h - top - ui.margin - ui.height() - 8.;
     let tight = room < 470.;
     let compact = room < 640.;
-    let (pad, gap, line, heading) = if tight {
-        (6., 1.5, 18.5, 20.)
+    let (pad, gap, line, heading): (f32, f32, f32, f32) = if tight {
+        (5., 1.0, 17.0, 19.)
     } else if compact {
-        (8., 2., 21., 22.)
+        (8., 2., 20., 22.)
     } else {
         (12., 4., 26., 26.)
     };
+    let pill_h = (line - 2.).clamp(15., 20.);
     let snap = &s.scene.snap;
     col()
         .key("quick-settings")
@@ -459,13 +460,52 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
         .child(toggle(
             "settings-mindmap-mode",
             "脑图模式",
-            "显示脑图方向控制栏与紧凑卡片尺寸（Alt+M；脑图快捷键始终直通）",
+            "开启后 Enter 建兄弟/子节点、Ctrl+Shift+方向建子节点并默认携带子树移动（Alt+M）",
             &icons::MINDMAP,
             s.mindmap_config().enabled,
             line,
             th,
             |s| s.mindmap_toggle_mode(),
         ))
+        .child(
+            row()
+                .key("settings-marquee-mode")
+                .role("button")
+                .focusable(true)
+                .label("框选方式")
+                .help("点击循环切换：完全包围 / 触碰相交 / 按方向（框选途中按住 Alt 可临时反转）")
+                .w_full()
+                .h(line)
+                .px(5.)
+                .items_center()
+                .gap(10.)
+                .radius(7.)
+                .hover(th.paper())
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| {
+                    s.scene.marquee_mode = s.scene.marquee_mode.next();
+                })
+                .child(icon(&icons::SELECT, 16.).color(th.accent()))
+                .child(
+                    text("框选方式")
+                        .font(TextStyle::new(13., 500.))
+                        .color(th.ink())
+                        .grow(1.),
+                )
+                .child(
+                    el().h(pill_h)
+                        .px(8.)
+                        .radius(6.)
+                        .fill(th.paper())
+                        .border(1., th.line())
+                        .center()
+                        .child(
+                            text(s.scene.marquee_mode.label())
+                                .font(TextStyle::new(11.5, 560.))
+                                .color(th.accent()),
+                        ),
+                ),
+        )
         .child(
             row()
                 .key("settings-edit-enter-mode")
@@ -490,7 +530,7 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
                         .grow(1.),
                 )
                 .child(
-                    el().h(20.)
+                    el().h(pill_h)
                         .px(8.)
                         .radius(6.)
                         .fill(th.paper())

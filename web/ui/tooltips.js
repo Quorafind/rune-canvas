@@ -1,5 +1,7 @@
-const controls = 'button,[role="button"],[role="switch"],[data-action],input[aria-label],input[title],[data-fold],.rc-knob,.rc-resize'
-const shortcut = /^(?:(?:Ctrl|Control|Shift|Alt|Meta|Cmd|⌘)\+)*(?:[A-Z0-9?+\-←↑→↓]|F\d{1,2}|Enter|Escape|Esc|Space|Delete|Backspace)$/i
+import { detectMac, formatShortcut } from '../input/modifiers.js'
+
+const controls = 'button,[role="button"],[role="switch"],[data-action],input[aria-label],input[title],[data-fold],[data-mm-collapse],.rc-knob,.rc-resize'
+const shortcut = /^(?:(?:Ctrl|Control|Shift|Alt|Meta|Cmd|⌘|⌥|⇧)\+)*(?:[A-Z0-9?+/←↑→↓-]|F\d{1,2}|Enter|Escape|Esc|Space|Delete|Backspace|Tab)(?:\/[A-Z0-9?+-]+)*$/i
 const clamp = (n, min, max) => Math.min(Math.max(n, min), Math.max(min, max))
 let serial = 0
 
@@ -7,7 +9,7 @@ function readTitle(el) {
   return el.getAttribute?.('title') || (typeof el.title === 'string' ? el.title : '')
 }
 
-function description(el, saved) {
+function description(el, saved, isMac = false) {
   const label = el.getAttribute('aria-label') || saved?.label
   let name = readTitle(el) || saved?.title || label || ''
   if (el.matches?.('[data-fold]')) name = '折叠或展开分组'
@@ -24,13 +26,13 @@ function description(el, saved) {
     name = split[1]
     key = split[2]
   }
-  key = key && shortcut.test(key) ? key.replace(/^Control\+/, 'Ctrl+') : ''
+  key = key && shortcut.test(key) ? formatShortcut(key, isMac) : ''
   return {name, key, extra:label && !label.includes(name)}
 }
 
 // 浏览器会沿祖先链查找 title。Obsidian 还会读取 aria-label，悬停时用同名
 // aria-labelledby 暂代，朗读名称保持不变。离开时只恢复未被业务代码改写的属性。
-function guardLabels(root, obsidian) {
+function guardLabels(root, obsidian, isMac = false) {
   const saved = new Map()
   function mask(node) {
     const title = readTitle(node)
@@ -58,7 +60,7 @@ function guardLabels(root, obsidian) {
     }
   }
   return {
-    read: el => description(el, saved.get(el)),
+    read: el => description(el, saved.get(el), isMac),
     cover(target) {
       for (let el = target; el && el !== root; el = el.parentElement) mask(el)
     },
@@ -122,7 +124,8 @@ export function installTooltips(root, signal) {
   const schedule = win.setTimeout?.bind(win) ?? setTimeout
   const cancel = win.clearTimeout?.bind(win) ?? clearTimeout
   const obsidian = typeof root.setCssStyles === 'function' || !!root.closest?.('.workspace-leaf')
-  const labels = guardLabels(root, obsidian)
+  const isMac = detectMac(win)
+  const labels = guardLabels(root, obsidian, isMac)
   const tip = doc.createElement('div')
   tip.className = 'rc-tooltip'
   tip.id = 'rc-tooltip-' + ++serial

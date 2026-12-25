@@ -1,4 +1,5 @@
 import { ItemView, Menu, Notice } from "obsidian";
+import { buildFolderDropMenu, categorizeFiles, collectFolderFiles, isVaultFolder } from "./drop-menu.js";
 import { canInsert, isBoard, safePath } from "./vault.js";
 
 const RUNE = "rune-canvas";
@@ -97,6 +98,10 @@ export function populateMenu(menu, items, section = null) {
 // 只为 Rune 自己的画布创建新菜单。宿主已有的菜单走 installCanvasMenus 追加入口。
 export function showCanvasMenu(app, event, items, onClose) {
   const menu = new Menu();
+  if (typeof menu?.addItem !== "function") {
+    onClose?.();
+    return null;
+  }
   if (populateMenu(menu, items)) {
     event?.preventDefault?.();
     if (typeof onClose === "function") menu.onHide?.(onClose);
@@ -183,6 +188,34 @@ export function installCanvasMenus(plugin) {
     if (leaf?.view?.getViewType?.() === RUNE &&
         ["tab-header", "more-options", "sidebar-context-menu"].includes(source)) return;
     const target = current();
+    if (isVaultFolder(file) && target) {
+      if (!menu?.addItem || registered.has(menu)) return;
+      const currentFile = target.document?.source?.file ?? null;
+      const folderMenu = buildFolderDropMenu(
+        {
+          folders: [file],
+          direct: categorizeFiles(collectFolderFiles([file], app, { recursive: false, excludeFile: currentFile }), app),
+          recursive: categorizeFiles(collectFolderFiles([file], app, { recursive: true, excludeFile: currentFile }), app),
+          defaultGroupMode: plugin.preferences?.dropGroupMode ?? "folder",
+        },
+        (chosen, opts) => {
+          if (current() !== target || !chosen.length) return;
+          const attachments = chosen.map((f) => ({ file: f.path }));
+          target.studio.insertFiles(attachments, undefined, undefined, undefined, {
+            sourceKind: "folder",
+            ...opts,
+          });
+        },
+      );
+      if (folderMenu.empty) return;
+      registered.add(menu);
+      populateMenu(menu, [{
+        title: "插入文件夹到当前画布",
+        icon: "folder-open",
+        submenu: folderMenu.items,
+      }], "action");
+      return;
+    }
     if (isBoard(file, app)) {
       const canEmbedSubcanvas = Boolean(
         target &&

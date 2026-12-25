@@ -2,13 +2,13 @@
 //! 使用 `runeFolded` + `runeExpandedHeight` 扩展字段，与脑图子树折叠 `collapsed` 严格正交。
 use std::collections::HashSet;
 
-use canvas_schema::{Canvas, Node, NodeKind};
+use canvas_schema::{Canvas, Node, NodeKind, ext};
 use serde_json::Value;
 
 pub const FOLDED_HEIGHT: i64 = 44;
 
 pub fn is_card_folded(node: &Node) -> bool {
-    node.extra.get("runeFolded").and_then(Value::as_bool) == Some(true)
+    ext::get_bool(&node.extra, ext::RUNE_FOLDED)
 }
 
 pub fn card_title(node: &Node) -> String {
@@ -98,18 +98,15 @@ pub fn fold_cards(
         }
         if fold {
             let prev_h = node.height.max(FOLDED_HEIGHT);
-            node.extra.insert("runeFolded".into(), Value::Bool(true));
-            node.extra
-                .insert("runeExpandedHeight".into(), Value::from(prev_h));
+            ext::set_bool(&mut node.extra, ext::RUNE_FOLDED, true);
+            ext::write_expanded_height(&mut node.extra, Some(prev_h));
             node.height = FOLDED_HEIGHT;
         } else {
-            let restore = node
-                .extra
-                .remove("runeExpandedHeight")
-                .and_then(|v| v.as_i64())
+            let restore = ext::read_expanded_height(&node.extra)
                 .filter(|&h| h >= FOLDED_HEIGHT)
                 .unwrap_or(180);
-            node.extra.remove("runeFolded");
+            ext::write_expanded_height(&mut node.extra, None);
+            ext::set_bool(&mut node.extra, ext::RUNE_FOLDED, false);
             node.height = restore;
             expanded_ids.insert(node.id.clone());
         }

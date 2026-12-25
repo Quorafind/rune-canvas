@@ -31,47 +31,51 @@ pub fn extract_markdown_links(markdown: &str) -> Vec<String> {
     let mut i = 0usize;
     while i < bytes.len() {
         // [[target|alias]] 或 [[target#heading]]
-        if i + 1 < bytes.len() && bytes[i] == b'[' && bytes[i + 1] == b'[' {
-            if let Some(end_rel) = markdown[i + 2..].find("]]") {
-                let raw = &markdown[i + 2..i + 2 + end_rel];
-                let target = raw
-                    .split('|')
-                    .next()
-                    .unwrap_or("")
-                    .split('#')
-                    .next()
-                    .unwrap_or("")
-                    .trim();
+        if i + 1 < bytes.len()
+            && bytes[i] == b'['
+            && bytes[i + 1] == b'['
+            && let Some(end_rel) = markdown[i + 2..].find("]]")
+        {
+            let raw = &markdown[i + 2..i + 2 + end_rel];
+            let target = raw
+                .split('|')
+                .next()
+                .unwrap_or("")
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !target.is_empty() && !target.contains('\n') {
+                out.push(target.to_owned());
+            }
+            i += 4 + end_rel;
+            continue;
+        }
+        // [label](path.md)
+        if bytes[i] == b']'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'('
+            && let Some(end_rel) = markdown[i + 2..].find(')')
+        {
+            let raw = markdown[i + 2..i + 2 + end_rel].trim();
+            if !raw.starts_with("http://")
+                && !raw.starts_with("https://")
+                && !raw.starts_with('#')
+            {
+                let target = raw.split('#').next().unwrap_or("").trim();
                 if !target.is_empty() && !target.contains('\n') {
                     out.push(target.to_owned());
                 }
-                i += 4 + end_rel;
-                continue;
             }
-        }
-        // [label](path.md)
-        if bytes[i] == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
-            if let Some(end_rel) = markdown[i + 2..].find(')') {
-                let raw = markdown[i + 2..i + 2 + end_rel].trim();
-                if !raw.starts_with("http://")
-                    && !raw.starts_with("https://")
-                    && !raw.starts_with('#')
-                {
-                    let target = raw.split('#').next().unwrap_or("").trim();
-                    if !target.is_empty() && !target.contains('\n') {
-                        out.push(target.to_owned());
-                    }
-                }
-                i += 3 + end_rel;
-                continue;
-            }
+            i += 3 + end_rel;
+            continue;
         }
         i += 1;
     }
     out
 }
 
-fn normalize_note_key(path: &str) -> String {
+pub(crate) fn normalize_note_key(path: &str) -> String {
     let cleaned = path.trim().replace('\\', "/");
     let stripped = cleaned.trim_start_matches("./");
     stripped
@@ -81,9 +85,39 @@ fn normalize_note_key(path: &str) -> String {
         .to_lowercase()
 }
 
-fn stem_key(path: &str) -> String {
+pub(crate) fn stem_key(path: &str) -> String {
     let norm = normalize_note_key(path);
     norm.rsplit('/').next().unwrap_or(&norm).to_owned()
+}
+
+pub(crate) fn build_resolved_stem_lookup<'a>(
+    resolved_links: &'a HashMap<String, Vec<String>>,
+) -> HashMap<String, Option<&'a [String]>> {
+    let mut map: HashMap<String, Option<&'a [String]>> = HashMap::new();
+    for (src, targets) in resolved_links {
+        let stem = stem_key(src);
+        map.entry(stem)
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(targets.as_slice()));
+    }
+    map
+}
+
+pub(crate) fn lookup_resolved_targets<'a>(
+    file: &str,
+    resolved_links: &'a HashMap<String, Vec<String>>,
+    stem_lookup: &HashMap<String, Option<&'a [String]>>,
+) -> Option<&'a [String]> {
+    if let Some(list) = resolved_links.get(file) {
+        return Some(list.as_slice());
+    }
+    let norm = normalize_note_key(file);
+    for (k, v) in resolved_links {
+        if normalize_note_key(k) == norm {
+            return Some(v.as_slice());
+        }
+    }
+    stem_lookup.get(&stem_key(file)).copied().flatten()
 }
 
 /// 扫描选中（或全部）节点间的双链关系（结合文本 `[[...]]` 与宿主提供的 `resolved_links`），
@@ -128,13 +162,16 @@ pub fn auto_link_nodes(
 
     let mut next = canvas.clone();
     let mut added = 0usize;
+    let resolved_stems = build_resolved_stem_lookup(resolved_links);
 
     for &from_idx in &pool_indices {
         let from_node = &canvas.nodes()[from_idx];
         let mut refs: Vec<String> = Vec::new();
         match &from_node.kind {
             NodeKind::File { file, .. } => {
-                if let Some(host_targets) = resolved_links.get(file) {
+                if let Some(host_targets) =
+                    lookup_resolved_targets(file, resolved_links, &resolved_stems)
+                {
                     refs.extend(host_targets.iter().cloned());
                 }
                 if let Some(body) = note_texts.get(file).or_else(|| note_texts.get(&from_node.id)) {

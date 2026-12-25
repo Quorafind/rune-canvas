@@ -10,6 +10,8 @@ use rune::{
 
 #[path = "arrange_panel.rs"]
 mod arrange_panel;
+#[path = "backlinks_panel.rs"]
+mod backlinks_panel;
 #[path = "history_panel.rs"]
 mod history_panel;
 #[path = "layers_panel.rs"]
@@ -234,6 +236,13 @@ fn history_island(s: &State, h: f32, ui: Layout) -> El {
             &icons::SEARCH,
             Some(s.search_open),
             Action::Search,
+        ))
+        .child(ui.button(
+            "backlinks",
+            "反向链接  Alt+B",
+            &icons::LINK,
+            Some(s.backlinks.open),
+            Action::Backlinks,
         ))
         .child(
             ui.cell("help", "操作指南  ?", None)
@@ -589,7 +598,7 @@ fn zoom(s: &State, w: f32, h: f32, ui: Layout) -> El {
                 .child(icon(&icons::MINUS, 18.).color(ink())),
         )
         .child(
-            ui.cell("one-to-one", "回到 100%", None)
+            ui.cell("one-to-one", "回到 100%  0", None)
                 .w(48.)
                 .on_press(|s: &mut State| {
                     s.camera.stop();
@@ -897,10 +906,9 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 )
                 .expanded(s.arrange_open)
                 .on_press(|s: &mut State| {
-                    s.palette_open = false;
-                    s.settings_open = false;
-                    s.history_open = false;
-                    s.arrange_open = !s.arrange_open;
+                    let next = !s.arrange_open;
+                    s.close_popovers();
+                    s.arrange_open = next;
                 })
                 .child(icon(&icons::ARRANGE, 19.).color(if s.arrange_open {
                     Color::WHITE
@@ -1314,25 +1322,22 @@ fn help(w: f32, h: f32, ui: Layout) -> El {
     for (label, shortcut) in [
         ("打开画布或添加媒体", "拖入文件 / Ctrl+O / Ctrl+I"),
         ("移动画布", "空格拖动 / 中键 / 右键"),
-        ("缩放 / 适合窗口", "滚轮或双指捏合 / F"),
-        ("框选 / 多选 / 编组", "拖动空白 / Shift 或 Ctrl 点选 / Ctrl+G"),
-        ("拖动自动连线 / 断开连线", "Ctrl+拖动连附近 / Shift+拖动断连线"),
-        ("排列 / 取消分组", "Ctrl+Shift+L / Ctrl+Shift+G"),
-        (
-            "四向对齐 / 水平或垂直等距",
-            "Ctrl+Shift+方向键 / Alt+H 或 V",
-        ),
-        ("钢笔 / 铅笔 / 荧光笔", "P / B / M"),
-        ("橡皮 / 整笔擦除", "E / 按住 Shift 擦除"),
-        ("颜色、笔宽和透明度", "C"),
-        ("矩形 / 椭圆 / 菱形", "R / O / D"),
-        ("箭头 / 直线 / 文本 / 新组", "A / L / T / G"),
-        ("连线 / 重连端点", "拖动节点边缘圆点 / Shift 拖动圆点"),
-        ("调整大小 / 编辑内容", "拖动右下角 / 双击 / 短按 Space"),
-        ("脑图：子节点 / 兄弟节点", "Tab / Enter（Shift+Enter 向上插）"),
-        ("脑图：浮动节点 / 方向子节点", "Ctrl+方向 / Ctrl+Shift+方向"),
-        ("脑图：导航 / 折叠子树 / 模式", "Alt+方向 / Ctrl+/ / Alt+M"),
-        ("撤销 / 重做 / 取消", "Ctrl+Z / Ctrl+Shift+Z / Esc"),
+        ("缩放 / 100% / 适合窗口", "滚轮或捏合 / 0 / F"),
+        ("框选 / 临时反转 / 多选", "拖动空白 / 途中 Alt / Shift 或 Ctrl 点选"),
+        ("正交移动 / 原地拖动复制", "Shift+拖动 / Alt+拖动（+Shift 正交）"),
+        ("拖动自动连线 / 断开连线", "Ctrl+拖动连附近 / Ctrl+Shift+拖动断连"),
+        ("跨子画布移入移出 / 禁吸附", "Ctrl+Alt+拖动（+Shift 复制 / 脑图单移）"),
+        ("剪切 / 复制 / 粘贴 / 副本", "Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+D"),
+        ("编组 / 取消分组 / 排列", "Ctrl+G / Ctrl+Shift+G / Ctrl+Shift+L"),
+        ("四向对齐 / 水平或垂直等距", "Ctrl+Shift+方向键 / Alt+H 或 V"),
+        ("钢笔 / 铅笔 / 荧光笔 / 橡皮", "P / B / M / E（Shift 整笔擦）"),
+        ("形状与颜色", "R / O / D / A / L / C（Shift 等比）"),
+        ("文本 / 分组 / 连线与重连", "T / G / 拖边缘圆点 / Shift 拖重连"),
+        ("调整大小 / 编辑 / 完成编辑", "拖右下角(Shift 等比) / Enter 或 F2 / Ctrl+Enter"),
+        ("脑图模式切换 / 折叠子树", "Alt+M / Ctrl+/"),
+        ("脑图：子节点 / 兄弟节点", "Tab / 脑图下 Enter（Shift+Enter 向上插）"),
+        ("脑图：浮动 / 方向子卡 / 导航", "Ctrl+方向 / 脑图 Ctrl+Shift+方向 / Alt+方向"),
+        ("撤销 / 重做 / 返回或取消", "Ctrl+Z / Ctrl+Shift+Z / Esc 或 Alt+←"),
         ("保存 / 另存为其他格式", "Ctrl+S / 左上角文档菜单"),
     ] {
         pane = pane.child(
@@ -1592,6 +1597,9 @@ pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
             root = root.child(layers_panel::view(s, (w, h), ui));
         } else {
             root = root.child(layers_panel::trigger(s, ui));
+        }
+        if s.backlinks.open {
+            root = root.child(backlinks_panel::view(s, (w, h), ui));
         }
         if w >= 1100. {
             root = root.child(status(s, h, ui));

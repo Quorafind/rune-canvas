@@ -24,7 +24,7 @@ function morzAliasPlugin() {
   const swaps = new Map([
     [file('web/diagrams.js'), file('morz/diagrams.js')],
     [file('web/pdf-loader.js'), file('morz/pdf-loader.js')],
-    [file('web/ui/rune-surface.js'), file('obsidian/rune-surface-stub.js')],
+    [file('web/ui/rune-surface.js'), file('web/host/rune-surface-stub.js')],
   ])
   return {
     name: 'morz-runtime-aliases',
@@ -164,16 +164,21 @@ export async function buildMorz() {
     throw new Error('Morz 插件样式不得包含 !important 或未知自定义标签选择器 mjx-*')
   }
 
+  const manifestPath = file('morz/manifest.json')
+  const existingManifest = await readFile(manifestPath, 'utf8')
   const manifestJson = JSON.stringify(morzManifest, null, 2) + '\n'
-  await Promise.all([
-    writeFile(file('morz/manifest.json'), manifestJson),
+  const tasks = [
     writeFile(resolve(distDir, 'main.js'), code),
     writeFile(resolve(distDir, 'styles.css'), styles),
     writeFile(resolve(distDir, 'manifest.json'), manifestJson),
     copyFile(file('morz/icon.svg'), resolve(distDir, 'icon.svg')),
     copyFile(file('README.md'), resolve(distDir, 'README.md')),
     copyFile(file('README.zh-CN.md'), resolve(distDir, 'README.zh-CN.md')),
-  ])
+  ]
+  if (existingManifest !== manifestJson) {
+    tasks.push(writeFile(manifestPath, manifestJson))
+  }
+  await Promise.all(tasks)
 
   console.log(`morz main.js ${bytes} bytes (${(bytes / 1024 / 1024).toFixed(2)} MiB)`)
   console.log(`morz styles.css ${Buffer.byteLength(styles)} bytes`)

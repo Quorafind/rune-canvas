@@ -8,6 +8,7 @@
 
 mod color;
 mod coordinates;
+pub mod ext;
 
 use std::collections::HashSet;
 

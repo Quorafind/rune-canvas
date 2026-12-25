@@ -317,13 +317,13 @@ test('关闭指针缩放后，滚轮和两指捏合都固定视口中心',()=>{
   check()
 })
 
-test('隐藏网格仍可按自定义间距移动和调整大小，Alt 和关掉吸附可自由拖动',()=>{
+test('隐藏网格仍可按自定义间距移动和调整大小，Ctrl+Alt 和关掉吸附可自由拖动',()=>{
   const {s,drag,fire}=scene()
   Object.assign(s.preferences,{gridVisible:false,gridSize:32,snapObjects:false})
   fire('pointerdown',40,40)
   fire('pointermove',106,74)
   assert.deepEqual([s.nodes[0].x,s.nodes[0].y],[64,32])
-  fire('pointermove',106,74,{},{altKey:true})
+  fire('pointermove',106,74,{},{ctrlKey:true,altKey:true})
   assert.deepEqual([s.nodes[0].x,s.nodes[0].y],[66,34])
   assert.equal(s.gesture.guides,null)
   fire('pointerup',106,74)
@@ -355,7 +355,7 @@ test('对象边缘优先于网格，辅助线开关与对象吸附互相独立',
   assert.equal(s.nodes[0].x,158)
   assert.equal(s.gesture.guides.x.delta,5)
   s.preferences.snapObjects=true
-  fire('pointerup',178,23,{},{altKey:true})
+  fire('pointerup',178,23,{},{ctrlKey:true,altKey:true})
   assert.deepEqual([s.nodes[0].x,s.nodes[0].y],[158,3])
 })
 
@@ -575,4 +575,100 @@ test('笔压、几何与擦除经过同一套 Rust WASM 几何内核',()=>{
   const restored=core.fromExcalidraw(out)
   assert.equal(restored.runeInk.length,2)
   assert.equal(restored.nodes.length,4)
+})
+
+test('四边与四角 8 方向缩放锚定对边，resizeMode 配置精确切换手柄渲染数量',()=>{
+  const {s,drag}=scene()
+  s.preferences.gridSnap=false
+  s.preferences.snapObjects=false
+  // 原节点 a: { x: 0, y: 0, width: 120, height: 80 }，右=120，下=80
+  // 1) 向左拖左边 w (-30px)：右边 120 不动，x=-30, width=150, height=80
+  drag([0,40],[-30,60],{resize:'a',resizeDir:'w'})
+  assert.deepEqual([s.nodes[0].x,s.nodes[0].y,s.nodes[0].width,s.nodes[0].height],[-30,0,150,80])
+  // 2) 向上拖上边 n (-20px)：底边 80 不动，y=-20, height=100, x=-30, width=150
+  drag([40,0],[90,-20],{resize:'a',resizeDir:'n'})
+  assert.deepEqual([s.nodes[0].x,s.nodes[0].y,s.nodes[0].width,s.nodes[0].height],[-30,-20,150,100])
+  // 3) 拖左上角 nw (+20, +15)：右下角 (120, 80) 锚定不动
+  drag([-30,-20],[-10,-5],{resize:'a',resizeDir:'nw'})
+  assert.deepEqual([s.nodes[0].x,s.nodes[0].y,s.nodes[0].width,s.nodes[0].height],[-10,-5,130,85])
+  // 4) 视图渲染：all 模式渲染 4 角 + 4 边热区，corner 模式只渲染 1 个右下角 se 手柄
+  const element=name=>({
+    ownerDocument:doc,name,children:[],attrs:{},dataset:{},classList:{toggle(){}},style:{setProperty(){}},
+    get firstElementChild(){return this.children[0]||null},
+    get nextElementSibling(){const list=this.parentNode.children;return list[list.indexOf(this)+1]||null},
+    setAttribute(k,v){this.attrs[k]=String(v)},
+    append(...items){for(const item of items){this.children.push(item);item.parentNode=this}},
+    appendChild(item){this.append(item)},
+    replaceChildren(...items){this.children=[];this.append(...items)}
+  })
+  const doc={createElement:element,createElementNS:(_,name)=>element(name),createDocumentFragment:()=>element('fragment')}
+  for(const node of s.nodes)Object.assign(node,{type:'link',url:'https://example.invalid'})
+  const view=createView(element('root'),s,{},core,{})
+  const all=node=>node.children.flatMap(child=>[child,...all(child)])
+  s.selected=new Set(['a'])
+  s.preferences.resizeMode='all'
+  view.draw()
+  const handlesAll=all(view.world).filter(el=>el.dataset.resize==='a')
+  assert.deepEqual(handlesAll.map(el=>el.dataset.resizeDir).sort(),['e','n','ne','nw','s','se','sw','w'])
+  s.preferences.resizeMode='corner'
+  view.draw()
+  const handlesCorner=all(view.world).filter(el=>el.dataset.resize==='a')
+  assert.deepEqual(handlesCorner.map(el=>el.dataset.resizeDir),['se'])
+})
+
+test('背景纹理切换同步 dataset.gridStyle、主副格尺寸与网格原点对齐偏移',()=>{
+  const {s}=scene()
+  const element=name=>({
+    ownerDocument:doc,name,children:[],attrs:{},dataset:{},classList:{toggle(){}},style:{setProperty(){}},
+    get firstElementChild(){return this.children[0]||null},
+    get nextElementSibling(){const list=this.parentNode.children;return list[list.indexOf(this)+1]||null},
+    setAttribute(k,v){this.attrs[k]=String(v)},
+    append(...items){for(const item of items){this.children.push(item);item.parentNode=this}},
+    appendChild(item){this.append(item)},
+    replaceChildren(...items){this.children=[];this.append(...items)}
+  })
+  const doc={createElement:element,createElementNS:(_,name)=>element(name),createDocumentFragment:()=>element('fragment')}
+  s.board.nodes=[]
+  const view=createView(element('root'),s,{},core,{})
+  s.camera={x:10,y:20,z:2}
+  s.preferences.gridSize=20
+  s.preferences.gridVisible=true
+
+  s.preferences.gridStyle='dots'
+  view.draw()
+  assert.equal(view.stage.dataset.gridStyle,'dots')
+  assert.equal(view.stage.style.backgroundImage,'')
+  assert.equal(view.stage.style.backgroundSize,'40px 40px')
+  assert.equal(view.stage.style.backgroundPosition,'-10px 0px')
+
+  s.preferences.gridStyle='cross'
+  view.draw()
+  assert.equal(view.stage.dataset.gridStyle,'cross')
+  assert.equal(view.stage.style.backgroundSize,'40px 40px')
+  assert.equal(view.stage.style.backgroundPosition,'-10px 0px')
+
+  s.preferences.gridStyle='lines'
+  view.draw()
+  assert.equal(view.stage.dataset.gridStyle,'lines')
+  assert.equal(view.stage.style.backgroundSize,'40px 40px')
+  assert.equal(view.stage.style.backgroundPosition,'10px 20px')
+
+  s.preferences.gridStyle='ruled'
+  view.draw()
+  assert.equal(view.stage.dataset.gridStyle,'ruled')
+  assert.equal(view.stage.style.backgroundSize,'40px 40px')
+  assert.equal(view.stage.style.backgroundPosition,'10px 20px')
+
+  s.preferences.gridStyle='blueprint'
+  view.draw()
+  assert.equal(view.stage.dataset.gridStyle,'blueprint')
+  assert.equal(view.stage.style.backgroundSize,'200px 200px, 200px 200px, 40px 40px, 40px 40px')
+  assert.equal(view.stage.style.backgroundPosition,'10px 20px')
+
+  s.preferences.gridVisible=false
+  view.draw()
+  assert.equal(view.stage.style.backgroundImage,'none')
+  s.preferences.gridVisible=true
+  view.draw()
+  assert.equal(view.stage.style.backgroundImage,'')
 })

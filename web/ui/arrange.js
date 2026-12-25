@@ -22,7 +22,8 @@ const modes = {
   circle:['环形','M10 2H14V6H10Z M10 18H14V22H10Z M2 10H6V14H2Z M18 10H22V14H18Z M7 5Q5 6 5 7 M17 5Q19 6 19 7 M5 17Q6 19 7 19 M17 19Q19 18 19 17'],
   'flow-right':['向右流程','M2 9H8V15H2Z M16 3H22V9H16Z M16 15H22V21H16Z M8 12H12V6H16M12 12V18H16'],
   'flow-down':['向下流程','M9 2H15V8H9Z M3 16H9V22H3Z M15 16H21V22H15Z M12 8V12H6V16 M12 12H18V16'],
-  fit:['适配组框','M3 9V3H9 M15 3H21V9 M3 15V21H9 M15 21H21V15 M7 7H17V17H7Z']
+  fit:['适配组框','M3 9V3H9 M15 3H21V9 M3 15V21H9 M15 21H21V15 M7 7H17V17H7Z'],
+  optimize:['优化布局','M12 3L13.9 8.1L19 10L13.9 11.9L12 17L10.1 11.9L5 10L10.1 8.1Z M19 15L19.8 17.2L22 18L19.8 18.8L19 21L18.2 18.8L16 18L18.2 17.2Z M5 3L5.6 4.4L7 5L5.6 5.6L5 7L4.4 5.6L3 5L4.4 4.4Z']
 }
 
 const orderLabels = [['visual','按位置'],['layer','按图层'],['reverse','反向']]
@@ -158,6 +159,9 @@ export function createArrangement(root, dispatch, close, {append, icon, svg}) {
     }
     apply.order=order
     order(options.order)
+    const optBtn=action(layout,'optimize','rc-ar-optimize')
+    optBtn.title='优化布局（自动避障并重排已有连线端口）'
+    append(optBtn,'rc-ar-hint','自动避障 · 重排连线','span')
     const grid=append(layout,'rc-ar-grid')
     for(const mode of ['row','column','grid','masonry','circle','flow-right','flow-down','fit'])action(grid,mode,'rc-ar-tile')
     const values=append(layout,'rc-ar-values')
@@ -181,11 +185,15 @@ export function createArrangement(root, dispatch, close, {append, icon, svg}) {
     }
     element.onkeydown=e=>{
       if(e.isComposing)return
-      if(e.key==='Escape'||(e.ctrlKey||e.metaKey)&&e.shiftKey&&e.key.toLowerCase()==='l'){
+      if(e.key==='Escape'){
         e.preventDefault()
+        e.stopPropagation()
         close(true)
+        return
       }
-      e.stopPropagation()
+      // 排列面板打开聚焦时，允许画布的对齐/分布/解组/撤销/保存组合键穿透到 studio 捕获层，
+      // 仅阻止普通单键冒泡干扰外部容器。
+      if(!e.ctrlKey&&!e.metaKey&&!e.altKey)e.stopPropagation()
     }
   }
 

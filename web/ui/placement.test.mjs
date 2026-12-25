@@ -4,6 +4,7 @@ import '../../tests/env.mjs'
 import assert from 'node:assert/strict'
 import { Camera, curve } from './geometry.js'
 import { chrome } from './chrome.js'
+import { documentMenuItems } from './menu-items.js'
 import { canvasMenuItems } from './menu-items.js'
 import { attachPlacement, placeSelection, selectionBounds, placeArrangement } from './placement.js'
 
@@ -180,7 +181,13 @@ function mountControls(settings) {
 }
 test('菜单派发公式、Mermaid、PDF 页面命令，选中可编辑的附件才展示编辑按钮',()=>{
   const {ui,find,calls}=mountControls()
-  for(const key of ['formula','mermaid','pdf'])find(key).onclick()
+  const docItems=documentMenuItems({},(key)=>calls.push([key]))
+  const insertSub=docItems.find(item=>item?.title==='插入')?.submenu||[]
+  for(const label of ['LaTeX 公式','Mermaid 图表','PDF 页面']){
+    const entry=insertSub.find(item=>item?.title===label)
+    assert.ok(entry,`插入子菜单应包含 ${label}`)
+    entry.run()
+  }
   assert.deepEqual(calls,[['formula'],['mermaid'],['pdf']])
   function editable(target) {
     ui.update({target,selection:1,selectedNodes:1,title:'测试',format:'canvas',zoom:1})
@@ -243,11 +250,11 @@ test('单组与多选可打开排列，普通单选、连线和编辑态隐藏�
   ui.destroy()
 })
 
-test('21 项排列命令携带完整参数，单组另有选择内容和解组入口',()=>{
+test('22 项排列命令携带完整参数，单组另有选择内容和解组入口',()=>{
   const {ui,find,update,calls}=mountControls()
   update({target:{id:'group',type:'group'},selectedGroups:1})
   const modes=['left','center-x','right','top','center-y','bottom','distribute-x','distribute-y','row','column',
-    'grid','masonry','circle','flow-right','flow-down','same-width','same-height','same-size','fit','justify-x','justify-y']
+    'grid','masonry','circle','flow-right','flow-down','same-width','same-height','same-size','fit','justify-x','justify-y','optimize']
   for(const mode of modes){
     find('arrange').onclick()
     const control=find('arrange-'+mode)

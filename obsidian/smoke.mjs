@@ -127,7 +127,7 @@ async function until(predicate) {
 mock.module("obsidian", () => ({
   PluginSettingTab:class { constructor(app, plugin){this.app=app;this.plugin=plugin;} },
   Setting:class {},
-  Plugin, TFile, ItemView, FuzzySuggestModal: Picker, Modal,
+  Plugin, TFile, ItemView, FileView: ItemView, FuzzySuggestModal: Picker, Modal,
   Menu:class {}, Component:class {},MarkdownRenderer:{},
   Notice: class { constructor(text) { messages.push(text); } },
   Scope: class {
@@ -720,15 +720,53 @@ async function verifyDrawingMarkdown() {
   await assert.rejects(mdView.openInExcalidraw(), /启用/);
   globalThis.ExcalidrawAutomate = { isExcalidrawFile: (value) => value === file };
   try {
+    const findModalBtn = (label) => {
+      const walk = (el) => {
+        if (el.tag === "button" && el.text === label) return el;
+        for (const c of el.children || []) {
+          const hit = walk(c);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      return walk(modal.contentEl);
+    };
+    // 1) 正在录音时弹出确认弹窗：点“取消”留在当前画布，点“放弃录音并打开”自动结束录音并继续
     mdView.studio.recording = true;
-    await assert.rejects(mdView.openInExcalidraw(), /录音/);
-    mdView.studio.recording = false;
+    modal = null;
+    const cancelTask = mdView.openInExcalidraw();
+    await until(() => Boolean(modal));
+    assert.match(modal.contentEl.children[0].text, /录音/);
+    findModalBtn("取消").onclick();
+    await cancelTask;
+    assert.equal(mdView.studio.recording, true);
+    assert.notEqual(workspace.active.getViewType(), "excalidraw");
+
+    // 点击“放弃录音并打开”自动结束录音、保存修改并直接打开 Excalidraw
     mdView.studio.dirty = true;
-    await assert.rejects(mdView.openInExcalidraw(), /保存/);
-    mdView.studio.dirty = false;
-    await mdView.openInExcalidraw();
+    board.nodes.find((node) => node.id === "Text0001").text = "自动保存后切换";
+    modal = null;
+    const confirmTask = mdView.openInExcalidraw();
+    await until(() => Boolean(modal));
+    findModalBtn("放弃录音并打开").onclick();
+    await confirmTask;
+    assert.equal(mdView.studio.recording, false);
+    assert.equal(mdView.studio.dirty, false);
+    assert(file.data.includes("自动保存后切换"));
     assert.equal(workspace.active.getViewType(), "excalidraw");
     assert.equal(workspace.active.getState().file, file.path);
+    assert.equal(plugin.getActivity(), null);
+
+    // 2) 未在录音且存在未保存改动时：不弹任何弹窗，直接自动保存并打开
+    workspace.active = mdView;
+    modal = null;
+    mdView.studio.dirty = true;
+    board.nodes.find((node) => node.id === "Text0001").text = "无录音直开保存";
+    await mdView.openInExcalidraw();
+    assert.equal(modal, null);
+    assert.equal(mdView.studio.dirty, false);
+    assert(file.data.includes("无录音直开保存"));
+    assert.equal(workspace.active.getViewType(), "excalidraw");
     assert.equal(plugin.getActivity(), null);
   } finally {
     delete globalThis.ExcalidrawAutomate;

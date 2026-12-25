@@ -123,10 +123,10 @@ fn resizing_uses_bottom_right_only_and_respects_minimum_size() {
         s.guides().collect::<Vec<_>>(),
         [(true, 143., 0., 233.), (false, 173., 0., 223.)]
     );
-    s.move_to(Point::new(23., 21.), 1.);
+    s.move_to(Point::new(12., 12.), 1.);
     assert!(s.guides().next().is_none());
     let node = &s.canvas.nodes()[0];
-    assert_eq!((node.width, node.height), (32, 32));
+    assert_eq!((node.width, node.height), (16, 16));
     s.cancel();
     assert_eq!(s.canvas.nodes()[0].width, 80);
 }

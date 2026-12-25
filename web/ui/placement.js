@@ -118,7 +118,7 @@ export function placeSelection(box, camera, viewport, size, obstacles = []) {
 export function placeArrangement(target, anchor, viewport, blockers = []) {
   if(!anchor)return null
   const {w,h}=viewport
-  const gap=8, idealWidth=316, idealHeight=492
+  const gap=8, idealWidth=316, idealHeight=535
   const available=w-2*gap
   if(available<=0||h<=2*gap)return null
   const obstacles=[anchor,...blockers]

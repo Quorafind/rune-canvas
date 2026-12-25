@@ -97,21 +97,31 @@ test("现代设置搜索与旧版渲染提供同样的控件，显示时不写�
     }
   }
   assert.equal(rows.filter((row) => row.heading).length, 6);
-  assert.equal(new Set(keys).size, 35);
+  assert.equal(new Set(keys).size, 45);
+  assert(keys.includes("gridStyle"));
+  assert(keys.includes("wheelMode"));
+  assert(keys.includes("resizeMode"));
+  assert(keys.includes("newNoteLocation"));
+  assert(keys.includes("deleteGroupContents"));
+  assert(keys.includes("dropArrangeMode"));
+  assert(keys.includes("dropGroupMode"));
+  assert(keys.includes("dropAutoLink"));
   assert(!keys.includes("confirmDiscard"));
   assert.equal(modern.rows.find((row) => row.name === "默认用 Rune Canvas 打开 .canvas 文件").control.value, false);
   assert.equal(modern.rows.find((row) => row.name === "关闭画布时自动保存").control.value, true);
   assert.deepEqual(modern.rows.map((row) => row.name), rows.filter((row) => !row.heading).map((row) => row.name));
   assert.match(modern.rows[0].desc, /临时设置优先/);
   assert.equal(modern.rows.find((row) => row.name === "网格间距").control.value, "160");
+  assert.equal(modern.rows.find((row) => row.name === "背景纹理样式").control.value, "dots");
   assert.equal(modern.rows.find((row) => row.name === "默认画布格式").control.value, "excalidraw.md");
   const themeCtrl = modern.rows.find((row) => row.name === "默认配色主题").control;
   assert.equal(themeCtrl.selectEl.classList.has("rc-settings-select"), true, "下拉控件应挂载限宽类名防止挤压左侧标签");
   assert.ok(Object.values(themeCtrl.options).every((label) => label.length <= 16), "配色下拉选项文案应保持精炼");
   assert.equal(modern.rows.find((row) => row.name === "框选节点方式").control.value, "contain");
+  assert.equal(modern.rows.find((row) => row.name === "卡片缩放手柄方式").control.value, "all");
   assert.match(modern.rows.find((row) => row.name === "保存方式").desc, /未命名.*恢复.*冲突.*录音/);
   tab.display();
-  assert.equal(rows.length, 42);
+  assert.equal(rows.length, 52);
   assert.equal(writes.length, 0);
 });
 
@@ -124,7 +134,9 @@ test("只有空闲保存启用等待时间，切换选项只写入变动字段",
   assert.equal(delay.disabled, false);
   await mode.change("blur");
   assert.equal(delay.disabled, true);
+  assert.equal(control("背景纹理样式").disabled, false);
   await control("显示网格").change(false);
+  assert.equal(control("背景纹理样式").disabled, true);
   assert.equal(control("吸附到网格").value, true);
   await control("排列顺序").change("reverse");
   await control("关闭画布时自动保存").change(false);
@@ -184,4 +196,45 @@ test("保存失败给出反馈并恢复原值，后续操作仍可保存", async
   plugin.updatePreferences = save;
   await control("显示网格").change(false);
   assert.deepEqual(writes, [{ gridVisible: false }]);
+});
+
+test("新建笔记存放位置与批量拖入设置联动正确", async () => {
+  const { control, input, writes } = create();
+  const loc = control("新建笔记存放位置");
+  const folder = control("新建笔记指定文件夹");
+  const sub = control("当前画布下的子文件夹名");
+
+  assert.equal(loc.value, "obsidian-default");
+  assert.equal(folder.disabled, true);
+  assert.equal(sub.disabled, true);
+
+  await loc.change("custom-folder");
+  assert.equal(folder.disabled, false);
+  assert.equal(sub.disabled, true);
+  assert.equal(await input("新建笔记指定文件夹", "/Notes\\Cards/"), "Notes/Cards");
+
+  await loc.change("canvas-subfolder");
+  assert.equal(folder.disabled, true);
+  assert.equal(sub.disabled, false);
+  assert.equal(await input("当前画布下的子文件夹名", "{canvas}/notes"), "{canvas}/notes");
+
+  assert.equal(control("删除分组时一并删除组内内容").value, true);
+  assert.equal(control("批量拖入默认排列").value, "grid");
+  assert.equal(control("批量拖入自动分组").value, "folder");
+  assert.equal(control("批量拖入自动按双链连接").value, true);
+  await control("删除分组时一并删除组内内容").change(false);
+  await control("批量拖入默认排列").change("flow-down");
+  await control("批量拖入自动分组").change("always");
+  await control("批量拖入自动按双链连接").change(false);
+
+  assert.deepEqual(writes, [
+    { newNoteLocation: "custom-folder" },
+    { newNoteFolder: "Notes/Cards" },
+    { newNoteLocation: "canvas-subfolder" },
+    { newNoteSubfolder: "{canvas}/notes" },
+    { deleteGroupContents: false },
+    { dropArrangeMode: "flow-down" },
+    { dropGroupMode: "always" },
+    { dropAutoLink: false },
+  ]);
 });

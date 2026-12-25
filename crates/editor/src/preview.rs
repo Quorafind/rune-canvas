@@ -618,7 +618,7 @@ fn render(source: &str) -> Vec<Line> {
                         lines[i].kind = LineKind::TableHeader;
                         lines[i].table_aligns = table_aligns.clone();
                         // 表头下一行在 GFM 中必为分隔行（| --- | --- |）
-                        if i + 1 <= table_end_line {
+                        if i < table_end_line {
                             lines[i + 1].kind = LineKind::TableDelimiter;
                             lines[i + 1].table_aligns = table_aligns.clone();
                         }
@@ -799,8 +799,7 @@ fn render(source: &str) -> Vec<Line> {
                     lines[first].kind = LineKind::MathBlock;
                     lines[first].push(content_range(source, range, &value), &value, style);
                 } else {
-                    for idx in first..=last {
-                        let line = &mut lines[idx];
+                    for (idx, line) in lines.iter_mut().enumerate().take(last + 1).skip(first) {
                         line.kind = LineKind::MathBlock;
                         let raw = line.raw(source);
                         if raw.trim() == "$$" {
@@ -867,37 +866,38 @@ fn push_obsidian_inlines(line: &mut Line, source: &str, mut range: Range<usize>,
 
     while i < len {
         // 1. Obsidian 注释 %%...%%（非光标行隐藏）
-        if bytes[i] == b'%' && bytes.get(i + 1) == Some(&b'%') {
-            if let Some(rel_end) = slice[i + 2..].find("%%") {
-                flush_plain(line, plain_start, i);
-                i = i + 2 + rel_end + 2;
-                plain_start = i;
-                continue;
-            }
+        if bytes[i] == b'%'
+            && bytes.get(i + 1) == Some(&b'%')
+            && let Some(rel_end) = slice[i + 2..].find("%%")
+        {
+            flush_plain(line, plain_start, i);
+            i = i + 2 + rel_end + 2;
+            plain_start = i;
+            continue;
         }
 
         // 2. Obsidian 高亮 ==...==
-        if bytes[i] == b'=' && bytes.get(i + 1) == Some(&b'=') {
-            if let Some(rel_end) = slice[i + 2..].find("==")
-                && rel_end > 0
-                && !slice[i + 2..i + 2 + rel_end].starts_with(' ')
-                && !slice[i + 2..i + 2 + rel_end].ends_with(' ')
-            {
-                flush_plain(line, plain_start, i);
-                let content_s = range.start + i + 2;
-                let content_e = content_s + rel_end;
-                line.push(
-                    content_s..content_e,
-                    &source[content_s..content_e],
-                    Style {
-                        highlight: true,
-                        ..base
-                    },
-                );
-                i = i + 2 + rel_end + 2;
-                plain_start = i;
-                continue;
-            }
+        if bytes[i] == b'='
+            && bytes.get(i + 1) == Some(&b'=')
+            && let Some(rel_end) = slice[i + 2..].find("==")
+            && rel_end > 0
+            && !slice[i + 2..i + 2 + rel_end].starts_with(' ')
+            && !slice[i + 2..i + 2 + rel_end].ends_with(' ')
+        {
+            flush_plain(line, plain_start, i);
+            let content_s = range.start + i + 2;
+            let content_e = content_s + rel_end;
+            line.push(
+                content_s..content_e,
+                &source[content_s..content_e],
+                Style {
+                    highlight: true,
+                    ..base
+                },
+            );
+            i = i + 2 + rel_end + 2;
+            plain_start = i;
+            continue;
         }
 
         // 3. Obsidian 双向链接 [[target|alias]] 与嵌入 ![[target|alias]]

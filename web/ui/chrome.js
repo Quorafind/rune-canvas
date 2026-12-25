@@ -1,5 +1,6 @@
 import { colorOf } from './geometry.js'
 import { delayCall, stopDelay } from '../timers.js'
+import { detectMac, formatShortcut } from '../input/modifiers.js'
 import { attachPlacement } from './placement.js'
 import { canArrange, createArrangement } from './arrange.js'
 import { quickSettings } from './quick-settings.js'
@@ -77,6 +78,7 @@ const glyphs = {
   'drag-out':'M15 3H21V9 M10 14L21 3 M18 13V19Q18 21 16 21H5Q3 21 3 19V8Q3 6 5 6H11',
   mindmap:'M4 12H9 M9 12C11 12 11 6 14 6H18 M9 12C11 12 11 18 14 18H18 M2.5 10.5A1.5 1.5 0 1 0 2.5 13.5A1.5 1.5 0 1 0 2.5 10.5 M19.5 4.5A1.5 1.5 0 1 0 19.5 7.5A1.5 1.5 0 1 0 19.5 4.5 M19.5 16.5A1.5 1.5 0 1 0 19.5 19.5A1.5 1.5 0 1 0 19.5 16.5',
   layers:'M12 2L2 7L12 12L22 7L12 2Z M2 12L12 17L22 12 M2 17L12 22L22 17',
+  backlinks:'M10 14L14 10 M8 12L6 14A4 4 0 0 0 12 18L14 16 M16 12L18 10A4 4 0 0 0 10 6L8 8',
   'eye-off':'M3 3L21 21 M10.6 10.6A2.5 2.5 0 0 0 13.4 13.4 M9.4 6.3A10.7 10.7 0 0 1 12 6C18.5 6 22 12 22 12A18 18 0 0 1 18.7 15.8 M6.6 8.3A17.7 17.7 0 0 0 2 12S5.5 18 12 18A10.4 10.4 0 0 0 15.3 17.4',
   sparkles:'M12 3L13.9 8.1L19 10L13.9 11.9L12 17L10.1 11.9L5 10L10.1 8.1Z M19 15L19.8 17.2L22 18L19.8 18.8L19 21L18.2 18.8L16 18L18.2 17.2Z M5 3L5.6 4.4L7 5L5.6 5.6L5 7L4.4 5.6L3 5L4.4 4.4Z',
   more:'M5 12h.5 M12 12h.5 M19 12h.5',
@@ -115,13 +117,14 @@ const labels = {
   search:'搜索画布 · Ctrl+F','color-brush':'连续刷色模式（单击或框选统一着色）',
   'card-fold':'折叠 / 展开卡片','fit-content':'贴合内容尺寸',
   undo:'撤销 · Ctrl+Z',redo:'重做 · Ctrl+Shift+Z',help:'操作指南 · ?',save:'保存 · Ctrl+S',palette:'颜色和笔触 · C',
-  plus:'放大',minus:'缩小',fit:'适合窗口 · F',one:'回到 100%',import:'插入附件 · Ctrl+I',pin:'切换置顶',record:'录音',
-  new:'新建画布',open:'打开画布',link:'添加链接',menu:'文档菜单',history:'历史记录',settings:'画布设置',duplicate:'复制所选 · Ctrl+D',delete:'删除所选',
+  plus:'放大 · +',minus:'缩小 · -',fit:'适合窗口 · F',one:'回到 100% · 0',import:'插入附件 · Ctrl+I',pin:'切换置顶',record:'录音',
+  new:'新建画布 · Ctrl+N',open:'打开画布 · Ctrl+O',link:'添加链接 · Ctrl+K',menu:'文档菜单',history:'历史记录',settings:'画布设置',duplicate:'复制所选 · Ctrl+D',delete:'删除所选 · Delete',
   edit:'编辑 · F2','drag-out':'拖出到编辑器或文件树（按住拖动，Shift 移动）',front:'置于顶层',back:'置于底层',start:'切换起点箭头',end:'切换终点箭头',
   'edge-shape-curve':'连线形状：曲线','edge-shape-straight':'连线形状：直线','edge-shape-elbow':'连线形状：折线','edge-shape-wavy':'连线形状：波浪线',
   'edge-dash':'切换连线线型（实线 / 虚线 / 点线）',
   'group-selection':'将所选对象组合 · Ctrl+G',ungroup:'取消组合 · Ctrl+Shift+G',
   layers:'图层与分层面板 · Alt+L','fold-group':'折叠 / 展开群组','hide-selection':'隐藏所选图层',
+  backlinks:'反向链接与关联卡片 · Alt+B',
   'ai-menu':'AI 助手','ai-cancel':'取消 AI 生成',
   close:'关闭',more:'更多操作',
 }
@@ -135,6 +138,8 @@ const drawBrushTools = ['pen','pencil','highlighter']
 
 export function chrome(root, dispatch, canPin, canPackage, settings, historyHooks, canReveal = false, extraObstacles = [], onDragOut = null, hasAi = false) {
   const doc = root.ownerDocument
+  const isMac = detectMac(doc?.defaultView)
+  const fmtKey = text => formatShortcut(text, isMac)
   const refs = new Map()
   const register = (k, el) => { el.dataset.action=k; refs.set(k,el); return el }
   const button = (parent,k,alias=k,title=labels[k],addClass='') => {
@@ -174,6 +179,10 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   // 1) 左上文档栏
   const docbar = panel('document','rc-glass')
   const trigger = button(docbar,'menu','',labels.menu,'rc-doc-trigger')
+  trigger.setAttribute('aria-haspopup','menu')
+  trigger.setAttribute('aria-expanded','false')
+  if (canPackage) trigger.dataset.canPackage = 'true'
+  if (canReveal) trigger.dataset.canReveal = 'true'
   const brand = append(trigger,'rc-brand')
   brand.append(icon(doc,'brand',23))
   const title = append(trigger,'rc-name')
@@ -189,6 +198,8 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   append(docbar,'rc-divider')
   const layersBtn = button(docbar,'layers','layers',labels.layers)
   layersBtn.setAttribute('aria-expanded','false')
+  const backlinksBtn = button(docbar,'backlinks','backlinks',labels.backlinks)
+  backlinksBtn.setAttribute('aria-expanded','false')
 
   // 2) 顶部居中：独立双态模式分段胶囊（画布 | 脑图），彻底与画笔工具分离
   const modeSwitch = panel('mode-switch','rc-glass')
@@ -224,7 +235,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   brushBanner.hidden = true
   brushBanner.append(icon(doc, 'brush', 15))
   append(brushBanner, 'rc-brush-banner-text', '连续刷色中 · 单击或框选着色 · 双击仍可编辑', 'span')
-  const brushExitBtn = button(brushBanner, 'brush-banner-exit', 'close', '退出连续刷色模式 (Esc)', 'rc-brush-banner-exit')
+  const brushExitBtn = button(brushBanner, 'brush-banner-exit', 'close', '退出连续刷色模式 · Esc', 'rc-brush-banner-exit')
   append(brushExitBtn, '', '退出', 'span')
 
   // 2.6) AI 生成流式进度条（仅当宿主注入 host.ai 时挂载，不影响 Obsidian / Web 端）
@@ -238,7 +249,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     aiBannerTitle = append(aiBanner, 'rc-ai-banner-title', '', 'span')
     aiBannerModel = append(aiBanner, 'rc-ai-banner-model', '', 'span')
     aiBannerDetail = append(aiBanner, 'rc-ai-banner-detail', '', 'span')
-    const aiCancelBtn = button(aiBanner, 'ai-cancel', 'close', '取消 AI 生成 (Esc)', 'rc-ai-banner-cancel')
+    const aiCancelBtn = button(aiBanner, 'ai-cancel', 'close', '取消 AI 生成 · Esc', 'rc-ai-banner-cancel')
     append(aiCancelBtn, '', '取消', 'span')
   }
 
@@ -274,7 +285,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   strip(zoom,['minus','one','plus','|','fit'])
   const count = panel('count')
 
-  // 5) 选中对象悬浮操作栏
+  // 5) 选中对象悬浮操作栏（按功能大类以竖线分区，同类次级操作悬浮在上方弹出独立小横条）
   const choice = panel('choice','rc-glass')
   choice.setAttribute('role','toolbar')
   choice.setAttribute('aria-label','选中对象操作')
@@ -285,6 +296,61 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   }
   choice.addEventListener('pointerdown', preventChoiceFocus)
   choice.addEventListener('mousedown', preventChoiceFocus)
+
+  const choiceGroups = []
+  function createChoiceGroup(groupKey, glyphName, titleText, defaultAction = null) {
+    const wrap = append(choice, 'rc-choice-group')
+    const triggerBtn = append(wrap, 'rc-btn rc-has-flyout rc-choice-group-btn', null, 'button')
+    triggerBtn.type = 'button'
+    triggerBtn.dataset.action = groupKey
+    triggerBtn.title = titleText
+    triggerBtn.setAttribute('aria-label', titleText)
+    triggerBtn.setAttribute('aria-haspopup', 'toolbar')
+    triggerBtn.append(icon(doc, glyphName, 17))
+    append(triggerBtn, 'rc-flyout-caret', null, 'span')
+    const sub = append(wrap, 'rc-choice-sub rc-glass')
+    sub.setAttribute('role', 'toolbar')
+    sub.setAttribute('aria-label', titleText)
+    const updateFlip = () => {
+      const rootRect = root.getBoundingClientRect?.()
+      const choiceRect = choice.getBoundingClientRect?.()
+      if (rootRect && choiceRect && (choiceRect.top - rootRect.top) < 54) {
+        wrap.dataset.flip = 'below'
+      } else {
+        delete wrap.dataset.flip
+      }
+    }
+    wrap.addEventListener('pointerenter', updateFlip)
+    wrap.addEventListener('focusin', updateFlip)
+    wrap.addEventListener('pointerleave', () => { delete wrap.dataset.open })
+    triggerBtn.onclick = () => {
+      updateFlip()
+      if (defaultAction) {
+        delete wrap.dataset.open
+        dispatch(defaultAction)
+      } else if (wrap.dataset.open === 'true') {
+        delete wrap.dataset.open
+      } else {
+        for (const other of choiceGroups) {
+          if (other.wrap !== wrap) delete other.wrap.dataset.open
+        }
+        wrap.dataset.open = 'true'
+      }
+    }
+    const entry = { wrap, trigger: triggerBtn, sub, items: [] }
+    choiceGroups.push(entry)
+    return entry
+  }
+  function syncChoiceGroup(entry) {
+    const visible = entry.items.filter(el => el && !el.hidden).length
+    entry.wrap.hidden = visible === 0
+    if (visible === 1) entry.wrap.dataset.single = 'true'
+    else delete entry.wrap.dataset.single
+    if (visible <= 1) delete entry.wrap.dataset.open
+    return visible > 0
+  }
+
+  // 分区 1：外观颜色与编辑
   button(choice,'choice-color','palette','选择颜色 · C')
   let aiTrigger = null
   if (hasAi) {
@@ -292,29 +358,54 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     aiTrigger.setAttribute('aria-haspopup', 'menu')
     aiTrigger.hidden = true
   }
+  button(choice,'edit','pen')
+  const choiceDiv1 = append(choice, 'rc-divider')
+
+  // 分区 2：布局、编组与卡片尺寸折叠（或连线样式与箭头）
   const arrangeTrigger=button(choice,'arrange','arrange','排列与布局 · Ctrl+Shift+L')
   arrangeTrigger.setAttribute('aria-haspopup','dialog')
   arrangeTrigger.setAttribute('aria-expanded','false')
   arrangeTrigger.hidden=true
+  for (const [k, alias] of [['fold-group','fold-card'],['group-selection','group'],['ungroup','ungroup']]) {
+    button(choice,k,alias)
+  }
+  const cardOpsGroup = createChoiceGroup('choice-group-card', 'fit-content', '卡片尺寸与折叠（悬浮展开）', 'fit-content')
+  cardOpsGroup.items.push(
+    button(cardOpsGroup.sub, 'card-fold', 'fold-card'),
+    button(cardOpsGroup.sub, 'fit-content', 'fit-content'),
+  )
+  // 动态 Canvas Style Menu 连线样式分组按钮容器
+  const csmWrap = append(choice, 'rc-csm-group')
+  csmWrap.hidden = true
+  const choiceDivEdge = append(choice, 'rc-divider')
+  choiceDivEdge.hidden = true
+  for (const [k, alias] of [['start','start'],['end','end']]) button(choice,k,alias)
+  const choiceDiv2 = append(choice, 'rc-divider')
+
+  // 分区 3：复制流转与图层层级（悬浮上方弹出小横条）
+  const copyOpsGroup = createChoiceGroup('choice-group-copy', 'duplicate', '复制与拖出（悬浮展开，点击创建副本）', 'duplicate')
+  copyOpsGroup.items.push(button(copyOpsGroup.sub, 'duplicate', 'duplicate'))
   let dragOutBtn = null
   if (typeof onDragOut === 'function') {
-    dragOutBtn = button(choice, 'drag-out', 'drag-out', labels['drag-out'], 'rc-drag-out')
+    dragOutBtn = button(copyOpsGroup.sub, 'drag-out', 'drag-out', labels['drag-out'], 'rc-drag-out')
     dragOutBtn.hidden = true
     dragOutBtn.addEventListener('pointerdown', ev => {
       if ((ev.button ?? 0) !== 0) return
       ev.stopPropagation()
       onDragOut(ev)
     })
+    copyOpsGroup.items.push(dragOutBtn)
   }
-  for (const [k, alias] of [
-    ['edit','pen'],['fold-group','fold-card'],['card-fold','fold-card'],['fit-content','fit-content'],
-    ['hide-selection','eye-off'],
-    ['duplicate','duplicate'],['group-selection','group'],['ungroup','ungroup'],['front','front'],['back','back'],
-  ]) button(choice,k,alias)
-  // 动态 Canvas Style Menu 连线样式分组按钮容器
-  const csmWrap = append(choice, 'rc-csm-group')
-  csmWrap.hidden = true
-  for (const [k, alias] of [['start','start'],['end','end'],['delete','delete']]) button(choice,k,alias)
+  const layerOpsGroup = createChoiceGroup('choice-group-layer', 'layers', '层级与图层显示（悬浮展开）')
+  const frontBtn = button(layerOpsGroup.sub, 'front', 'front')
+  const backBtn = button(layerOpsGroup.sub, 'back', 'back')
+  const layerSubDiv = append(layerOpsGroup.sub, 'rc-divider')
+  const hideSelBtn = button(layerOpsGroup.sub, 'hide-selection', 'eye-off')
+  layerOpsGroup.items.push(frontBtn, backBtn, hideSelBtn)
+  const choiceDiv3 = append(choice, 'rc-divider')
+
+  // 分区 4：危险操作（删除）
+  button(choice,'delete','delete')
 
   // 连线 CSM 分组下拉弹出面板
   const csmPop = panel('csm-pop', 'rc-glass')
@@ -324,24 +415,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   csmPop.addEventListener('pointerdown', ev => ev.preventDefault())
   csmPop.addEventListener('mousedown', ev => ev.preventDefault())
 
-  // 6) 文档菜单
-  const menu = panel('menu','rc-glass')
-  for (const [k,g,name,hint] of [
-    ['new','new','新建画布','Ctrl+N'],['open','open','打开画布','Ctrl+O'],
-    ...(canReveal ? [['reveal-file','reveal','在文件列表中显示','定位']] : []),
-    ['save-canvas','export','另存为 JSON Canvas','.canvas'],['save-excalidraw','export','另存为 Excalidraw','.excalidraw'],
-    ['save-excalidraw.md','file','另存为 Excalidraw MD','.excalidraw.md'],
-    ...(canPackage ? [['package','export','下载含附件的 ZIP','.zip']] : []),
-    ['menu-search','search','画布内搜索','Ctrl+F'],
-    ['menu-auto-link','link','按双链自动连线','双链'],
-    ['menu-import','import','插入附件','Ctrl+I'],['link','link','添加链接','Ctrl+K'],
-    ['formula','formula','插入公式','LaTeX'],['mermaid','mermaid','插入 Mermaid','图表'],
-    ['pdf','pdf','插入 PDF 页面','.pdf'],['menu-help','help','操作指南','?']
-  ]) {
-    const b = button(menu,k,g,name,'rc-menu-item')
-    append(b,'',name,'span')
-    append(b,'',hint,'kbd')
-  }
+  // 6) 文档菜单已改为按需动态弹出（Obsidian 下使用原生 Menu API，Web/Morz 下使用分层弹出菜单）。
 
   // 7) 颜色与笔触/样式面板（锚定在颜色按钮正上方）
   const colors = panel('colors','rc-glass')
@@ -475,37 +549,59 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     append(b, 'rc-shape-caption', caption, 'span')
   }
 
-  // 11) 帮助弹窗
+  // 11) 帮助弹窗（双列分组式快捷键与画布操作指南）
   const tips=panel('help','rc-glass')
-  const tipHead=append(tips,'rc-panel-title','画布操作')
+  const tipHead=append(tips,'rc-panel-title','画布操作与快捷键')
   button(tipHead,'tips-close','close','关闭')
-  for (const [left,right] of [
-    ['缩放 / 平移','滚轮 / 空格拖动 / 中键'],['框选 / 多选','拖空白 / Shift 或 Ctrl 点选'],
-    ['拉框新建 / 区域截图','Ctrl+拖空白 弹出建卡与 PNG 截图菜单'],
-    ['拖动自动连线 / 断开连线','Ctrl+拖动连附近 / Shift+拖动断连线'],
-    ['图形与连线原地编辑','双击方框/图形居中编辑 · 双击连线改标签'],
-    ['触屏多指 / 长按','划空白平移 · 长按拖动或框选 · 双指撤销 / 三指重做'],
-    ['画布内搜索 / 快速连线','Ctrl+F / Ctrl+Shift+K'],
-    ['从子画布拖出卡片','Alt 拖出移入（Alt+Shift 复制）'],
-    ['折线与多边形','单击逐点 / 双击或 Enter 结束 / Backspace 撤点'],
-    ['编辑折线顶点','选中后拖动顶点，拖中点插点，双击顶点删点'],
-    ['绘图 / 擦除 / 调色板','P 钢笔  B 铅笔  M 荧光笔  E 橡皮  C 样式'],
-    ['脑图：建子节点 / 兄弟节点','Tab / Enter（Shift+Enter 向上插）'],
-    ['脑图：编辑 / 浮动节点 / 方向子节点','短按 Space / F2 / Ctrl+方向 / Ctrl+Shift+方向'],
-    ['脑图：导航 / 折叠子树 / 移序 / 模式','Alt+方向 / Ctrl+/ / Alt+Shift+方向 / Alt+M'],
-    ['创建连线 / 重连','拖圆点 / Shift 拖动端点'],['吸附方形或直线','按住 Shift 绘制'],
-    ['全选 / 组合 / 排列','Ctrl+A / Ctrl+G / Ctrl+Shift+L'],
-    ['保存 / 另存为 / Excalidraw MD','Ctrl+S / Ctrl+Shift+S / Ctrl+Shift+M'],
-    ['退出编辑或取消操作','Esc']
+  const helpGrid=append(tips,'rc-help-grid')
+  for (const [groupTitle, rows] of [
+    ['视图与导航', [
+      ['缩放与平移','滚轮(+/-/0/F) · 空格/中键/右键拖动'],
+      ['横移与定点缩放','Shift+滚轮横移 · Ctrl+滚轮缩放'],
+      ['退出编辑 / 返回上层','Esc（子画布可按 Alt+← 返回）'],
+    ]],
+    ['选择、移动与缩放', [
+      ['框选与加减选','拖空白 · Alt 反转相交 · Shift/Ctrl 点选'],
+      ['正交移动与复制','Shift 正交锁定 · Alt 拖拽复制'],
+      ['节点自由缩放','拖四边/四角或右下角（Shift 等比 · Alt 禁吸附）'],
+      ['拉框建卡与截图','Ctrl+拖空白 弹出建卡与区域截图菜单'],
+    ]],
+    ['卡片编辑与绘图', [
+      ['直接定位编辑','选中后单击目标行 · 双击 · Enter / F2'],
+      ['画笔与橡皮擦','P 钢笔 · B 铅笔 · M 荧光笔 · E 橡皮(Shift 整笔)'],
+      ['几何形状与折线','R 矩形 · O 椭圆 · D 菱形 · A 箭头 · L 折线'],
+      ['折线顶点与样式','单击逐点 · Enter 结束 · Backspace 撤点 · C 样式'],
+    ]],
+    ['连线与子画布', [
+      ['拉线与端口重连','拖四边圆点连线 · Shift+拖端口重连'],
+      ['靠近连线与断线','Ctrl+拖动自动连线 · Ctrl+Shift+拖动断线'],
+      ['进出子画布 / 禁吸附','Ctrl+Alt 拖入或拖出子画布（+Shift 复制）'],
+    ]],
+    ['编组、排列与剪贴', [
+      ['编组与取消编组','Ctrl+G 编组 · Ctrl+Shift+G 解组'],
+      ['排列与优化布局','Ctrl+Shift+L 打开排列与避障优化'],
+      ['贴边对齐与分布','Ctrl+Shift+方向对齐 · Alt+H/V 等距分布'],
+      ['全选与剪贴副本','Ctrl+A · Ctrl+X/C/V · Ctrl+D 创建副本'],
+    ]],
+    ['脑图、检索与文档', [
+      ['脑图模式（Alt+M）','Tab 子节点 · Enter 兄弟 · Ctrl+Shift+方向建子'],
+      ['脑图导航与折叠','Alt+方向导航 · Alt+Shift+方向移序 · Ctrl+/ 折叠'],
+      ['搜索 / 图层 / 反链 / 快连','Ctrl+F / Alt+L / Alt+B / Ctrl+Shift+K'],
+      ['保存与另存格式','Ctrl+S / Ctrl+Shift+S / Ctrl+Shift+M'],
+    ]],
   ]) {
-    const row=append(tips,'rc-help-row')
-    append(row,'',left,'span')
-    append(row,'',right,'span')
+    const grp=append(helpGrid,'rc-help-group')
+    append(grp,'rc-help-group-title',groupTitle)
+    for (const [left,right] of rows) {
+      const row=append(grp,'rc-help-row')
+      append(row,'',left,'span')
+      append(row,'',fmtKey(right),'span')
+    }
   }
   const notice=panel('notice')
   notice.setAttribute('role','status')
   let timer
-  notice.hidden=menu.hidden=tips.hidden=colors.hidden=choice.hidden=shapesPanel.hidden=connectorsPanel.hidden=brushPop.hidden=true
+  notice.hidden=tips.hidden=colors.hidden=choice.hidden=shapesPanel.hidden=connectorsPanel.hidden=brushPop.hidden=true
   const arrangement=createArrangement(root,dispatch,closeArrange,{append,icon,svg})
   const quick=quickSettings(root,{
     ...settings,
@@ -519,14 +615,14 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   }) : null
   const obstacles = [
     docbar,modeSwitch,mmBar,brushBanner,admin,historyIsland,count,tools,zoom,
-    menu,colors,shapesPanel,connectorsPanel,brushPop,csmPop,tips,notice,quick.element,
+    colors,shapesPanel,connectorsPanel,brushPop,csmPop,tips,notice,quick.element,
     ...extraObstacles,
   ]
   if (aiBanner) obstacles.push(aiBanner)
   if (historyUi) obstacles.push(historyUi.element)
   const placement=attachPlacement(root,choice,obstacles,arrangement.element)
   const pressed = (k,v) => refs.get(k)?.setAttribute('aria-pressed',String(Boolean(v)))
-  const panes={menu,help:tips,palette:colors,shapes:shapesPanel,connectors:connectorsPanel,brushes:brushPop,csm:csmPop}
+  const panes={help:tips,palette:colors,shapes:shapesPanel,connectors:connectorsPanel,brushes:brushPop,csm:csmPop}
   let open='',current=null,paletteAnchor=null,csmAnchor=null,csmOpenType='',csmConfigSig='',csmButtons=new Map(),lastEdgeConfig=DEFAULT_CSM_EDGE_CONFIG,lastEdgeObj=null
   let lastShape='rectangle', lastConnector='arrow', lastBrush='pen', currentTool='select'
 
@@ -798,7 +894,10 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       else if(key==='palette'){ paletteAnchor=b; dispatch('palette') }
       else if(key.startsWith('menu-'))dispatch(key.slice(5))
       else if(key.startsWith('brush-')) dispatch(key.slice(6))
-      else dispatch(key)
+      else {
+        for (const g of choiceGroups) delete g.wrap.dataset.open
+        dispatch(key)
+      }
     }
   }
 
@@ -808,6 +907,11 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     history: historyUi,
     arrangeOptions:arrangement.values,
     aiButton: () => aiTrigger,
+    docTrigger: () => trigger,
+    setDocMenuOpen(active) {
+      trigger.setAttribute('aria-expanded', String(Boolean(active)))
+      pressed('menu', Boolean(active))
+    },
     setAiStatus(state) {
       if (!aiBanner) return
       const active = Boolean(state?.active)
@@ -864,6 +968,8 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       pressed('search', Boolean(s.searchOpen))
       pressed('layers', Boolean(s.layersOpen))
       layersBtn.setAttribute('aria-expanded', String(Boolean(s.layersOpen)))
+      pressed('backlinks', Boolean(s.backlinksOpen))
+      backlinksBtn.setAttribute('aria-expanded', String(Boolean(s.backlinksOpen)))
       const layersTip = s.hiddenCount > 0
         ? `图层与分层面板（${s.hiddenCount} 个已隐藏） · Alt+L`
         : labels.layers
@@ -926,6 +1032,18 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       const groupTitle=s.isPureInkGroup?'将所选笔迹组合为一幅图 · Ctrl+G':'将所选对象编组 · Ctrl+G'
       if(groupBtn.title!==groupTitle){groupBtn.title=groupTitle;groupBtn.setAttribute('aria-label',groupTitle)}
       refs.get('ungroup').hidden=!s.canUngroupSelection
+      const delBtn=refs.get('delete')
+      if(delBtn){
+        const delTip=!s.edge&&s.selectedGroups>0
+          ? (s.preferences?.deleteGroupContents!==false
+            ? '删除分组及组内内容 · Delete'
+            : '仅删除分组框（保留内容） · Delete')
+          : labels.delete
+        if(delBtn.title!==delTip){
+          delBtn.title=delTip
+          delBtn.setAttribute('aria-label',delTip)
+        }
+      }
       if (dragOutBtn) dragOutBtn.hidden = !(s.selectedNodes > 0 && !s.edge)
       if (aiTrigger) aiTrigger.hidden = !s.hasAiActions
       const foldGroupBtn=refs.get('fold-group')
@@ -948,6 +1066,18 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       for(const key of ['start','end']) refs.get(key).hidden=!s.edge
       pressed('start',s.edge?.fromEnd==='arrow')
       pressed('end',s.edge && s.edge.toEnd!=='none')
+      const hasCardOps = syncChoiceGroup(cardOpsGroup)
+      const hasCopyOps = syncChoiceGroup(copyOpsGroup)
+      layerSubDiv.hidden = !((!frontBtn.hidden || !backBtn.hidden) && !hideSelBtn.hidden)
+      const hasLayerOps = syncChoiceGroup(layerOpsGroup)
+      choiceDivEdge.hidden = !s.edge || csmButtons.size === 0
+      const hasSec1 = !refs.get('choice-color').hidden || Boolean(aiTrigger && !aiTrigger.hidden) || !refs.get('edit').hidden
+      const hasSec2 = Boolean(s.edge) || !arrangeTrigger.hidden || !foldGroupBtn.hidden || !groupBtn.hidden || !refs.get('ungroup').hidden || hasCardOps
+      const hasSec3 = hasCopyOps || hasLayerOps
+      const hasSec4 = Boolean(delBtn && !delBtn.hidden)
+      choiceDiv1.hidden = !(hasSec1 && (hasSec2 || hasSec3 || hasSec4))
+      choiceDiv2.hidden = !(hasSec2 && (hasSec3 || hasSec4))
+      choiceDiv3.hidden = !(hasSec3 && hasSec4)
       count.textContent = s.selection ? '已选择 '+s.selection+' 项' :
         s.nodeCount+' 个节点　·　'+s.edgeCount+' 条连线'+(s.inkCount?'　·　'+s.inkCount+' 笔':'')
       const activePal=s.palette

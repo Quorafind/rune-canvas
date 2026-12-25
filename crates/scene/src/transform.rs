@@ -6,7 +6,7 @@ use crate::{
     snap::{self, Axis, GuideKind, GuideLine},
 };
 
-const MIN_SIZE: i64 = 32;
+const MIN_SIZE: i64 = 16;
 
 pub(super) fn bounds(node: &Node) -> Rect {
     Rect::new(
@@ -87,6 +87,41 @@ impl Scene {
             crate::Action::Transform(t) if !t.resize => Some(t.focus.index),
             _ => None,
         }
+    }
+
+    /// 返回当前是否处于节点缩放手势。
+    pub fn resizing(&self) -> bool {
+        matches!(
+            self.action(),
+            Some(crate::Action::Transform(t)) if t.resize
+        )
+    }
+
+    /// 返回当前平移手势经过吸附与轴向锁定后的整数世界位移。
+    pub fn moving_delta(&self) -> Point {
+        match self.action() {
+            Some(crate::Action::Transform(t)) if !t.resize => {
+                Point::new(t.last_axes[0] as f64, t.last_axes[1] as f64)
+            }
+            _ => Point::ZERO,
+        }
+    }
+
+    /// 若节点正参与平移手势，返回其按下时的初始世界矩形（用于 Alt 复制预览原件位置）。
+    pub fn moving_initial_rect(&self, index: usize) -> Option<Rect> {
+        let Some(crate::Action::Transform(t)) = self.action() else {
+            return None;
+        };
+        if t.resize {
+            return None;
+        }
+        let pos = t.initial.binary_search_by_key(&index, |p| p.index).ok()?;
+        let p = t.initial[pos];
+        let mut rect = Rect::new(p.x as f64, p.y as f64, p.width as f64, p.height as f64);
+        if let Some(s) = self.folds.get(&index) {
+            rect.height -= (rect.height - 40.0).max(0.0) * s.value();
+        }
+        Some(rect)
     }
 
     /// 脑图模式下按住拖动修饰键时动态附加/撤销随行子树节点，确保松开修饰键后额外节点无损复位。
@@ -261,7 +296,41 @@ impl Transform {
         r
     }
 
-    pub fn apply(&mut self, scene: &mut Scene, delta: Point, zoom: f64, settings: SnapSettings) {
+    pub fn apply(
+        &mut self,
+        scene: &mut Scene,
+        mut delta: Point,
+        zoom: f64,
+        settings: SnapSettings,
+        axis_lock: bool,
+        keep_aspect: bool,
+    ) {
+        if !self.resize && axis_lock {
+            if delta.x.abs() >= delta.y.abs() {
+                delta.y = 0.0;
+            } else {
+                delta.x = 0.0;
+            }
+        }
+        let aspect = if self.resize && keep_aspect && self.focus.width > 0 && self.focus.height > 0
+        {
+            let fw = self.focus.width as f64;
+            let fh = self.focus.height as f64;
+            let rx = ((fw + delta.x) / fw - 1.0).abs();
+            let ry = ((fh + delta.y) / fh - 1.0).abs();
+            let x_primary = rx >= ry;
+            let factor = if x_primary {
+                (fw + delta.x) / fw
+            } else {
+                (fh + delta.y) / fh
+            };
+            let min_factor = (self.minimum as f64 / fw).max(self.minimum as f64 / fh);
+            let clamped = factor.max(min_factor);
+            delta = Point::new(fw * clamped - fw, fh * clamped - fh);
+            Some((fw, fh, x_primary, min_factor))
+        } else {
+            None
+        };
         let aligning = delta != Point::ZERO && (settings.snap_objects || settings.smart_guides);
         if aligning && self.targets.is_none() {
             // 首次越过拖动阈值才创建索引。按初始快照排除整批移动的成员，其后每轴二分查找。
@@ -340,6 +409,15 @@ impl Transform {
             } else {
                 self.snap[i].set_target(correction);
             }
+        }
+        if let Some((fw, fh, x_primary, min_factor)) = aspect {
+            let factor = if x_primary {
+                ((fw + axes[0] as f64) / fw).max(min_factor)
+            } else {
+                ((fh + axes[1] as f64) / fh).max(min_factor)
+            };
+            axes[0] = ((fw * factor).round() as i64).max(self.minimum) - p.width;
+            axes[1] = ((fh * factor).round() as i64).max(self.minimum) - p.height;
         }
         self.last_axes = axes;
         let moved = self.displaced(Point::new(axes[0] as f64, axes[1] as f64));

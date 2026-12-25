@@ -36,7 +36,7 @@ impl Carried {
             .selected_indices()
             .filter_map(|i| {
                 let n = &scene.canvas.nodes()[i];
-                matches!(n.kind, NodeKind::Group { .. })
+                (!scene.collapsed(i) && matches!(n.kind, NodeKind::Group { .. }))
                     .then(|| Rect::new(n.x as f64, n.y as f64, n.width as f64, n.height as f64))
             })
             .collect();
@@ -66,15 +66,16 @@ impl Carried {
     }
 }
 
-pub fn node_down(s: &mut State, at: Point, zoom: f64, shift: bool) {
+pub fn node_down(s: &mut State, at: Point, zoom: f64, additive: bool, reconnect: bool) {
     // 端口、调整手柄及框选不会带动组内笔迹。
     let focus = if s.ink.strokes().is_empty() || s.scene.control_at(at, zoom) {
         None
     } else {
         s.scene.hit_at(at, zoom)
     };
-    let preserve = shift || focus.is_some_and(|i| s.scene.selected(i));
-    s.scene.down(at, zoom, shift);
+    s.marquee_ink_base = s.ink.selection_snapshot();
+    let preserve = additive || focus.is_some_and(|i| s.scene.selected(i));
+    s.scene.down_with_mods(at, zoom, additive, reconnect);
     if !preserve || s.scene.selected_edge().is_some() {
         s.ink.clear_selection();
     }
@@ -88,6 +89,15 @@ pub fn finish_nodes(s: &mut State, committed: bool) -> bool {
     committed
         && s.ink
             .translate_indices(&group.indices, group.delta(&s.scene))
+}
+
+/// 节点 Alt 原地拖拽复制提交时，将随行组内/已选笔迹按同样位移一并克隆。
+pub fn finish_nodes_duplicate(s: &mut State, dx: i64, dy: i64) -> bool {
+    let Some(group) = s.ink_cache.carried.take() else {
+        return false;
+    };
+    s.ink
+        .duplicate_indices_by(&group.indices, Point::new(dx as f64, dy as f64))
 }
 
 pub fn carried_indices(s: &State) -> Vec<usize> {
@@ -330,10 +340,11 @@ pub fn layer(s: &State) -> El {
     }
 }
 
-fn select(s: &mut State, at: Point, shift: bool, alt: bool) -> bool {
+fn select(s: &mut State, at: Point, additive: bool, cmd: bool, alt: bool) -> bool {
     let p = s.camera.world_to_screen(at);
     let z = s.camera.zoom();
-    if !shift && !alt && let Some(bounds) = s.ink.selection_bounds() {
+    // 允许按住 Shift 命中缩放手柄进行等比缩放，仅在 Ctrl/Alt 修饰时避让。
+    if !cmd && !alt && let Some(bounds) = s.ink.selection_bounds() {
         let r = selection_frame(&s.camera, bounds);
         if p.distance(Point::new(r.x + r.width, r.y + r.height)) <= 9. {
             s.scene.clear_selection();
@@ -345,8 +356,14 @@ fn select(s: &mut State, at: Point, shift: bool, alt: bool) -> bool {
         && let Some(i) = s.ink.hit(at, 4. / z)
         && !s.stroke_hidden(i)
     {
-        if shift && !alt {
-            s.ink.select(i, true);
+        if additive && !alt {
+            if s.ink.selected(i) {
+                // 延迟反选：松手未移动才反选，按下拖动可直接带 Shift/Ctrl 平移或进入子画布。
+                s.ink.begin_transform_with_toggle(at, false, Some(i));
+            } else {
+                s.ink.select(i, true);
+                s.ink.begin_transform(at, false);
+            }
         } else {
             s.scene.clear_selection();
             if !s.ink.selected(i) {
@@ -361,9 +378,11 @@ fn select(s: &mut State, at: Point, shift: bool, alt: bool) -> bool {
 
 /// 返回本次按下是否由笔迹层处理。未命中留给节点、连线和框选手势。
 pub fn down(s: &mut State, world: Point, d: &Drag, _tx: &Tx) -> bool {
-    let shift = d.press_mods().shift;
-    let additive = shift || d.press_mods().cmd;
-    let alt = d.press_mods().alt;
+    let mods = d.press_mods();
+    let shift = mods.shift;
+    let cmd = mods.cmd;
+    let additive = shift || cmd;
+    let alt = mods.alt;
     let tool = s.input.tool;
     if tool == Tool::Eraser || d.metrics().is_some_and(|m| m.eraser) {
         s.scene.clear_selection();
@@ -382,7 +401,7 @@ pub fn down(s: &mut State, world: Point, d: &Drag, _tx: &Tx) -> bool {
             s.stroke_opacity,
             sample(world, d),
         );
-    } else if tool != Tool::Select || !select(s, world, additive, alt) {
+    } else if tool != Tool::Select || !select(s, world, additive, cmd, alt) {
         return false;
     }
     s.input.last_click = None;
@@ -390,13 +409,34 @@ pub fn down(s: &mut State, world: Point, d: &Drag, _tx: &Tx) -> bool {
 }
 
 /// 移动期间只更新临时几何，松开统一写入一条撤销记录。取消恢复手势前的版本。
-pub fn drag(s: &mut State, world: Point, d: &Drag, _tx: &Tx) -> bool {
+pub fn drag(s: &mut State, world: Point, d: &Drag, tx: &Tx) -> bool {
     if d.cancelled() {
+        s.drag_duplicate = false;
         s.ink.cancel();
         return false;
     }
-    s.ink.push(sample(world, d));
-    d.phase == Phase::Up && s.ink.finish()
+    let mods = tx.mods();
+    let moved = d.dx.hypot(d.dy) >= 3.;
+    s.ink.set_erase_whole(mods.shift);
+    let constrain = if s.ink.resizing_strokes() {
+        mods.shift
+    } else {
+        mods.shift && !mods.cmd
+    };
+    let is_dup = moved && s.ink.moving_strokes() && mods.alt && !mods.cmd;
+    s.drag_duplicate = is_dup;
+    s.ink.push_with_mods(sample(world, d), constrain);
+    if d.phase == Phase::Up {
+        s.drag_duplicate = false;
+        if is_dup {
+            let delta = s.ink.moving_delta();
+            let indices: Vec<usize> = s.ink.selected_indices().collect();
+            s.ink.cancel();
+            return delta != Point::ZERO && s.ink.duplicate_indices_by(&indices, delta);
+        }
+        return s.ink.finish_with_moved(moved);
+    }
+    false
 }
 
 #[cfg(test)]
@@ -436,13 +476,13 @@ mod tests {
         s.ink.select(1, false);
         let start = Point::new(20., 20.);
         let to = start + Point::new(39., 21.);
-        node_down(&mut s, start, 1., false);
+        node_down(&mut s, start, 1., false, false);
         s.scene.move_to(to, 1.);
         s.scene.cancel();
         assert!(!finish_nodes(&mut s, false));
         assert_eq!(s.ink.strokes()[0].samples[0].x, 64.);
         assert!(!s.ink.can_undo());
-        node_down(&mut s, start, 1., false);
+        node_down(&mut s, start, 1., false, false);
         let moved = s.scene.up(to, 1.);
         let carried = finish_nodes(&mut s, moved);
         assert!(moved && carried);

@@ -532,6 +532,14 @@ pub fn note(s: &State, i: usize, w: f32, h: f32, z: f32) -> El {
             .caret(accent(), accent().alpha(0.18))
             .placeholder("输入 Markdown…", muted())
             .return_inserts_newline(!s.should_enter_finish())
+            .on_key(move |s: &mut State, e, tx| {
+                if s.editing.index == Some(i) && e.key == rune::Key::Enter && e.mods.cmd {
+                    s.finish_edit();
+                    tx.blur();
+                    return true;
+                }
+                false
+            })
             .on_submit(move |s: &mut State, tx| {
                 if s.editing.index == Some(i) {
                     s.finish_edit();

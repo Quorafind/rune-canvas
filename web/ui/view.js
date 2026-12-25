@@ -1,4 +1,5 @@
 import {append,svg,icon} from './chrome.js'
+import {detectMac,formatShortcut} from '../input/modifiers.js'
 import {anchor,curve,arrow,sides,contains,bounds,clamp,colorOf,gridStep,visualBounds,isDarkSurface} from './geometry.js'
 import {arrowPointsFromDir,buildEdgeGeometry,edgeDashArray,edgeWidthMultiplier,hasCustomEdgeStyle} from './edge-path.js'
 import {edgeStyleClasses} from '../edge-style-menu.js'
@@ -20,7 +21,7 @@ import {
 } from './viewport-plan.js'
 export const isBase=node=>node?.type==='file'&&/\.base$/i.test(node.file)
 
-export const markdown = node => node.type==='file' && /\.(?:md|markdown)$/i.test(node.file) && !/\.excalidraw\.md$/i.test(node.file)
+export const markdown = node => node?.type==='file' && /\.(?:md|markdown)$/i.test(node.file) && !/\.excalidraw\.md$/i.test(node.file)
 const layer = (parent,name) => {
   const el = svg(parent.ownerDocument,'svg',{class:name,width:1,height:1,overflow:'visible'})
   parent.appendChild(el)
@@ -351,8 +352,14 @@ export function createView(root,s,host,core,actions) {
     baseVersions.clear(); dynamicRendered.clear()
     ink.cancel()
   }
+  function sourceKey(node) {
+    return node?.file + (node?.subpath || '')
+  }
   function source(node) {
-    if(markdown(node))return s.drafts.get(node.file) ?? s.originals.get(node.file)
+    if(markdown(node)){
+      const key=sourceKey(node)
+      return node.subpath ? s.originals.get(key) : s.drafts.get(node.file) ?? s.originals.get(node.file)
+    }
     return node.text
   }
   function upstreamBasesOf(nodeId) {
@@ -413,10 +420,11 @@ export function createView(root,s,host,core,actions) {
     }
   }
   function edit(id,event) {
+    syncById()
+    const node=byId.get(id)
+    if(markdown(node)&&node.subpath)return false
     let entry=entries.get(id)
     if(!entry){
-      syncById()
-      const node=byId.get(id)
       if(!node||batch?.has(id))return false
       s.active=id
       arrange()
@@ -444,6 +452,7 @@ export function createView(root,s,host,core,actions) {
       parent.replaceChildren()
       const hooks={
         core,
+        editable:!node.subpath,
         shouldEnterFinish:()=>{
           const mode=s.preferences?.editEnterMode||'newline'
           if(mode==='finish')return true
@@ -461,20 +470,43 @@ export function createView(root,s,host,core,actions) {
         }
       }
       const initial=source(node)||''
-      entry.note=host.mountNote?.(parent,node,initial,hooks) || createNote(parent,initial,hooks)
+      entry.note=host.mountNote?.(parent,node,initial,hooks,{readOnly:Boolean(node.subpath)}) || createNote(parent,initial,hooks)
       syncDynamicNote(entry,byId.get(node.id)||node)
     }
     if(!markdown(node) || source(node)!=null) return install()
     const wait=append(parent,'rc-file-message','读取中…')
-    if(!sourceRequests.has(node.file)) {
+    const requestKey=sourceKey(node)
+    if(!sourceRequests.has(requestKey)) {
       const rev=generation
-      sourceRequests.set(node.file,Promise.resolve().then(()=>host.readText(node.file)).then(raw=>{
+      const request=Promise.resolve().then(()=>host.readText(node.file,node.subpath)).then(raw=>{
         if(typeof raw!=='string') throw new Error('无法读取笔记')
         if(/(?:```|~~~)/.test(raw)&&core.isExcalidrawMarkdown(raw))throw new Error('该笔记是 Excalidraw 画布，请单独打开')
-        if(generation===rev) s.originals.set(node.file,raw)
-      }))
+        if(generation===rev&&sourceRequests.get(requestKey)===request)s.originals.set(requestKey,raw)
+      })
+      sourceRequests.set(requestKey,request)
     }
-    sourceRequests.get(node.file).then(install).catch(err=>{wait.textContent=String(err.message||err)})
+    sourceRequests.get(requestKey).then(install).catch(err=>{wait.textContent=String(err.message||err)})
+  }
+  function refreshNotes(match, fragment) {
+    let changed = false
+    for (const id of [...sourceRequests.keys()]) {
+      if (!match(id.slice(0, id.length - (/(#.*)$/.exec(id)?.[1].length || 0)))) continue
+      sourceRequests.delete(id)
+      if (fragment) {
+        s.originals.delete(id)
+        changed = true
+      } else if (s.originals.has(id)) {
+        s.originals.delete(id)
+        changed = true
+      }
+    }
+    if (changed) {
+      syncById()
+      s.nodes = [...s.nodes]
+      arrange()
+      actions.repaint?.(true)
+    }
+    return true
   }
   async function renderFile(entry,node,body,group=false) {
     const file=group?node.background:node.file
@@ -831,12 +863,36 @@ export function createView(root,s,host,core,actions) {
     }
     layer.append(group)
   }
-  function resize(layer,x,y,id,isInk=false){
-    const n=(s.touchMode?18:10)/s.camera.z
-    const r=svg(doc,'rect',{x:x-n/2,y:y-n/2,width:n,height:n,rx:n/5,fill:'var(--rc-accent, #22675e)',stroke:'var(--rc-card, white)','stroke-width':1.2/s.camera.z,class:'rc-resize'})
+  function resize(layer,x,y,id,isInk=false,dir='se',secondary=false){
+    const n=(s.touchMode?18:(secondary?8.5:10))/s.camera.z
+    const r=svg(doc,'rect',{
+      x:x-n/2,y:y-n/2,width:n,height:n,rx:n/5,
+      fill:secondary?'var(--rc-card, white)':'var(--rc-accent, #22675e)',
+      stroke:secondary?'var(--rc-accent, #22675e)':'var(--rc-card, white)',
+      'stroke-width':(secondary?1.6:1.2)/s.camera.z,
+      class:'rc-resize rc-resize-'+dir+(secondary?' rc-resize-secondary':'')
+    })
     if(isInk)r.dataset.inkResize=''
-    else r.dataset.resize=id
+    else { r.dataset.resize=id; r.dataset.resizeDir=dir }
     layer.append(r)
+  }
+  function resizeEdges(layer,r,id){
+    const sw=(s.touchMode?16:8)/s.camera.z
+    const segs=[
+      ['n',r.x,r.y,r.x+r.width,r.y],
+      ['s',r.x,r.y+r.height,r.x+r.width,r.y+r.height],
+      ['w',r.x,r.y,r.x,r.y+r.height],
+      ['e',r.x+r.width,r.y,r.x+r.width,r.y+r.height],
+    ]
+    for(const [dir,x1,y1,x2,y2] of segs){
+      const line=svg(doc,'line',{
+        x1,y1,x2,y2,stroke:'transparent','stroke-width':sw,
+        class:'rc-resize-edge rc-resize-'+dir
+      })
+      line.dataset.resize=id
+      line.dataset.resizeDir=dir
+      layer.append(line)
+    }
   }
   function knob(layer,p,id,side,focus=false,edge=null,end='',hoverOnly=false){
     const unit=1/s.camera.z
@@ -1002,8 +1058,18 @@ export function createView(root,s,host,core,actions) {
       const isSelected=s.selected.has(id)
       const hoverOnly=!isSelected&&g?.kind!=='wire'
       if(isSelected&&batch?.has(id))controls.append(svg(doc,'rect',{...rectAttrs(r,unit),fill:'none',stroke:'var(--rc-accent, #22675e)','stroke-width':2*unit}))
+      const canResize=isSelected&&!s.collapsed.has(id)&&!n.runeFolded
+      const allResize=canResize&&s.preferences?.resizeMode!=='corner'
+      if(allResize)resizeEdges(controls,r,id)
       for(const side of sides)knob(controls,anchor(r,side),id,side,g?.magnet?.id===id&&g.magnet.side===side,null,'',hoverOnly)
-      if(isSelected&&!s.collapsed.has(id)&&!n.runeFolded)resize(controls,r.x+r.width,r.y+r.height,id)
+      if(canResize){
+        if(allResize&&Math.min(r.width,r.height)*s.camera.z>=28){
+          resize(controls,r.x,r.y,id,false,'nw',true)
+          resize(controls,r.x+r.width,r.y,id,false,'ne',true)
+          resize(controls,r.x,r.y+r.height,id,false,'sw',true)
+        }
+        resize(controls,r.x+r.width,r.y+r.height,id,false,'se',false)
+      }
     }
     // 单选折线/箭头/多边形时渲染顶点拖拽手柄与线段中点插点手柄。
     if(s.selected.size===1&&!s.selectedInk.size&&(!g||g.kind==='vertex')){
@@ -1125,7 +1191,8 @@ export function createView(root,s,host,core,actions) {
         x:hb.x,y:hb.y,width:Math.max(4,hb.width),height:Math.max(4,hb.height),rx,
         fill:stroke,'fill-opacity':.14,stroke,'stroke-width':2.4*unit
       }))
-      const tagText=(s.altHover.copy?'Alt+Shift 复制':'Alt 拖动移出')+(s.altHover.title?' · '+s.altHover.title.slice(0,16):'')
+      const viewIsMac=detectMac(doc?.defaultView)
+      const tagText=formatShortcut(s.altHover.copy?'Ctrl+Alt+Shift 复制':'Ctrl+Alt 拖动移出',viewIsMac)+(s.altHover.title?' · '+s.altHover.title.slice(0,16):'')
       const pillW=Math.max(108,Array.from(tagText).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)+18)
       const badge=svg(doc,'g',{transform:`translate(${hb.x+hb.width/2} ${hb.y-14*unit}) scale(${unit})`})
       badge.append(svg(doc,'rect',{x:-pillW/2,y:-11,width:pillW,height:22,rx:7,fill:stroke}))
@@ -1235,7 +1302,7 @@ export function createView(root,s,host,core,actions) {
     if(g?.kind==='wire'&&g.moved)g.wiresDrawn=true
     floating.replaceChildren(controls)
   }
-  let previousX,previousY,previousGrid,gridOn,hadOverlay=false,lastHovered=null
+  let previousX,previousY,previousGrid,previousGridStyle,gridOn,hadOverlay=false,lastHovered=null
   const mediaUpdates=[]
   function camera(moving) {
     const {x,y,z}=s.camera
@@ -1248,12 +1315,27 @@ export function createView(root,s,host,core,actions) {
     }
     const step=gridStep(s.preferences,z)
     const enabled=s.preferences?.gridVisible!==false
+    const gridStyle=s.preferences?.gridStyle||'dots'
+    const styleChanged=gridStyle!==previousGridStyle
+    if(styleChanged)stage.dataset.gridStyle=gridStyle
     if(gridOn!==enabled)stage.style.backgroundImage=enabled?'':'none'
-    if(step!==previousGrid)stage.style.backgroundSize=step+'px '+step+'px'
-    if(moved||step!==previousGrid)stage.style.backgroundPosition=(x-step*.5)+'px '+(y-step*.5)+'px'
+    if(step!==previousGrid||styleChanged){
+      if(gridStyle==='blueprint'){
+        const major=step*5
+        stage.style.backgroundSize=`${major}px ${major}px, ${major}px ${major}px, ${step}px ${step}px, ${step}px ${step}px`
+      }else{
+        stage.style.backgroundSize=step+'px '+step+'px'
+      }
+    }
+    if(moved||step!==previousGrid||styleChanged){
+      const centered=gridStyle==='dots'||gridStyle==='cross'
+      const ox=centered?(x-step*.5):x
+      const oy=centered?(y-step*.5):y
+      stage.style.backgroundPosition=ox+'px '+oy+'px'
+    }
     if(edgeEditor)placeEdgeEditor()
     if(shapeEditor)placeShapeEditor()
-    previousX=x;previousY=y;previousGrid=step;gridOn=enabled
+    previousX=x;previousY=y;previousGrid=step;previousGridStyle=gridStyle;gridOn=enabled
     mediaUpdates.length=0
     let videoCount=0
     for(const [id,e] of mediaEntries){
@@ -1331,7 +1413,7 @@ export function createView(root,s,host,core,actions) {
     cursor()
   }
   return {stage,world,ink,reset,draw,edit,editEdgeLabel,editShapeText,blur,resolve,hit,getCurve,cursor,
-    upstreamBasesOf,notifyBaseData,
+    upstreamBasesOf,notifyBaseData,refreshNotes,
     getDynamicText:id=>dynamicRendered.get(id)??null,
     refreshDynamicCard(id){
       syncById()

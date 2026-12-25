@@ -1,27 +1,54 @@
 import { TFile, arrayBufferToBase64, base64ToArrayBuffer, normalizePath } from "obsidian";
+import {
+  BOARD_FORMATS as FORMATS,
+  DRAWING_MD,
+  IMAGE_TYPES,
+  MEDIA_EXTENSIONS as MEDIA,
+  assetKey,
+  boardStem,
+  checkPdfHeader as checkPdf,
+  isDrawingName as drawingName,
+  isMarkdownNotePath as isNote,
+  isPdfFilePath as isPdfPath,
+  pathExtension as extension,
+  stripBom,
+  validateRelativeVaultPath,
+  withBom,
+} from "../web/host/vault-common.js";
 
-const IMAGE_TYPES = new Map([
-  ["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"],
-  ["gif", "image/gif"], ["webp", "image/webp"], ["svg", "image/svg+xml"],
-  ["avif", "image/avif"], ["bmp", "image/bmp"],
-]);
-const MEDIA = new Set([
-  ...IMAGE_TYPES.keys(), "ico", "apng", "tif", "tiff",
-  "mp4", "mov", "m4v", "webm", "mkv", "ogv", "avi", "mpg", "mpeg",
-  "mp3", "wav", "m4a", "ogg", "opus", "weba", "aac", "flac", "oga", "aif", "aiff",
-]);
-export const DRAWING_MD = "excalidraw.md";
-const FORMATS = new Set(["canvas", "excalidraw", DRAWING_MD]);
-const drawingName = (path) => /\.excalidraw\.md$/i.test(path);
-export const boardStem = (path) => path.replace(/\.(?:canvas|excalidraw(?:\.md)?|md)$/i, "");
-const extension = (path) => /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase();
-const isNote = (path) => /\.(md|markdown)$/i.test(path) && !drawingName(path);
-const isPdfPath = (path) => typeof path === "string" && /\.pdf$/i.test(path);
+export { DRAWING_MD, boardStem };
+
+// 只去掉已知绘图后缀，保留普通的多段图片名和最终图片格式。
+export function cleanImageName(name) {
+  const ext = extension(name);
+  if (!IMAGE_TYPES.has(ext) && !["ico", "apng", "tif", "tiff"].includes(ext)) return name;
+  const end = name.lastIndexOf(".");
+  const stem = name.slice(0, end).replace(/(?:\.(?:excalidraw(?:\.md)?|draw\.json)|(?:\.[^.]+)?\.canvas)+$/i, "");
+  return stem ? stem + name.slice(end) : name;
+}
+
 const isVaultFile = (file) => file instanceof TFile && typeof file.getRealPath !== "function";
-const assetKey = (ref) => ref.replaceAll("\\", "/").replace(/^\.\//, "");
 const directory = (path = "") => path.slice(0, path.lastIndexOf("/") + 1);
-const stripBom = (text) => text.replace(/^\uFEFF/, "");
-const withBom = (text, previous) => previous?.startsWith("\uFEFF") ? "\uFEFF" + text : text;
+const RESERVED_NOTE_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
+
+export function sanitizeNoteStem(raw, fallback = "未命名笔记") {
+  const cleaned = Array.from(String(raw ?? "").replace(/[[\]#|/\\:*?"<>]/g, " "))
+    .filter((ch) => ch.charCodeAt(0) >= 32)
+    .join("")
+    .replace(/\s+/g, " ")
+    .slice(0, 60)
+    .replace(/^[. ]+|[. ]+$/g, "");
+  if (!cleaned || RESERVED_NOTE_NAME.test(cleaned)) return fallback;
+  return cleaned;
+}
+
+function normalizeFolderSegments(raw) {
+  return String(raw ?? "")
+    .replaceAll("\\", "/")
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
 
 // 原版也支持没有双后缀、仅在 YAML 标明 excalidraw-plugin 的 Markdown 文件。
 export function boardFormat(file, app) {
@@ -41,32 +68,8 @@ function isAttachment(path) {
   return MEDIA.has(extension(path)) || isNote(path) || isPdfPath(path) || /\.(base|canvas|draw\.json)$/i.test(path);
 }
 
-function checkPdf(bytes) {
-  // 只检查文件头，文档结构、页码、区域和加密状态由共享渲染器验证。
-  const head = new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 1024));
-  if (!String.fromCharCode(...head).includes("%PDF-")) throw new Error("未识别到 PDF 文件头");
-  return bytes;
-}
-
-// 在 normalizePath 之前检查路径段，防止路径被折叠到意料之外的文件。
-// 默认禁止一切隐藏目录；当 allowDotDir 为 true 时，允许用户自定义的库内附件隐藏目录（如 .assets / .attachments），
-// 但始终严禁系统敏感目录（.obsidian / .git / .trash 等）与上级目录穿越。
-const SYSTEM_DOT_DIRS = /^\.(?:obsidian|git|svn|hg|trash|ds_store)$/i;
 export function safePath(input, { allowDotDir = false } = {}) {
-  if (typeof input !== "string" || !input || /[:*?"<>|]/.test(input) ||
-      Array.from(input).some((ch) => ch.charCodeAt(0) < 32)) {
-    throw new Error("请输入库内相对路径");
-  }
-  const path = input.replaceAll("\\", "/");
-  const reserved = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
-  if (path.split("/").some((part) => {
-    if (!part || part === "." || part === ".." || /[. ]$/.test(part) || reserved.test(part)) return true;
-    if (part.startsWith(".")) return !allowDotDir || SYSTEM_DOT_DIRS.test(part);
-    return false;
-  })) {
-    throw new Error("无法使用绝对路径、隐藏目录或上级目录");
-  }
-  return normalizePath(path);
+  return validateRelativeVaultPath(input, { allowDotDir, normalize: normalizePath });
 }
 
 // 与 Obsidian 的 [[短链接]] 解析顺序一致，解析前后都限定在当前库内。
@@ -284,7 +287,8 @@ export class VaultDocument {
     const dir = directory(this.source?.path);
     const file = this.relocated.has(ref)
       ? this.vault.getFileByPath(this.relocated.get(ref))
-      : (!local && this.vault.getFileByPath(path)) || this.vault.getFileByPath(dir + path);
+      : (!local && this.vault.getFileByPath(path)) || this.vault.getFileByPath(dir + path) ||
+        (!local && vaultLink(this.app, ref, this.source?.path ?? ""));
     if (!file) throw new Error(`库内未找到 ${ref}`);
     return file;
   }
@@ -331,7 +335,140 @@ export class VaultDocument {
     return checkPdf(bytes);
   }
 
-  async readText(ref) {
+  resolveNewNoteFolder(preferences = {}) {
+    const mode = preferences?.newNoteLocation || "obsidian-default";
+    const defaultFolder = () => {
+      if (typeof this.app.fileManager?.getNewFileParent === "function") {
+        const parent = this.app.fileManager.getNewFileParent(this.source?.path ?? "")?.path ?? "";
+        const clean = String(parent).replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+        return clean ? safePath(clean, { allowDotDir: true }) : "";
+      }
+      if (this.source?.path) {
+        return directory(this.source.path).replace(/\/+$/, "");
+      }
+      return "";
+    };
+    const canvasDir = () => {
+      if (!this.source?.path) return defaultFolder();
+      return directory(this.source.path).replace(/\/+$/, "");
+    };
+    if (mode === "custom-folder") {
+      const custom = String(preferences?.newNoteFolder ?? "").replaceAll("\\", "/").replace(/^\/+|\/+$/g, "").trim();
+      return custom ? safePath(custom, { allowDotDir: true }) : "";
+    }
+    if (mode === "canvas-folder") {
+      return canvasDir();
+    }
+    if (mode === "canvas-subfolder") {
+      const baseDir = canvasDir();
+      const rawCanvasName = this.source?.path
+        ? boardStem(this.source.path.split("/").pop() || "")
+        : "未命名";
+      const canvasSlug = sanitizeNoteStem(rawCanvasName, "未命名");
+      const template = String(preferences?.newNoteSubfolder || "cards").replaceAll("{canvas}", canvasSlug);
+      const subParts = normalizeFolderSegments(template).map((seg) => sanitizeNoteStem(seg, "")).filter(Boolean);
+      const combined = [...normalizeFolderSegments(baseDir), ...(subParts.length ? subParts : ["cards"])].join("/");
+      return combined ? safePath(combined, { allowDotDir: true }) : "";
+    }
+    return defaultFolder();
+  }
+
+  async ensureFolder(folderPath) {
+    const parts = normalizeFolderSegments(folderPath);
+    if (!parts.length || typeof this.vault.createFolder !== "function") return;
+    let current = "";
+    for (const part of parts) {
+      current = current ? `${current}/${part}` : part;
+      const existing = this.vault.getAbstractFileByPath(current);
+      if (existing) {
+        if (existing instanceof TFile || (!Array.isArray(existing.children) && typeof existing.extension === "string")) {
+          throw new Error(`路径 ${current} 已存在同名文件，无法创建文件夹`);
+        }
+        continue;
+      }
+      await this.vault.createFolder(current);
+    }
+  }
+
+  availableNotePath(folderPath, stem) {
+    const cleanStem = sanitizeNoteStem(stem, "未命名笔记");
+    const folder = folderPath ? safePath(folderPath, { allowDotDir: true }) : "";
+    const prefix = folder ? `${folder}/` : "";
+    let candidate = safePath(`${prefix}${cleanStem}.md`, { allowDotDir: true });
+    for (let suffix = 1; this.vault.getAbstractFileByPath(candidate); suffix++) {
+      candidate = safePath(`${prefix}${cleanStem} ${suffix}.md`, { allowDotDir: true });
+    }
+    return candidate;
+  }
+
+  async createVaultNote({ requestedPath = null, title = "", text = "", preferences = {} } = {}) {
+    let folder = "";
+    let path = "";
+    if (typeof requestedPath === "string") {
+      const normalized = requestedPath.trim().replaceAll("\\", "/");
+      const stripped = normalized.replace(/\.(?:markdown|md)$/i, "");
+      if (!stripped) throw new Error("请输入有效的笔记文件名");
+      const slash = stripped.lastIndexOf("/");
+      if (slash >= 0) {
+        const rawFolder = stripped.slice(0, slash).replace(/^\/+|\/+$/g, "");
+        const rawName = stripped.slice(slash + 1).trim();
+        folder = rawFolder ? safePath(rawFolder, { allowDotDir: true }) : "";
+        const stem = sanitizeNoteStem(rawName, "");
+        if (!stem) throw new Error("请输入有效的笔记文件名");
+        path = safePath(folder ? `${folder}/${stem}.md` : `${stem}.md`, { allowDotDir: true });
+      } else {
+        folder = this.resolveNewNoteFolder(preferences);
+        const stem = sanitizeNoteStem(stripped, "");
+        if (!stem) throw new Error("请输入有效的笔记文件名");
+        path = safePath(folder ? `${folder}/${stem}.md` : `${stem}.md`, { allowDotDir: true });
+      }
+      if (this.vault.getAbstractFileByPath(path)) {
+        throw new Error(`${path} 已存在，请换一个笔记名称`);
+      }
+    } else {
+      folder = this.resolveNewNoteFolder(preferences);
+      const rawTitle = title || text.split(/\r?\n/).find((line) => line.trim())?.replace(/^[#\s]+/, "") || "";
+      const stem = sanitizeNoteStem(rawTitle, "共享卡片");
+      path = this.availableNotePath(folder, stem);
+    }
+    await this.ensureFolder(folder);
+    const file = await this.vault.create(path, text);
+    this.notes.set(file.path, Promise.resolve({ file, path: file.path, raw: text }));
+    return file;
+  }
+
+  async createSharedNote(text, preferences = {}) {
+    return this.createVaultNote({ text, preferences });
+  }
+
+  noteReference(text) {
+    const ref = /^!?\[\[([^\r\n[\]]+)\]\]$/.exec(text.trim())?.[1].split("|", 1)[0];
+    if (!ref) return null;
+    const hash = ref.indexOf("#");
+    const file = vaultLink(this.app, hash === -1 ? ref : ref.slice(0, hash), this.source?.path ?? "");
+    if (!file || !isNote(file.path) || isBoard(file, this.app)) return null;
+    return { file: file.path, ...(hash === -1 ? {} : { subpath: ref.slice(hash) }) };
+  }
+
+  async readText(ref, subpath) {
+    if (subpath && isNote(ref)) {
+      const file = this.fileFor(ref);
+      const cache = this.app.metadataCache.getFileCache(file);
+      const raw = await this.vault.read(file);
+      if (subpath.startsWith("#^")) {
+        const id = subpath.slice(2);
+        const pos = Object.hasOwn(cache?.blocks ?? {}, id) ? cache.blocks[id].position : null;
+        if (!pos) throw new Error(`未找到笔记块 ${subpath}`);
+        const text = raw.slice(pos.start.offset, pos.end.offset);
+        return text.trimEnd().endsWith("^" + id) ? text.trimEnd().slice(0, -id.length - 1).trimEnd() : text;
+      }
+      const heading = subpath.slice(1);
+      const headings = cache?.headings ?? [];
+      const index = headings.findIndex(item => item.heading === heading);
+      if (index === -1) throw new Error(`未找到笔记标题 ${subpath}`);
+      const next = headings.slice(index + 1).find(item => item.level <= headings[index].level);
+      return raw.slice(headings[index].position.start.offset, next?.position.start.offset);
+    }
     if (/\.draw\.json$/i.test(ref)) {
       const embedded=this.embedded.get(assetKey(ref));
       if(embedded)return embedded.raw;
@@ -468,8 +605,9 @@ export class VaultDocument {
     // 顺序读入，避免一次持有多个完整视频的 ArrayBuffer。
     for (const file of files) {
       try {
-        if (!isAttachment(file.name)) throw new Error(`不支持的附件 ${file.name}`);
-        const path = await this.attach(file.name, this.source?.path, await file.arrayBuffer());
+        if (!isAttachment(file.name) || /[/\\]/.test(file.name)) throw new Error(`不支持的附件 ${file.name}`);
+        const name = safePath(file.name);
+        const path = await this.attach(cleanImageName(name), this.source?.path, await file.arrayBuffer());
         results.push({ file: path });
       } catch (error) {
         // 单个文件也可能是刚录完的音频。必须让录音面板保留片段并显示重试。

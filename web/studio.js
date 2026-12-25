@@ -1,28 +1,36 @@
 import { append, ask, chrome, icon } from './ui/chrome.js'
+import { documentMenuItems } from './ui/menu-items.js'
 import { createSearchPanel, openQuickLinkPicker } from './ui/search-panel.js'
-import { layersPanel } from './ui/layers-panel.js'
+import { layersPanel, nodeTitle } from './ui/layers-panel.js'
+import { backlinksPanel, buildInternalLinks } from './ui/backlinks-panel.js'
 import { delayCall, stopDelay } from './timers.js'
-import { Camera, anchor, bounds, clamp, colorOf, contains, curve, isDarkSurface, marqueeHits, uid } from './ui/geometry.js'
+import { normalizeHost } from './host/contract.js'
+import { detectMac } from './input/modifiers.js'
+import { canTriggerShortcut, resolveCanvasKeydown } from './input/keymap.js'
+import { createStudioState } from './studio/state.js'
+import { createFoldsController } from './studio/folds.js'
+import { createNestedTransferController } from './studio/nested-transfer.js'
+import { createClipboardController } from './studio/clipboard.js'
+import { anchoredCenter, createCaptureMenusController } from './studio/capture-menus.js'
+import { createAiBridgeController } from './studio/ai-bridge.js'
+import { bounds, colorOf, contains, curve, isDarkSurface, marqueeHits, uid } from './ui/geometry.js'
 import { EDGE_DASHES, EDGE_DASH_LABELS, EDGE_SHAPE_LABELS, edgeStyleOf } from './ui/edge-path.js'
 import { applyEdgeStyleAttr, resolveEdgeMenuConfig } from './edge-style-menu.js'
-import { captureRegionPng, copyRegionPngToClipboard, saveRegionPng } from './region-capture.js'
 import { applyThemeToRoot, getTheme, normalizeTheme, resolveThemeId, themePalette } from './themes.js'
 import { createView, markdown, isBase } from './ui/view.js'
-import { showContextMenu } from './ui/context-menu.js'
-import { canvasMenuItems, regionBoxMenuItems, wireDropMenuItems } from './ui/menu-items.js'
 import { installTooltips } from './ui/tooltips.js'
 import {isCanvas,nestedCard} from './nested.js'
 import {isDrawing} from './ui/drawing-file.js'
 import { brushes, linearPrimitives, primitives, installGestures } from './ui/gestures.js'
-import { createRecorder, mediaKind } from './media.js'
-import { transform } from './ink.js'
+import { createRecorder } from './media.js'
 import { isEditablePolyline, isShape, isTextBoxShape, shapeWorldPoints } from './shapes.js'
 import {specOf,withSpec} from './embedded.js'
 import {editEmbed} from './embedded-editor.js'
 import {arrangeSelection,contents} from './arrangement.js'
+import {transform} from './ink.js'
 import {normalizePreferences} from './preferences.js'
 import {
-  MINDMAP_DIRECTIONS, collectSubtreeIds, computeCollapsedState, createChildNode,
+  MINDMAP_DIRECTIONS, collectSubtreeIds, createChildNode,
   createFloatingNode, createSiblingNode, deleteMindmapNode, exportMindmapToMarkdown,
   findRootId, hasMindmapParent, layoutAllMindmaps, layoutMindmapTree, navigateMindmap,
   normalizeMindmap, reorderSibling, splitMarkdownToMindmap, toggleNodeCollapse,
@@ -32,8 +40,6 @@ const clone = value => structuredClone(value)
 const documentName = /\.(canvas|excalidraw(?:\.md)?)$/i
 const tools = ['select','hand', ...brushes,...primitives]
 const brushDefaults = {pen:[4,1],pencil:[2,.82],highlighter:[18,.34],eraser:[24,1]}
-const letters = {v:'select',h:'hand',p:'pen',b:'pencil',m:'highlighter',e:'eraser',r:'rectangle',o:'ellipse',d:'diamond',l:'line',a:'arrow',t:'note',g:'group',f:'fit',c:'palette','?':'help','+':'plus','=':'plus','-':'minus','0':'one'}
-const modKeys = {n:'new',o:'open',s:'save',a:'select-all',k:'link',i:'import',z:'undo',y:'redo',g:'group-selection',d:'duplicate',c:'copy',v:'paste',x:'cut'}
 
 function recolor(n,c,activePalette) {
   const next={...n}
@@ -44,34 +50,21 @@ function recolor(n,c,activePalette) {
 }
 
 // 宿主负责实际 I/O，浏览器和 Obsidian 的事件、渲染和历史共享同一实例模型。
-export function mount(root,host,core,navigation={}) {
+export function mount(root,rawHost,core,navigation={}) {
+  const host=normalizeHost(rawHost)
   const doc=root.ownerDocument
   const win=doc.defaultView
+  const isMac=detectMac(win)
   const lifetime=new win.AbortController()
   const {signal}=lifetime
   const listen=(el,key,handler,extra={})=>el.addEventListener(key,handler,{signal,...extra})
   root.classList.add('rc-studio')
   root.tabIndex=-1
   root.replaceChildren()
-  const s={
-    preferences:normalizePreferences(host.preferences),
-    board:{},title:host.title||'未命名',format:host.format||'canvas',camera:new Camera(),
-    w:root.clientWidth,h:root.clientHeight, tool:'select',color:'#22675e',width:4,opacity:1,
-    shapeStyle:{backgroundColor:'transparent',fillStyle:'solid',strokeStyle:'solid',roughness:1,roundness:null},
-    polyline:null,pendingWire:null,pendingRegion:null,altHover:null,hovered:null,
-    editingEdge:null,editingShape:null,edgeMenuConfig:null,
-    themeId:'default',palette:themePalette('default'),
-    selected:new Set(),selectedInk:new Set(),edge:null,active:null,hidden:new Map(),hiddenInk:new Set(),collapsed:new Map(),collapsedCounts:new Map(),
-    mmCounts:new Map(),mmParents:new Map(),spacePanned:false,touchMode:false,
-    searchHits:new Set(),searchCurrent:null,colorBrush:false,connected:null,
-    drafts:new Map(), originals:new Map(), saving:false,locked:false,pinned:false,
-    get nodes(){return this.board.nodes||[]},
-    get edges(){return this.board.edges||[]},
-    get strokes(){return this.board.runeInk||[]},
-    display(n){return this.collapsed.has(n.id)?{...n,height:40}:n}
-  }
+  const s=createStudioState(root,host)
   const past=[],future=[]
   let dirty=false,revision=0,savedRevision=0,sequence=0,docGeneration=0,clipboard=null
+  let clipboardCopyId=null,copiedText=''
   let frame=null,frameTimer=null,lastFrame=0,full=true,recorder=null,editGroup=null,loading=false
   let shouldFit=true
   let layoutRequest=0,historyRequest=0,defaults=normalizePreferences(host.preferences),overrides={}
@@ -81,7 +74,7 @@ export function mount(root,host,core,navigation={}) {
   const {depth=0,ancestors=[],leave,inline=false}=navigation
   let expanded=null,returnScale=0,enteredAt=0,assetDirty=false
   if(inline)root.classList.add('rc-inline-view')
-  if(host.openNested)host.nestedChanged=()=>{assetDirty=dirty=true;assetVersion++;notify()}
+  if(host.openNested)host.onNestedAssetChanged(()=>{assetDirty=dirty=true;assetVersion++;notify()})
   function syncTheme() {
     const nextId = resolveThemeId(s.board?.runeTheme, s.preferences?.colorTheme)
     const nextDark = isDarkSurface(root)
@@ -302,6 +295,114 @@ export function mount(root,host,core,navigation={}) {
       if (!s.locked) stepLayerOrder(item, delta)
     },
   })
+  const backlinksUi = backlinksPanel(root, {
+    onClose() { backlinksUi.setOpen(false); chromeUpdate() },
+    onRefresh() { backlinksSig = ''; void syncBacklinks(true) },
+    onSelectNode(id) {
+      if (s.locked || signal.aborted) return
+      const node = s.nodes.find(n => n.id === id)
+      if (!node) return
+      view.blur()
+      if (s.hidden.has(id)) {
+        ui.notice('该卡片当前被隐藏或位于折叠群组中，可在图层面板恢复')
+        focusNode(id)
+        repaint()
+        return
+      }
+      clear()
+      s.selected.add(id)
+      s.tool = 'select'
+      focusNode(id)
+      repaint()
+      chromeUpdate()
+    },
+    async onOpenPath(path) {
+      if (typeof host.openVaultPath !== 'function') {
+        ui.notice('当前宿主不支持打开库内文件')
+        return
+      }
+      try {
+        await host.openVaultPath(path)
+      } catch (e) {
+        error(e)
+      }
+    },
+    onInsertPath(path) {
+      if (!s.locked && !signal.aborted) insertFiles([{ file: path }])
+    },
+    async onLinkPath(path) {
+      if (s.locked || signal.aborted) return
+      const source = backlinksCard()
+      if (!source) return
+      let target = s.nodes.find(n => n.type === 'file' && n.file === path && !n.subpath)
+      if (!target) {
+        insertFiles([{ file: path }])
+        target = s.nodes.find(n => n.type === 'file' && n.file === path && !n.subpath && s.selected.has(n.id))
+      }
+      if (!target) {
+        ui.notice('无法把该文件插入为画布卡片')
+        return
+      }
+      if (linkCards(source.id, target.id)) ui.notice(`已关联卡片：${nodeTitle(target)}`)
+    },
+  })
+  let backlinksSig = '', backlinksToken = 0, backlinksTimer = null
+  function backlinksCard() {
+    if (s.selected.size !== 1 || s.selectedInk.size || s.edge != null) return null
+    return s.nodes.find(n => s.selected.has(n.id)) ?? null
+  }
+  async function syncBacklinks(force = false) {
+    if (signal.aborted) return
+    const card = backlinksCard()
+    const internal = card ? buildInternalLinks(s.nodes, s.edges, card.id) : []
+    const sig = [docGeneration, revision, card?.id || '', card?.file || '', internal.map(i => i.id + ':' + i.direction).join(',')].join('|')
+    if (!force && sig === backlinksSig) return
+    backlinksSig = sig
+    const token = ++backlinksToken
+    const vault = typeof host.getBacklinks === 'function'
+    const sections = []
+    if (card) {
+      sections.push({
+        key: 'internal',
+        title: '画板内关联',
+        hint: internal.length ? '点击卡片可定位' : '',
+        items: internal,
+      })
+    }
+    let data = null
+    const query = card ? (card.type === 'file' ? { path: card.file, board: false } : null) : { path: null, board: true }
+    if (vault && query) {
+      try {
+        data = await host.getBacklinks(query)
+      } catch (e) {
+        if (!signal.aborted) error(e)
+      }
+      if (token !== backlinksToken || !backlinksUi.isOpen()) return
+    }
+    const items = list => (list || []).map(item => ({
+      type: 'file',
+      path: item.path,
+      title: item.title || item.path.split('/').pop(),
+      kind: item.kind || 'file',
+    }))
+    if (data) {
+      sections.push({ key: 'incoming', title: card ? '链接到此卡片' : '引用本画板', items: items(data.incoming) })
+      sections.push({ key: 'outgoing', title: card ? '此卡片链接到' : '本画板链接到', items: items(data.outgoing) })
+    }
+    const total = sections.reduce((sum, section) => sum + section.items.length, 0)
+    const subtitle = card
+      ? `${nodeTitle(card)} · ${total} 条关联`
+      : total ? `整张画板 · ${total} 条库内引用` : '整张画板'
+    backlinksUi.update({
+      subtitle,
+      sections,
+      canLink: Boolean(card),
+      emptyTitle: total ? '' : card ? '没有找到反向链接' : '还没有其他笔记引用本画板',
+      emptyHint: total ? '' : vault
+        ? card ? '可在笔记中用 [[笔记]] 或块引用指向它，再用「按双链自动连线」补齐画板连线' : '在笔记中用 ![[文件名.canvas]] 嵌入后会出现在这里'
+        : '独立网页版无法读取库内反向链接，这里只显示画板内关联',
+    })
+  }
   const ui=chrome(root,action,Boolean(host.pin),typeof host.package==='function',{
     global:host.openSettings,
     nested:Boolean(leave||host.nested),
@@ -312,7 +413,7 @@ export function mount(root,host,core,navigation={}) {
     },
     boardTheme(nextTheme){ void action('board-theme', nextTheme) },
     reset(){overrides={};updatePreferences(defaults)}
-  }, historyHooks, Boolean(host.revealFile), [searchUi.element, layersUi.element],
+  }, historyHooks, Boolean(host.revealFile), [searchUi.element, layersUi.element, backlinksUi.element],
     typeof host.startDrag === 'function' ? ev => host.startDrag(ev, selectedNodes()) : null,
     Boolean(host.ai))
   async function refreshHistory(showLoading=false){
@@ -401,7 +502,97 @@ export function mount(root,host,core,navigation={}) {
     }
     return out
   }
-  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,brushSelection,toggleMindmapCollapse,mindmapEnabled:()=>mindmapConfig().enabled,subtreeIds,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,dropRegionBox,touchFeedback,touchUndo,touchRedo,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
+  let importAt
+  const {
+    countOwnHidden,
+    hasAnyHidden,
+    fold,
+    toggleNodeHidden,
+    toggleInkHidden,
+    showAllHidden,
+    stepLayerOrder,
+    refreshFolds,
+  } = createFoldsController({ s, core, view, ui, clear, change, repaint })
+  const {
+    probeNestedDrop,
+    probeNestedCard,
+    completeInject,
+    completeExtract,
+    projectClient,
+    acceptInjected,
+    hitAtClient,
+    removeExtracted,
+    restoreExtracted,
+  } = createNestedTransferController({
+    s, host, view, ui, signal, past, inline,
+    isExpanded: () => Boolean(expanded),
+    isLoading: () => loading,
+    isRecording: () => Boolean(recorder),
+    clear, snapshot, commit, save, error,
+  })
+  const { aiSelectionMeta, createAiBridge } = createAiBridgeController({
+    s, host, core, win, ui, signal,
+    getDocGeneration: () => docGeneration,
+    selectedNodes, members, middle, mindmapConfig,
+    clear, refreshFolds, repaint, commit,
+    disableFit: () => { shouldFit = false },
+    error,
+  })
+  const {
+    hideContextMenu,
+    openMenu,
+    clearPendingWire,
+    clearPendingRegion,
+    copyCardPng,
+    dropRegionBox,
+    dropWire,
+    context,
+  } = createCaptureMenusController({
+    root, doc, win, s, host, core, view, ui, layersUi, signal, isMac,
+    isLoading: () => loading,
+    getDocGeneration: () => docGeneration,
+    getClipboard: () => clipboard,
+    getFileInput: () => fileInput,
+    setImportAt: value => { importAt = value },
+    setPendingLink: value => { pendingLink = value },
+    getPendingLink: () => pendingLink,
+    setImportWire: value => { importWire = value },
+    setPendingRegionBox: value => { pendingRegionBox = value },
+    getPendingRegionBox: () => pendingRegionBox,
+    setImportRegion: value => { importRegion = value },
+    clear, repaint, error, action, selectedNodes, mindmapConfig,
+    currentEdgeMenuConfig, hasInkGroupSelection, canGroupInk, hasAnyHidden,
+    aiSelectionMeta, openQuickLink,
+  })
+  const {
+    capture,
+    paste,
+    publishCopy,
+    referencesFromText,
+    pasteCards,
+    insertFiles,
+    insertText,
+    insertLink,
+    importFiles,
+  } = createClipboardController({
+    s, host, core, win, view, signal,
+    getExpanded: () => expanded,
+    getDocGeneration: () => docGeneration,
+    getGestures: () => gestures,
+    members, clear, change, repaint, middle, newItem, add, fit,
+    openMenu, collectNoteTexts,
+    consumePendingLink, consumePendingRegion, fitNodeToRegion, anchoredCenter,
+    onCopyMeta: (copyId, text) => { clipboardCopyId = copyId; copiedText = text },
+  })
+  function canSingleClickEdit(node, ev) {
+    if (s.locked || s.colorBrush || s.active != null || s.editingShape != null) return false
+    if (!node || node.type === 'group' || node.runeFolded || isDrawing(node) || isCanvas(node) || isBase(node) || specOf(node)) return false
+    if (ev?.target?.closest?.('.rc-md-header')) return false
+    if (isTextBoxShape(node)) return true
+    return !isShape(node) && (node.type === 'text' || (markdown(node) && !node.subpath && !host.readOnly))
+  }
+  let docMenuOpen = false
+  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,brushSelection,toggleMindmapCollapse,mindmapEnabled:()=>mindmapConfig().enabled,subtreeIds,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,dropRegionBox,touchFeedback,touchUndo,touchRedo,canSingleClickEdit,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
   if(leave&&!inline){
     const back=append(root,'rc-sub-back','← 返回上一级  ·  第 '+depth+' 层','button')
     back.dataset.interactive=''
@@ -409,224 +600,6 @@ export function mount(root,host,core,navigation={}) {
     back.onclick=leave
   }
   installTooltips(root,signal)
-  let contextMenu=null, importAt
-  function clearPendingWire() {
-    pendingLink = null
-    importWire = null
-    if (s.pendingWire) {
-      s.pendingWire = null
-      repaint(false)
-    }
-  }
-  function clearPendingRegion() {
-    pendingRegionBox = null
-    importRegion = null
-    if (s.pendingRegion) {
-      s.pendingRegion = null
-      repaint(false)
-    }
-  }
-  async function exportRegionScreenshot(rect, mode) {
-    try {
-      ui.notice(mode === 'copy' ? '正在生成选中区域高清截图…' : '正在导出选中区域截图…')
-      const { blob, width, height } = await captureRegionPng({ s, root, view, core, rect })
-      if (signal.aborted) return
-      if (mode === 'copy') {
-        view.stage.focus?.({ preventScroll: true })
-        const ok = await copyRegionPngToClipboard(blob, win)
-        if (ok) {
-          ui.notice(`已复制选中区域 PNG 截图到剪贴板（${width}×${height}）`)
-          return
-        }
-        const cleanTitle = (s.title || 'canvas').replace(/\.(canvas|excalidraw(?:\.md)?)$/i, '').replace(/[\\/:*?"<>|]/g, '_')
-        const saved = await saveRegionPng(blob, { host, doc, win, suggestedName: `${cleanTitle}-region-${Date.now()}.png` })
-        ui.notice(`剪贴板写入受限，已自动保存截图：${saved.path}`)
-      } else {
-        const cleanTitle = (s.title || 'canvas').replace(/\.(canvas|excalidraw(?:\.md)?)$/i, '').replace(/[\\/:*?"<>|]/g, '_')
-        const saved = await saveRegionPng(blob, { host, doc, win, suggestedName: `${cleanTitle}-region-${Date.now()}.png` })
-        ui.notice(saved.kind === 'vault'
-          ? `已保存区域截图到库内：${saved.path}（${width}×${height}）`
-          : `已下载区域截图：${saved.path}（${width}×${height}）`)
-      }
-    } catch (e) {
-      error('区域截图导出失败：' + (e?.message || e))
-    }
-  }
-  function dropRegionBox({ rect, clientX, clientY, event }) {
-    if (s.locked || signal.aborted || loading) return
-    clearPendingWire()
-    contextMenu?.hide?.()
-    ui.toggle('')
-    s.pendingRegion = rect
-    repaint(false)
-    const generation = docGeneration
-    const center = { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
-    let picked = false
-    const menuEvent = {
-      type: 'pointerup',
-      button: 0,
-      clientX: Number.isFinite(clientX) ? clientX : event?.clientX ?? 0,
-      clientY: Number.isFinite(clientY) ? clientY : event?.clientY ?? 0,
-      timeStamp: event?.timeStamp ?? 0,
-      preventDefault() { event?.preventDefault?.() },
-    }
-    const items = regionBoxMenuItems({ vault: Boolean(host.pickVaultFile) }, key => {
-      picked = true
-      if (generation !== docGeneration || signal.aborted) {
-        clearPendingRegion()
-        return
-      }
-      if (key === 'region-copy-png' || key === 'region-save-png') {
-        clearPendingRegion()
-        void exportRegionScreenshot(rect, key === 'region-copy-png' ? 'copy' : 'save')
-        return
-      }
-      const regionSpec = { rect, generation }
-      if (key === 'import') {
-        importRegion = regionSpec
-        importAt = center
-        fileInput.click()
-        return
-      }
-      pendingRegionBox = regionSpec
-      void Promise.resolve(action(key, undefined, center)).finally(() => {
-        if (pendingRegionBox === regionSpec) clearPendingRegion()
-      })
-    })
-    const onClose = () => {
-      if (!picked) clearPendingRegion()
-    }
-    contextMenu = host.contextMenu
-      ? host.contextMenu(menuEvent, items, onClose)
-      : showContextMenu(root, menuEvent, items, signal, onClose)
-  }
-  function oppositeSide(fromSide, srcRect, toWorld) {
-    const start = anchor(srcRect, fromSide)
-    const dx = toWorld.x - start.x
-    const dy = toWorld.y - start.y
-    if (Math.hypot(dx, dy) < 12) {
-      return ({ left: 'right', right: 'left', top: 'bottom', bottom: 'top' })[fromSide] || 'left'
-    }
-    return Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'left' : 'right') : (dy >= 0 ? 'top' : 'bottom')
-  }
-  function anchoredCenter(world, width, height, toSide) {
-    if (toSide === 'left') return { x: Math.round(world.x + width / 2), y: Math.round(world.y) }
-    if (toSide === 'right') return { x: Math.round(world.x - width / 2), y: Math.round(world.y) }
-    if (toSide === 'top') return { x: Math.round(world.x), y: Math.round(world.y + height / 2) }
-    if (toSide === 'bottom') return { x: Math.round(world.x), y: Math.round(world.y - height / 2) }
-    return world
-  }
-  function dropWire({ fromNode, fromSide, world, clientX, clientY, event }) {
-    if (s.locked || signal.aborted || loading) return
-    const src = s.nodes.find(n => n.id === fromNode)
-    if (!src) return
-    contextMenu?.hide?.()
-    ui.toggle('')
-    const toSide = oppositeSide(fromSide, s.display(src), world)
-    s.pendingWire = { fromNode, fromSide, to: world, toSide }
-    repaint(false)
-    const generation = docGeneration
-    const hasExisting = s.nodes.some(n =>
-      n.id !== fromNode && n.type !== 'group' && !isShape(n) && !s.hidden.has(n.id)
-    )
-    let picked = false
-    const menuEvent = {
-      type: 'pointerup',
-      button: 0,
-      clientX: Number.isFinite(clientX) ? clientX : event?.clientX ?? 0,
-      clientY: Number.isFinite(clientY) ? clientY : event?.clientY ?? 0,
-      timeStamp: event?.timeStamp ?? 0,
-      preventDefault() { event?.preventDefault?.() },
-    }
-    const items = wireDropMenuItems({ vault: Boolean(host.pickVaultFile), hasExisting }, key => {
-      picked = true
-      if (generation !== docGeneration || signal.aborted) {
-        clearPendingWire()
-        return
-      }
-      if (key === 'existing') {
-        s.pendingWire = null
-        pendingLink = null
-        repaint(false)
-        openQuickLink(src, fromSide)
-        return
-      }
-      const linkSpec = { fromNode, fromSide, toSide, world, generation }
-      if (key === 'import') {
-        importWire = linkSpec
-        importAt = world
-        fileInput.click()
-        return
-      }
-      pendingLink = linkSpec
-      void Promise.resolve(action(key, undefined, world)).finally(() => {
-        if (pendingLink === linkSpec) clearPendingWire()
-      })
-    })
-    const onClose = () => {
-      if (!picked) clearPendingWire()
-    }
-    contextMenu = host.contextMenu
-      ? host.contextMenu(menuEvent, items, onClose)
-      : showContextMenu(root, menuEvent, items, signal, onClose)
-  }
-  function context(event,at){
-    if(s.locked||s.gesture||signal.aborted||loading)return
-    clearPendingWire()
-    contextMenu?.hide?.()
-    ui.toggle('')
-    const edge=s.edges.find(e=>e.id===event.target?.closest?.('[data-edge]')?.dataset.edge)
-    const stroke=edge?null:view.ink.hit(s.strokes,at,5/s.camera.z,s.hiddenInk)
-    const node=stroke==null&&!edge?view.hit(at):null
-    if(edge){clear();s.edge=edge.id}
-    else if(stroke!=null){
-      if(!s.selectedInk.has(stroke)){
-        clear()
-        const hitStroke=s.strokes.find(st=>st.id===stroke)
-        if(hitStroke?.groupId){
-          for(const st of s.strokes)if(st.groupId===hitStroke.groupId&&!st.hidden&&!s.hiddenInk.has(st.id))s.selectedInk.add(st.id)
-        }else{
-          s.selectedInk.add(stroke)
-        }
-      }
-    }
-    else if(node){if(!s.selected.has(node.id)){clear();s.selected.add(node.id)}}
-    else clear()
-    const generation=docGeneration
-    const chosen=selectedNodes()
-    const mmCfg=mindmapConfig()
-    const singleNode=chosen.length===1&&!s.selectedInk.size?chosen[0]:null
-    const mindmapMenu={
-      enabled:mmCfg.enabled,
-      hasParent:Boolean(singleNode&&hasMindmapParent(core,s.board,singleNode.id)),
-      hasChildren:Boolean(singleNode&&s.mmParents.has(singleNode.id)),
-      collapsed:Boolean(singleNode?.collapsed),
-      canSplitHeadings:Boolean(singleNode&&!isShape(singleNode)&&!specOf(singleNode)&&(singleNode.type==='text'||markdown(singleNode))),
-    }
-    const baseIdsForMenu=singleNode&&!isShape(singleNode)&&!specOf(singleNode)&&(singleNode.type==='text'||markdown(singleNode))&&typeof host.renderDynamicCard==='function'
-      ?(view.upstreamBasesOf?.(singleNode.id)||[])
-      :[]
-    const rawForMenu=baseIdsForMenu.length
-      ?(markdown(singleNode)?(s.drafts.get(singleNode.file)??s.originals.get(singleNode.file)??''):(singleNode.text||''))
-      :''
-    const dynamicCardMenu=baseIdsForMenu.length?{
-      connected:true,
-      active:Boolean(host.hasDynamicSyntax?.(rawForMenu)),
-    }:null
-    const items=canvasMenuItems({edge,edgeStyle:edge?edgeStyleOf(edge):null,edgeMenuConfig:currentEdgeMenuConfig(),target:node,count:chosen.length+s.selectedInk.size,
-      selectedNodes:chosen.length,selectedInk:s.selectedInk.size,
-      selectedInkGroup:hasInkGroupSelection(),canGroupInk:canGroupInk(),
-      hasHidden:hasAnyHidden(),layersOpen:layersUi.isOpen(),
-      groupFolded:Boolean(singleNode?.type==='group'&&s.collapsed.has(singleNode.id)),
-      groups:chosen.filter(n=>n.type==='group').length,canPaste:!!clipboard,vault:!!host.pickVaultFile,
-      canReveal:Boolean(host.revealFile),mindmap:mindmapMenu,dynamicCard:dynamicCardMenu,
-      aiActions:host.ai?host.ai.actionsFor(aiSelectionMeta()):null,
-      canEdit:node&&!isDrawing(node)&&(node.type!=='file'||markdown(node)||isBase(node)||isCanvas(node)||specOf(node))},(name,val)=>{
-      if(generation===docGeneration&&!signal.aborted)return action(name,val,at)
-    })
-    repaint()
-    contextMenu=host.contextMenu?host.contextMenu(event,items):showContextMenu(root,event,items,signal)
-  }
   const drop=append(root,'rc-drop','松开以插入文件')
   const mic=append(root,'rc-audio-box')
   mic.dataset.interactive=''
@@ -753,6 +726,7 @@ export function mount(root,host,core,navigation={}) {
       canFoldGroup:Boolean(s.selected.size===1&&!s.selectedInk.size&&target?.type==='group'),
       canHideSelection:Boolean(!edge&&(s.selected.size>0||s.selectedInk.size>0)),
       layersOpen:layersUi.isOpen(),
+      backlinksOpen:backlinksUi.isOpen(),
       hiddenCount:countOwnHidden(),
       canEdit:!!edge||s.selected.size===1&&target&&!isDrawing(target)&&(target.type!=='file'||markdown(target)||isBase(target)||isCanvas(target)),
       canFoldCard:selectedNodes().some(n=>n.type!=='group'&&!isShape(n)&&!isDrawing(n)),
@@ -765,6 +739,7 @@ export function mount(root,host,core,navigation={}) {
       shapeStyleTarget,shapeStyle:s.shapeStyle,isShapeTool:primitives.includes(s.tool),
       mindmap:mindmapConfig()
     })
+    if(backlinksUi.isOpen())void syncBacklinks()
     layersUi.update({
       nodes:s.nodes,
       strokes:s.strokes,
@@ -801,12 +776,12 @@ export function mount(root,host,core,navigation={}) {
     const neighbors = new Set(res?.neighborNodes || [])
     s.connected = edges.size || neighbors.size ? { edges, neighbors } : null
   }
-  async function collectNoteTexts(loadMissing = false) {
+  async function collectNoteTexts(loadMissing = false, targetNodes = s.nodes) {
     const texts = {}
     const pending = []
     const token = docGeneration
-    for (const n of s.nodes) {
-      if (!markdown(n)) continue
+    for (const n of targetNodes || []) {
+      if (!markdown(n) || n.subpath) continue
       const existing = s.drafts.get(n.file) ?? s.originals.get(n.file)
       if (typeof existing === 'string') {
         texts[n.file] = existing
@@ -975,497 +950,6 @@ export function mount(root,host,core,navigation={}) {
     if (Object.keys(patch).length) change(patch)
     else repaint()
   }
-  function probeNestedDrop(worldPt, clientX, clientY, memberIds, strokeIds, copy = false) {
-    const hasNodes = Boolean(memberIds?.size)
-    const hasStrokes = Boolean(strokeIds?.size)
-    if (inline || expanded || s.locked || loading || s.saving || (!hasNodes && !hasStrokes)) return null
-    for (let i = s.nodes.length - 1; i >= 0; i--) {
-      const target = s.nodes[i]
-      if (!target || s.hidden.has(target.id) || memberIds?.has(target.id)) continue
-      if (!isCanvas(target)) continue
-      const targetRect = s.display(target)
-      if (!contains(targetRect, worldPt)) continue
-      const proj = view.projectNestedDrop?.(target.id, clientX, clientY)
-      if (!proj?.world) continue
-      if (hasNodes) {
-        const movingNodes = s.nodes.filter(n => memberIds.has(n.id))
-        if (movingNodes.some(n => isCanvas(n) && (n.file === target.file || n.file === proj.childIdentity))) {
-          return null
-        }
-      }
-      const invScale = proj.pxPerWorld > 0 && Number.isFinite(proj.pxPerWorld)
-        ? clamp(s.camera.z / proj.pxPerWorld, 0.25, 12)
-        : 1
-      return {
-        targetCanvasId: target.id,
-        targetRect,
-        title: proj.title || target.file.split('/').pop(),
-        childWorld: proj.world,
-        invScale,
-        copy: Boolean(copy),
-      }
-    }
-    return null
-  }
-  function scaleStrokeToBox(stroke, box, scale, centerX, centerY, targetBox) {
-    return transform(clone(stroke), {
-      originX: box.x,
-      originY: box.y,
-      scaleX: scale,
-      scaleY: scale,
-      x: centerX - targetBox.width / 2 - box.x,
-      y: centerY - targetBox.height / 2 - box.y,
-    })
-  }
-  async function completeInject({ before, memberIds = [], strokeIds = [], dropTarget }) {
-    if (!before || (!memberIds.length && !strokeIds.length) || !dropTarget || signal.aborted) return
-    const idSet = new Set(memberIds)
-    const strokeSet = new Set(strokeIds)
-    const sourceNodes = (before.nodes || []).filter(n => idSet.has(n.id))
-    const sourceStrokes = (before.runeInk || []).filter(st => strokeSet.has(st.id))
-    if (!sourceNodes.length && !sourceStrokes.length) return
-    const box = bounds([...sourceNodes, ...sourceStrokes.map(view.ink.bounds)])
-    if (!box) return
-    const scale = Number.isFinite(dropTarget.invScale) && dropTarget.invScale > 0 ? dropTarget.invScale : 1
-    const targetBox = sourceNodes.length
-      ? {
-          width: Math.max(40, Math.round(box.width * scale)),
-          height: Math.max(28, Math.round(box.height * scale)),
-        }
-      : {
-          width: box.width * scale,
-          height: box.height * scale,
-        }
-    const scaledNodes = sourceNodes.map(n =>
-      scaleExtractedNode(n, box, scale, dropTarget.childWorld.x, dropTarget.childWorld.y, targetBox)
-    )
-    const scaledStrokes = sourceStrokes.map(st =>
-      scaleStrokeToBox(st, box, scale, dropTarget.childWorld.x, dropTarget.childWorld.y, targetBox)
-    )
-    const internalEdges = (before.edges || [])
-      .filter(e => e.fromNode !== e.toNode && idSet.has(e.fromNode) && idSet.has(e.toNode))
-      .map(clone)
-    const pickedDrafts = {}
-    for (const n of sourceNodes) {
-      if (markdown(n) && s.drafts.has(n.file)) pickedDrafts[n.file] = s.drafts.get(n.file)
-    }
-    let res
-    try {
-      res = await view.injectIntoNested?.(dropTarget.targetCanvasId, {
-        nodes: scaledNodes,
-        edges: internalEdges,
-        strokes: scaledStrokes,
-        drafts: pickedDrafts,
-      })
-    } catch (e) {
-      error(`写入子画布失败：${e?.message || e}`)
-      return
-    }
-    if (!res?.ok) {
-      error(`移入子画布失败：${res?.reason || '未知原因'}`)
-      return
-    }
-    const nestedMove = {
-      direction: 'in',
-      sourceCanvasId: dropTarget.targetCanvasId,
-      sourceIds: [...(res.insertedIds || [])],
-      sourceStrokeIds: [...(res.insertedStrokeIds || [])],
-      nodes: clone(res.nodes || []),
-      edges: clone(res.edges || []),
-      strokes: clone(res.strokes || []),
-      drafts: clone(pickedDrafts),
-    }
-    const prev = snapshot()
-    const count = sourceNodes.length + sourceStrokes.length
-    if (!dropTarget.copy) {
-      const nextBoard = { ...s.board }
-      if (sourceNodes.length) {
-        nextBoard.nodes = s.nodes.filter(n => !idSet.has(n.id))
-        nextBoard.edges = s.edges.filter(e => !idSet.has(e.fromNode) && !idSet.has(e.toNode))
-      }
-      if (sourceStrokes.length) {
-        nextBoard.runeInk = s.strokes.filter(st => !strokeSet.has(st.id))
-      }
-      s.board = nextBoard
-      clear()
-      s.selected.add(dropTarget.targetCanvasId)
-    }
-    commit(prev.board, prev.drafts, null, nestedMove)
-    view.stage.focus?.({ preventScroll: true })
-    if (dropTarget.copy) {
-      ui.notice(res.saved
-        ? `已复制 ${count} 项内容到子画布（已保存子画布，支持 Ctrl+Z 撤销）`
-        : `已复制 ${count} 项内容到子画布（支持 Ctrl+Z 撤销）`)
-    } else {
-      ui.notice(res.saved
-        ? `已移入 ${count} 项内容到子画布（已保存子画布，支持 Ctrl+Z 撤销恢复）`
-        : `已移入 ${count} 项内容到子画布（支持 Ctrl+Z 撤销恢复）`)
-    }
-  }
-  function probeNestedCard(nodeId, clientX, clientY) {
-    if (inline || expanded || s.locked || loading || s.saving) return null
-    const hostNode = s.nodes.find(n => n.id === nodeId)
-    if (!hostNode || !isCanvas(hostNode)) return null
-    const hit = view.probeNested?.(nodeId, clientX, clientY) ?? null
-    if (!hit) return null
-    let parentBox = null
-    let extractScale = 1
-    if (hit.clientBox && hit.box?.width > 0 && hit.box?.height > 0) {
-      const stageRect = view.stage.getBoundingClientRect?.()
-      if (stageRect && stageRect.width && stageRect.height) {
-        const tl = s.camera.world({ x: hit.clientBox.left - stageRect.left, y: hit.clientBox.top - stageRect.top })
-        const br = s.camera.world({
-          x: hit.clientBox.left + hit.clientBox.width - stageRect.left,
-          y: hit.clientBox.top + hit.clientBox.height - stageRect.top,
-        })
-        const pw = Math.max(1, br.x - tl.x)
-        const ph = Math.max(1, br.y - tl.y)
-        parentBox = { x: tl.x, y: tl.y, width: pw, height: ph }
-        const rawScale = pw / hit.box.width
-        if (Number.isFinite(rawScale) && rawScale > 0) {
-          extractScale = clamp(rawScale, 0.08, 4)
-        }
-      }
-    }
-    const scaledBox = hit.box
-      ? {
-          x: 0,
-          y: 0,
-          width: Math.max(40, Math.round(hit.box.width * extractScale)),
-          height: Math.max(28, Math.round(hit.box.height * extractScale)),
-        }
-      : null
-    return { ...hit, parentBox, extractScale, scaledBox }
-  }
-  function scaleExtractedNode(rawNode, box, scale, centerX, centerY, targetBox) {
-    const item = clone(rawNode)
-    const width = Math.max(40, Math.round((rawNode.width || 40) * scale))
-    const height = Math.max(28, Math.round((rawNode.height || 28) * scale))
-    const relX = (rawNode.x - box.x) * scale
-    const relY = (rawNode.y - box.y) * scale
-    item.x = Math.round(centerX - targetBox.width / 2 + relX)
-    item.y = Math.round(centerY - targetBox.height / 2 + relY)
-    item.width = width
-    item.height = height
-    if (item.runeFoldedHeight != null) {
-      item.runeFoldedHeight = Math.max(44, Math.round(item.runeFoldedHeight * scale))
-    }
-    if (item.excalidraw && typeof item.excalidraw === 'object') {
-      item.excalidraw.width = width
-      item.excalidraw.height = height
-      if (Array.isArray(item.excalidraw.points)) {
-        item.excalidraw.points = item.excalidraw.points.map(pt =>
-          Array.isArray(pt) ? [pt[0] * scale, pt[1] * scale] : pt
-        )
-      }
-    }
-    return item
-  }
-  async function completeExtract(g) {
-    const hasNodes = Boolean(g?.payload?.nodes?.length)
-    const hasStrokes = Boolean(g?.payload?.strokes?.length)
-    if ((!hasNodes && !hasStrokes) || signal.aborted) return
-    const { sourceCanvasId, payload, to, copy } = g
-    const selfPath = host.identity || null
-    if (selfPath && (payload.nodes || []).some(n => isCanvas(n) && n.file === selfPath)) {
-      error('不能将当前画布自身作为嵌套卡片拖出')
-      return
-    }
-    const box = payload.box || bounds([...(payload.nodes || []), ...(payload.strokes || []).map(view.ink.bounds)])
-    if (!box) return
-    const scale = Number.isFinite(payload.extractScale) && payload.extractScale > 0 ? payload.extractScale : 1
-    const targetBox = hasNodes
-      ? (payload.scaledBox || {
-          width: Math.max(40, Math.round(box.width * scale)),
-          height: Math.max(28, Math.round(box.height * scale)),
-        })
-      : {
-          width: box.width * scale,
-          height: box.height * scale,
-        }
-    const idMap = new Map()
-    const insertedNodes = (payload.nodes || []).map(n => {
-      const nextId = uid()
-      idMap.set(n.id, nextId)
-      const scaled = scaleExtractedNode(n, box, scale, to.x, to.y, targetBox)
-      scaled.id = nextId
-      return scaled
-    })
-    const insertedStrokes = (payload.strokes || []).map(st => ({
-      ...scaleStrokeToBox(st, box, scale, to.x, to.y, targetBox),
-      id: uid(),
-    }))
-    const insertedEdges = (payload.edges || [])
-      .filter(e => idMap.has(e.fromNode) && idMap.has(e.toNode))
-      .map(e => ({ ...clone(e), id: uid(), fromNode: idMap.get(e.fromNode), toNode: idMap.get(e.toNode) }))
-    const prev = snapshot()
-    if (payload.drafts && Object.keys(payload.drafts).length) {
-      const nextDrafts = new Map(s.drafts)
-      for (const [file, text] of Object.entries(payload.drafts)) {
-        if (!nextDrafts.has(file)) nextDrafts.set(file, text)
-      }
-      s.drafts = nextDrafts
-    }
-    const nextBoard = {
-      ...s.board,
-      ...(insertedNodes.length ? { nodes: [...s.nodes, ...insertedNodes] } : {}),
-      ...(insertedEdges.length ? { edges: [...s.edges, ...insertedEdges] } : {}),
-      ...(insertedStrokes.length ? { runeInk: [...s.strokes, ...insertedStrokes] } : {}),
-    }
-    const nestedMove = copy ? null : {
-      direction: 'out',
-      sourceCanvasId,
-      sourceIds: [...(payload.sourceIds || [])],
-      sourceStrokeIds: [...(payload.sourceStrokeIds || [])],
-      nodes: clone(payload.nodes || []),
-      edges: clone(payload.incidentEdges || payload.edges || []),
-      strokes: clone(payload.strokes || []),
-      drafts: clone(payload.drafts || {}),
-    }
-    s.board = nextBoard
-    clear()
-    for (const n of insertedNodes) s.selected.add(n.id)
-    for (const st of insertedStrokes) s.selectedInk.add(st.id)
-    commit(prev.board, prev.drafts, null, nestedMove)
-    view.stage.focus?.({ preventScroll: true })
-    const count = insertedNodes.length + insertedStrokes.length
-    if (copy) {
-      ui.notice(`已从子画布复制 ${count} 项内容到当前画布`)
-      return
-    }
-    try {
-      const res = await view.removeFromNested?.(sourceCanvasId, payload.sourceIds, payload.sourceStrokeIds)
-      if (res?.ok && res.saved) {
-        ui.notice(`已从子画布移出 ${count} 项内容到当前画布（已保存子画布，支持 Ctrl+Z 撤销恢复）`)
-      } else if (res?.ok) {
-        ui.notice(`已从子画布移出 ${count} 项内容（子画布尚未写入磁盘，支持 Ctrl+Z 撤销恢复）`)
-      } else {
-        if (past.length && past.at(-1).nestedMove === nestedMove) past.at(-1).nestedMove = null
-        error(`已将内容放入当前画布，但更新子画布失败：${res?.reason || '未知原因'}`)
-      }
-    } catch (e) {
-      if (past.length && past.at(-1).nestedMove === nestedMove) past.at(-1).nestedMove = null
-      error(`已将内容放入当前画布，但保存子画布失败：${e?.message || e}`)
-    }
-  }
-  function projectClient(clientX, clientY) {
-    if (signal.aborted || loading || s.locked) return null
-    const rect = view.stage.getBoundingClientRect?.()
-    if (!rect || !rect.width || !rect.height) return null
-    const sw = s.w || rect.width
-    const sh = s.h || rect.height
-    const sx = (clientX - rect.left) * (sw / rect.width)
-    const sy = (clientY - rect.top) * (sh / rect.height)
-    const pxPerWorld = s.camera.z * (rect.width / sw)
-    return { world: s.camera.world({ x: sx, y: sy }), pxPerWorld }
-  }
-  async function acceptInjected(payload) {
-    if (signal.aborted || loading || s.locked || s.saving || recorder) {
-      return { ok: false, reason: '子画布当前正忙或正在保存' }
-    }
-    const incomingNodes = Array.isArray(payload?.nodes) ? payload.nodes : []
-    const incomingStrokes = Array.isArray(payload?.strokes) ? payload.strokes : []
-    if (!incomingNodes.length && !incomingStrokes.length) return { ok: false, reason: '没有可移入的内容' }
-    const existingIds = new Set(s.nodes.map(n => n.id))
-    const idMap = new Map()
-    const insertedNodes = incomingNodes.map(raw => {
-      let nextId = raw.id && !existingIds.has(raw.id) ? raw.id : uid()
-      while (existingIds.has(nextId)) nextId = uid()
-      existingIds.add(nextId)
-      idMap.set(raw.id, nextId)
-      return { ...clone(raw), id: nextId }
-    })
-    const existingEdgeIds = new Set(s.edges.map(e => e.id))
-    const insertedEdges = (payload.edges || [])
-      .filter(e => idMap.has(e.fromNode) && idMap.has(e.toNode))
-      .map(e => {
-        let eid = e.id && !existingEdgeIds.has(e.id) ? e.id : uid()
-        while (existingEdgeIds.has(eid)) eid = uid()
-        existingEdgeIds.add(eid)
-        return { ...clone(e), id: eid, fromNode: idMap.get(e.fromNode), toNode: idMap.get(e.toNode) }
-      })
-    const existingStrokeIds = new Set(s.strokes.map(st => st.id))
-    const insertedStrokes = incomingStrokes.map(raw => {
-      let sid = raw.id && !existingStrokeIds.has(raw.id) ? raw.id : uid()
-      while (existingStrokeIds.has(sid)) sid = uid()
-      existingStrokeIds.add(sid)
-      return { ...clone(raw), id: sid }
-    })
-    const prev = snapshot()
-    if (payload.drafts && Object.keys(payload.drafts).length) {
-      const nextDrafts = new Map(s.drafts)
-      for (const [file, text] of Object.entries(payload.drafts)) {
-        if (!nextDrafts.has(file)) nextDrafts.set(file, text)
-      }
-      s.drafts = nextDrafts
-    }
-    s.board = {
-      ...s.board,
-      ...(insertedNodes.length ? { nodes: [...s.nodes, ...insertedNodes] } : {}),
-      ...(insertedEdges.length ? { edges: [...s.edges, ...insertedEdges] } : {}),
-      ...(insertedStrokes.length ? { runeInk: [...s.strokes, ...insertedStrokes] } : {}),
-    }
-    clear()
-    commit(prev.board, prev.drafts)
-    const saved = await save(s.format, false, false)
-    return {
-      ok: true,
-      saved: Boolean(saved),
-      insertedIds: insertedNodes.map(n => n.id),
-      insertedStrokeIds: insertedStrokes.map(st => st.id),
-      nodes: clone(insertedNodes),
-      edges: clone(insertedEdges),
-      strokes: clone(insertedStrokes),
-    }
-  }
-  function hitAtClient(clientX, clientY) {
-    if (signal.aborted || loading || s.locked) return null
-    const rect = view.stage.getBoundingClientRect?.()
-    if (!rect || !rect.width || !rect.height) return null
-    if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return null
-    const sx = (clientX - rect.left) * ((s.w || rect.width) / rect.width)
-    const sy = (clientY - rect.top) * ((s.h || rect.height) / rect.height)
-    const world = s.camera.world({ x: sx, y: sy })
-    const kx = rect.width / (s.w || rect.width)
-    const ky = rect.height / (s.h || rect.height)
-    const makeClientBox = box => box
-      ? {
-          left: rect.left + (box.x * s.camera.z + s.camera.x) * kx,
-          top: rect.top + (box.y * s.camera.z + s.camera.y) * ky,
-          width: Math.max(1, box.width * s.camera.z * kx),
-          height: Math.max(1, box.height * s.camera.z * ky),
-        }
-      : null
-    const hitStrokeId = view.ink.hit(s.strokes, world, 8 / s.camera.z, s.hiddenInk)
-    if (hitStrokeId != null) {
-      const stroke = s.strokes.find(st => st.id === hitStrokeId)
-      if (stroke) {
-        const stBox = view.ink.bounds(stroke)
-        return {
-          nodes: [],
-          edges: [],
-          incidentEdges: [],
-          strokes: [clone(stroke)],
-          sourceIds: [],
-          sourceStrokeIds: [stroke.id],
-          drafts: {},
-          box: stBox,
-          clientBox: makeClientBox(stBox),
-          title: '手绘笔迹',
-        }
-      }
-    }
-    const hitNode = view.hit(world)
-    if (!hitNode) return null
-    const pickedIds = new Set([hitNode.id])
-    const pickedStrokeIds = new Set()
-    if (hitNode.type === 'group') {
-      const collapsedSet = s.collapsed.get(hitNode.id)
-      for (const item of s.nodes) {
-        if (collapsedSet ? collapsedSet.has(item.id) : contains(hitNode, item)) pickedIds.add(item.id)
-      }
-      for (const st of s.strokes) {
-        if (contains(hitNode, view.ink.bounds(st))) pickedStrokeIds.add(st.id)
-      }
-    }
-    const pickedNodes = s.nodes.filter(n => pickedIds.has(n.id)).map(n => {
-      const item = clone(n)
-      if (item.type === 'file' && typeof item.file === 'string' && typeof host.resolveNodePath === 'function') {
-        item.file = host.resolveNodePath(item.file) || item.file
-      }
-      return item
-    })
-    const pickedStrokes = s.strokes.filter(st => pickedStrokeIds.has(st.id)).map(clone)
-    const pickedEdges = s.edges
-      .filter(e => e.fromNode !== e.toNode && pickedIds.has(e.fromNode) && pickedIds.has(e.toNode))
-      .map(clone)
-    const incidentEdges = s.edges
-      .filter(e => pickedIds.has(e.fromNode) || pickedIds.has(e.toNode))
-      .map(clone)
-    const pickedDrafts = {}
-    for (const n of pickedNodes) {
-      if (markdown(n) && s.drafts.has(n.file)) pickedDrafts[n.file] = s.drafts.get(n.file)
-    }
-    const rawTitle = hitNode.type === 'text'
-      ? (hitNode.text || '').split(/\r?\n/).find(l => l.trim()) || '文本卡片'
-      : hitNode.type === 'file'
-        ? (hitNode.file || '').split('/').pop()
-        : hitNode.type === 'link'
-          ? (hitNode.url || '网页链接')
-          : (hitNode.label || '分组')
-    const pickedBox = bounds([...pickedNodes.map(n => n.id === hitNode.id ? s.display(hitNode) : n), ...pickedStrokes.map(view.ink.bounds)])
-    return {
-      nodes: pickedNodes,
-      edges: pickedEdges,
-      incidentEdges,
-      strokes: pickedStrokes,
-      sourceIds: [...pickedIds],
-      sourceStrokeIds: [...pickedStrokeIds],
-      drafts: pickedDrafts,
-      box: bounds([...pickedNodes, ...pickedStrokes.map(view.ink.bounds)]),
-      clientBox: makeClientBox(pickedBox),
-      title: rawTitle.replace(/^#+\s*/, '').trim() || '卡片',
-    }
-  }
-  async function removeExtracted(nodeIds, strokeIds) {
-    if (signal.aborted || loading || s.locked || s.saving || recorder) {
-      return { ok: false, reason: '子画布当前正忙或正在保存' }
-    }
-    const removeSet = new Set(nodeIds || [])
-    const removeStrokeSet = new Set(strokeIds || [])
-    if (!removeSet.size && !removeStrokeSet.size) return { ok: false, reason: '没有可移除的内容' }
-    const nextNodes = removeSet.size ? s.nodes.filter(n => !removeSet.has(n.id)) : s.nodes
-    const nextStrokes = removeStrokeSet.size ? s.strokes.filter(st => !removeStrokeSet.has(st.id)) : s.strokes
-    if (nextNodes.length === s.nodes.length && nextStrokes.length === s.strokes.length) {
-      return { ok: false, reason: '子画布中未找到对应内容' }
-    }
-    const nextEdges = removeSet.size
-      ? s.edges.filter(e => !removeSet.has(e.fromNode) && !removeSet.has(e.toNode))
-      : s.edges
-    const prev = s.board
-    s.board = {
-      ...s.board,
-      ...(nextNodes !== s.nodes ? { nodes: nextNodes, edges: nextEdges } : {}),
-      ...(nextStrokes !== s.strokes ? { runeInk: nextStrokes } : {}),
-    }
-    clear()
-    commit(prev)
-    const saved = await save(s.format, false, false)
-    return { ok: true, saved: Boolean(saved) }
-  }
-  async function restoreExtracted(payload) {
-    if (signal.aborted || loading || s.locked || s.saving || recorder) {
-      return { ok: false, reason: '子画布当前正忙或正在保存' }
-    }
-    const restoreNodes = Array.isArray(payload?.nodes) ? payload.nodes : []
-    const restoreStrokes = Array.isArray(payload?.strokes) ? payload.strokes : []
-    if (!restoreNodes.length && !restoreStrokes.length) return { ok: false, reason: '没有可恢复的内容' }
-    const existingIds = new Set(s.nodes.map(n => n.id))
-    const addingNodes = restoreNodes.filter(n => !existingIds.has(n.id)).map(clone)
-    const existingStrokeIds = new Set(s.strokes.map(st => st.id))
-    const addingStrokes = restoreStrokes.filter(st => !existingStrokeIds.has(st.id)).map(clone)
-    if (!addingNodes.length && !addingStrokes.length) return { ok: true, saved: true }
-    const existingEdges = new Set(s.edges.map(e => e.id))
-    const addingEdges = (payload.edges || []).filter(e => !existingEdges.has(e.id)).map(clone)
-    const prev = snapshot()
-    if (payload.drafts && Object.keys(payload.drafts).length) {
-      const nextDrafts = new Map(s.drafts)
-      for (const [file, text] of Object.entries(payload.drafts)) {
-        if (!nextDrafts.has(file)) nextDrafts.set(file, text)
-      }
-      s.drafts = nextDrafts
-    }
-    s.board = {
-      ...s.board,
-      ...(addingNodes.length ? { nodes: [...s.nodes, ...addingNodes] } : {}),
-      ...(addingEdges.length ? { edges: [...s.edges, ...addingEdges] } : {}),
-      ...(addingStrokes.length ? { runeInk: [...s.strokes, ...addingStrokes] } : {}),
-    }
-    clear()
-    commit(prev.board, prev.drafts)
-    const saved = await save(s.format, false, false)
-    return { ok: true, saved: Boolean(saved) }
-  }
   function openQuickLink(source, fixedFromSide = null) {
     if (!source || source.type === 'group' || !core.linkPair) return
     closeQuickLink?.()
@@ -1526,7 +1010,14 @@ export function mount(root,host,core,navigation={}) {
     if(moving)repaint(false)
   }
   function clear() { s.selected.clear();s.selectedInk.clear();s.edge=null }
-  function hideMenu() { if(ui.opened)ui.toggle('') }
+  function hideMenu() {
+    if(ui.opened)ui.toggle('')
+    if(docMenuOpen){
+      docMenuOpen=false
+      ui.setDocMenuOpen?.(false)
+      hideContextMenu()
+    }
+  }
   function selectedNodes(){return s.nodes.filter(n=>s.selected.has(n.id))}
   function members(){
     const ids=new Set(s.selected)
@@ -1570,193 +1061,8 @@ export function mount(root,host,core,navigation={}) {
       repaint()
     }
   }
-  function countOwnHidden(){
-    let n=0
-    for(const node of s.nodes)if(node.runeHidden)n++
-    for(const st of s.strokes)if(st.hidden)n++
-    return n
-  }
-  function hasAnyHidden(){return countOwnHidden()>0}
-  function fold(id) {
-    const n=s.nodes.find(item=>item.id===id)
-    if(n?.type!=='group')return
-    const nextFolded=!n.runeGroupFolded
-    const nextNodes=s.nodes.map(item=>{
-      if(item.id!==id)return item
-      const copy={...item}
-      if(nextFolded)copy.runeGroupFolded=true
-      else delete copy.runeGroupFolded
-      return copy
-    })
-    if(nextFolded){
-      clear()
-      if(!s.hidden.has(id))s.selected.add(id)
-    }else if(s.selected.size===1&&s.selected.has(id)&&!s.selectedInk.size){
-      // 展开群组后释放群组单选态，避免刚展开的组内连线立即进入弱化态，同时与桌面端行为保持一致。
-      clear()
-    }
-    change({nodes:nextNodes})
-  }
-  function toggleNodeHidden(ids, forceValue=null) {
-    const set=new Set(ids)
-    if(!set.size)return
-    const targets=s.nodes.filter(n=>set.has(n.id))
-    if(!targets.length)return
-    const hide=forceValue!=null?Boolean(forceValue):targets.some(n=>!n.runeHidden)
-    const nextNodes=s.nodes.map(n=>{
-      if(!set.has(n.id))return n
-      const copy={...n}
-      if(hide)copy.runeHidden=true
-      else delete copy.runeHidden
-      return copy
-    })
-    change({nodes:nextNodes})
-    repaint()
-  }
-  function toggleInkHidden(strokeIds, forceValue=null) {
-    const set=new Set(strokeIds)
-    if(!set.size)return
-    const targets=s.strokes.filter(st=>set.has(st.id))
-    if(!targets.length)return
-    const hide=forceValue!=null?Boolean(forceValue):targets.some(st=>!st.hidden)
-    const nextInk=s.strokes.map(st=>{
-      if(!set.has(st.id))return st
-      const copy={...st}
-      if(hide)copy.hidden=true
-      else delete copy.hidden
-      return copy
-    })
-    change({runeInk:nextInk})
-    repaint()
-  }
-  function showAllHidden() {
-    let nodeChanged=false, inkChanged=false
-    const nextNodes=s.nodes.map(n=>{
-      if(!n.runeHidden)return n
-      nodeChanged=true
-      const copy={...n}
-      delete copy.runeHidden
-      return copy
-    })
-    const nextInk=s.strokes.map(st=>{
-      if(!st.hidden)return st
-      inkChanged=true
-      const copy={...st}
-      delete copy.hidden
-      return copy
-    })
-    if(!nodeChanged&&!inkChanged){ui.notice('当前没有已隐藏的图层');return}
-    const patch={}
-    if(nodeChanged)patch.nodes=nextNodes
-    if(inkChanged)patch.runeInk=nextInk
-    change(patch)
-    ui.notice('已恢复显示全部隐藏图层')
-  }
-  function stepLayerOrder(item, delta) {
-    if(!item||!delta)return
-    if(item.kind==='node'){
-      const list=s.nodes.slice()
-      const idx=list.findIndex(n=>n.id===item.id)
-      const target=idx+delta
-      if(idx<0||target<0||target>=list.length)return
-      ;[list[idx],list[target]]=[list[target],list[idx]]
-      change({nodes:list})
-    }else if(item.kind==='ink'){
-      const ids=new Set(item.ids)
-      const list=s.strokes.slice()
-      const indices=[]
-      for(let i=0;i<list.length;i++)if(ids.has(list[i].id))indices.push(i)
-      if(!indices.length)return
-      if(delta>0){
-        const hi=indices[indices.length-1]
-        if(hi+1>=list.length)return
-        const nextStroke=list[hi+1]
-        const moved=indices.map(i=>list[i])
-        const remaining=list.filter((_,i)=>!indices.includes(i))
-        const insertAt=remaining.indexOf(nextStroke)+1
-        remaining.splice(insertAt,0,...moved)
-        change({runeInk:remaining})
-      }else{
-        const lo=indices[0]
-        if(lo-1<0)return
-        const prevStroke=list[lo-1]
-        const moved=indices.map(i=>list[i])
-        const remaining=list.filter((_,i)=>!indices.includes(i))
-        const insertAt=remaining.indexOf(prevStroke)
-        remaining.splice(insertAt,0,...moved)
-        change({runeInk:remaining})
-      }
-    }
-  }
-  function refreshFolds() {
-    s.foldVersion=(s.foldVersion||0)+1
-    s.collapsed.clear()
-    s.collapsedCounts.clear()
-    s.hidden.clear()
-    s.hiddenInk.clear()
-    const groups=s.nodes.filter(n=>n.type==='group')
-    const area=r=>Math.max(0,r.width)*Math.max(0,r.height)
-    // 1) 显式隐藏的节点（node.runeHidden）及其作为群组所包含的全部子卡片与笔迹
-    const hiddenGroups=[]
-    for(const n of s.nodes){
-      if(n.runeHidden){
-        s.hidden.set(n.id,null)
-        if(n.type==='group')hiddenGroups.push(n)
-      }
-    }
-    if(hiddenGroups.length){
-      for(const n of s.nodes){
-        if(s.hidden.has(n.id))continue
-        if(hiddenGroups.some(g=>g.id!==n.id&&contains(g,n)))s.hidden.set(n.id,null)
-      }
-    }
-    // 2) 持久化群组折叠（group.runeGroupFolded）：按外层群组优先，确保嵌套群组折叠时连线代理到最外层可见群组
-    const foldedGroups=groups.filter(g=>Boolean(g.runeGroupFolded)).sort((a,b)=>area(b)-area(a))
-    for(const g of foldedGroups){
-      const children=new Set()
-      for(const item of s.nodes){
-        if(item!==g&&contains(g,item))children.add(item.id)
-      }
-      s.collapsed.set(g.id,children)
-      let strokeCount=0
-      for(const st of s.strokes){
-        if(contains(g,view.ink.bounds(st))){
-          strokeCount++
-          s.hiddenInk.add(st.id)
-        }
-      }
-      s.collapsedCounts.set(g.id,children.size+strokeCount)
-      const proxy=s.hidden.has(g.id)?s.hidden.get(g.id):g.id
-      for(const childId of children){
-        if(!s.hidden.has(childId))s.hidden.set(childId,proxy)
-      }
-    }
-    // 3) 显式隐藏笔迹与被隐藏群组包含的笔迹
-    for(const st of s.strokes){
-      if(st.hidden||hiddenGroups.some(g=>contains(g,view.ink.bounds(st)))){
-        s.hiddenInk.add(st.id)
-      }
-    }
-    // 4) 再叠加脑图节点级子树折叠（通过 WASM canvas-kit 生成森林，兼容 node.collapsed 字段）
-    const mm=computeCollapsedState(core,s.board)
-    s.mmCounts=mm.counts
-    s.mmParents=mm.parents
-    for(const [child,ancestor] of mm.hidden){
-      if(!s.hidden.has(child)){
-        const proxy=s.hidden.has(ancestor)?s.hidden.get(ancestor):ancestor
-        s.hidden.set(child,proxy)
-      }
-    }
-    // 5) 清理已不可见的选区与活动连线
-    for(const id of [...s.selected])if(s.hidden.has(id))s.selected.delete(id)
-    for(const id of [...s.selectedInk])if(s.hiddenInk.has(id))s.selectedInk.delete(id)
-    if(s.edge!=null){
-      const edge=s.edges.find(e=>e.id===s.edge)
-      if(!edge||!view.getCurve(edge))s.edge=null
-    }
-  }
-  const viewportCenter=()=>({x:s.w/2,y:s.h/2})
-  const middle=()=>s.camera.world(viewportCenter())
+  function viewportCenter(){return {x:s.w/2,y:s.h/2}}
+  function middle(){return s.camera.world(viewportCenter())}
   function fit() {
     shouldFit=true
     const box=bounds([
@@ -1850,7 +1156,7 @@ export function mount(root,host,core,navigation={}) {
   }
   function editText(id,text) {
     const node=s.nodes.find(n=>n.id===id)
-    if(!node)return
+    if(!node||markdown(node)&&node.subpath)return
     const prev=snapshot()
     if(markdown(node)||isBase(node)){
       const current=s.drafts.get(node.file)??s.originals.get(node.file)
@@ -2011,7 +1317,10 @@ export function mount(root,host,core,navigation={}) {
           if(raw!=null&&raw!==before)editText(node.id,raw)
         }
       }
-      else if(markdown(node)||node.type==='text'&&!isShape(node)){
+      else if(markdown(node)&&node.subpath){
+        if(host.openNote)await host.openNote(node)
+        else ui.notice('请打开源笔记编辑引用内容')
+      }else if(markdown(node)||node.type==='text'&&!isShape(node)){
         if(!view.edit(node.id,event))error('笔记尚未加载')
       }else if(isTextBoxShape(node)){
         const targetId=node.id
@@ -2188,7 +1497,7 @@ export function mount(root,host,core,navigation={}) {
     }
     const boxes=[...selectedNodes().map(n=>s.display(n)),...strokes.map(st=>view.ink.bounds(st))]
     const box=bounds(boxes)
-    if(!box)return
+    if(!box){ui.notice('请先选择需要编组的对象');return}
     add({...newItem('group',Math.round(box.width)+48,Math.round(box.height)+78),x:Math.round(box.x)-24,y:Math.round(box.y)-54,label:'新分组'},true)
   }
   function groupContents(ungroup) {
@@ -2235,6 +1544,59 @@ export function mount(root,host,core,navigation={}) {
   async function arrange(options) {
     const id=++layoutRequest,token=docGeneration
     const group=s.selected.size===1&&!s.selectedInk.size && selectedNodes()[0]
+    if(options?.mode==='optimize'){
+      if(!s.selected.size){
+        if(!s.selectedInk.size)return
+        options={...options,mode:'grid'}
+      }else if(core.optimizeLayout){
+        const singleGroup=group?.type==='group'?group:null
+        const trackedGroups=[]
+        for(const n of s.nodes){
+          if(n.type!=='group')continue
+          if(singleGroup){
+            if(n.id===singleGroup.id||!contains(singleGroup,n))continue
+          }else if(!s.selected.has(n.id)){
+            continue
+          }
+          const strokeIds=[]
+          for(const st of s.strokes){
+            if(contains(n,view.ink.bounds(st)))strokeIds.push(st.id)
+          }
+          if(strokeIds.length)trackedGroups.push({id:n.id,x:n.x,y:n.y,strokeIds})
+        }
+        const res=core.optimizeLayout(s.board,[...s.selected],options)
+        if(!res?.canvas||id!==layoutRequest||token!==docGeneration||signal.aborted||s.locked)return
+        if(!res.movedNodes&&!res.reroutedEdges&&!group?.runeGroupFolded){
+          ui.notice('当前布局与连线已是最佳状态')
+          return
+        }
+        let nextNodes=res.canvas.nodes
+        if(group?.runeGroupFolded){
+          nextNodes=nextNodes.map(n=>{if(n.id!==group.id)return n;const c={...n};delete c.runeGroupFolded;return c})
+        }
+        const patch={nodes:nextNodes,edges:res.canvas.edges}
+        if(trackedGroups.length){
+          const byId=new Map(nextNodes.map(n=>[n.id,n]))
+          const movedInk=new Map()
+          for(const g of trackedGroups){
+            const after=byId.get(g.id)
+            if(!after)continue
+            const dx=after.x-g.x, dy=after.y-g.y
+            if(!dx&&!dy)continue
+            for(const sid of g.strokeIds)movedInk.set(sid,{x:dx,y:dy})
+          }
+          if(movedInk.size){
+            patch.runeInk=s.strokes.map(st=>{
+              const delta=movedInk.get(st.id)
+              return delta?transform(st,delta):st
+            })
+          }
+        }
+        change(patch)
+        ui.notice(res.reroutedEdges>0?`已优化布局并重排 ${res.reroutedEdges} 条连线`:'已优化选中对象布局')
+        return
+      }
+    }
     const patch=await arrangeSelection(s,view.ink,core,options,
       ()=>id===layoutRequest&&token===docGeneration&&!signal.aborted&&!s.locked)
     if(!patch)return
@@ -2270,297 +1632,101 @@ export function mount(root,host,core,navigation={}) {
     if(s.selectedInk.size)patch.runeInk=arrange(s.strokes,s.selectedInk)
     if(Object.keys(patch).length)change(patch)
   }
-  function eraseSelection(){
+  function eraseSelection(forceGroupContents=false){
     if(!s.selected.size&&!s.selectedInk.size&&s.edge==null)return
-    const values={}
-    if(s.selected.size)values.nodes=s.nodes.filter(n=>!s.selected.has(n.id))
-    if(s.edges.length)values.edges=s.edges.filter(e=>e.id!==s.edge&&!s.selected.has(e.fromNode)&&!s.selected.has(e.toNode))
-    if(s.selectedInk.size)values.runeInk=s.strokes.filter(st=>!s.selectedInk.has(st.id))
-    clear();change(values);refreshFolds()
-  }
-  function capture(){
-    const set=members()
-    if(!set.size&&!s.selectedInk.size)return null
-    return {nodes:s.nodes.filter(n=>set.has(n.id)),edges:s.edges.filter(e=>e.fromNode!==e.toNode&&set.has(e.fromNode)&&set.has(e.toNode)),
-      strokes:s.strokes.filter(st=>s.selectedInk.has(st.id))}
-  }
-  function paste(contents,at){
-    if(!contents)return
-    const ids=new Map(contents.nodes.map(n=>[n.id,uid()]))
-    const box=at&&bounds([...contents.nodes,...contents.strokes.map(view.ink.bounds)])
-    const x=box?Math.round(at.x-box.x-box.width/2):30,y=box?Math.round(at.y-box.y-box.height/2):30
-    const copies=contents.nodes.map(n=>({...n,id:ids.get(n.id),x:n.x+x,y:n.y+y}))
-    const edges=contents.edges.map(e=>({...e,id:uid(),fromNode:ids.get(e.fromNode),toNode:ids.get(e.toNode)}))
-    const inkGroupMap=new Map()
-    const strokes=contents.strokes.map(st=>{
-      const moved={...transform(st,{x,y}),id:uid()}
-      if(st.groupId){
-        let nextGroup=inkGroupMap.get(st.groupId)
-        if(!nextGroup){nextGroup='ink-grp-'+uid();inkGroupMap.set(st.groupId,nextGroup)}
-        moved.groupId=nextGroup
+    const includeGroupContents=forceGroupContents||s.preferences?.deleteGroupContents!==false
+    const removeNodes=new Set(s.selected)
+    const removeStrokes=new Set(s.selectedInk)
+    let pendingGroups=s.nodes.filter(n=>removeNodes.has(n.id)&&n.type==='group')
+    const hadGroup=pendingGroups.length>0
+    if(includeGroupContents&&hadGroup){
+      const visitedGroups=new Set()
+      while(pendingGroups.length){
+        for(const g of pendingGroups)visitedGroups.add(g.id)
+        const {selected:innerNodes,strokes:innerStrokes}=contents(s,pendingGroups,view.ink)
+        for(const id of innerNodes)removeNodes.add(id)
+        for(const id of innerStrokes)removeStrokes.add(id)
+        pendingGroups=s.nodes.filter(n=>removeNodes.has(n.id)&&n.type==='group'&&!visitedGroups.has(n.id))
       }
-      return moved
-    })
+    }
+    const cascaded=(removeNodes.size-s.selected.size)+(removeStrokes.size-s.selectedInk.size)
+    const values={}
+    if(removeNodes.size)values.nodes=s.nodes.filter(n=>!removeNodes.has(n.id))
+    if(s.edges.length)values.edges=s.edges.filter(e=>e.id!==s.edge&&!removeNodes.has(e.fromNode)&&!removeNodes.has(e.toNode))
+    if(removeStrokes.size)values.runeInk=s.strokes.filter(st=>!removeStrokes.has(st.id))
+    clear();change(values);refreshFolds()
+    if(!forceGroupContents&&hadGroup&&cascaded>0){
+      ui.notice(`已删除分组及组内 ${cascaded} 个对象（Ctrl+Z 可撤销）`)
+    }
+  }
+  /** 在两张卡片之间建立可见连线；已有任一方向连线时直接复用。 */
+  function linkCards(fromId,toId){
+    if(!fromId||!toId||fromId===toId)return false
+    const exists=s.edges.some(e=>
+      (e.fromNode===fromId&&e.toNode===toId)||(e.fromNode===toId&&e.toNode===fromId))
+    if(!exists){
+      const res=core.linkPair?.(s.board,fromId,toId)
+      if(!res?.canvas)return false
+      const prev=s.board
+      s.board=res.canvas
+      commit(prev)
+    }
     clear()
-    s.selected=new Set(copies.map(n=>n.id));s.selectedInk=new Set(strokes.map(st=>st.id))
-    const patch={}
-    if(copies.length)patch.nodes=[...s.nodes,...copies]
-    if(edges.length)patch.edges=[...s.edges,...edges]
-    if(strokes.length)patch.runeInk=[...s.strokes,...strokes]
-    change(patch)
+    s.selected.add(fromId)
+    s.selected.add(toId)
+    focusNode(toId)
+    repaint()
+    chromeUpdate()
+    return true
   }
-  function insertFiles(items,clientX,clientY,world){
-    if(expanded)return expanded.studio.insertFiles(items,clientX,clientY,world)
-    if(!items?.length||signal.aborted)return
-    const p=world??(clientX==null?middle():s.camera.world(gestures.screen({clientX,clientY})))
-    const added=[]
-    let x=0,y=0,rowH=0
-    for(const item of items) {
-      if(!item?.file)continue
-      const pdf=/\.pdf$/i.test(item.file)
-      const base=/\.(?:base|canvas)$/i.test(item.file)
-      const kind=mediaKind(item.file)
-      const scale=item.width&&item.height?Math.min(440/item.width,340/item.height,1):null
-      const w=base?560:pdf?460:scale?Math.max(40,Math.round(item.width*scale)):kind==='audio'?320:360
-      const h=base?360:pdf?340:scale?Math.max(40,Math.round(item.height*scale)):kind==='audio'?110:kind==='video'?203:255
-      if(x>0&&x+w>Math.max(w,s.w*.88/s.camera.z)){x=0;y+=rowH+22;rowH=0}
-      const n={...newItem('file',w,h,p),file:item.file}
-      if(base&&item.subpath)n.subpath=item.subpath
-      if(items.length>1){n.x=Math.round(p.x+x);n.y=Math.round(p.y+y)}
-      x+=w+22;rowH=Math.max(rowH,h)
-      added.push(pdf?withSpec(n,{type:'pdf',file:item.file,page:item.page||1,rect:item.rect||null}):n)
-    }
-    if(!added.length)return
-    const link = consumePendingLink()
-    const region = consumePendingRegion()
-    if (region && added.length === 1) {
-      added[0] = fitNodeToRegion(added[0], region)
-    } else if (region && added.length > 1) {
-      const dx = Math.round(region.x) - added[0].x
-      const dy = Math.round(region.y) - added[0].y
-      for (const n of added) { n.x += dx; n.y += dy }
-    } else if (link) {
-      const first = added[0]
-      const center = anchoredCenter(link.world, first.width, first.height, link.toSide)
-      const dx = Math.round(center.x - first.width / 2) - first.x
-      const dy = Math.round(center.y - first.height / 2) - first.y
-      for (const n of added) { n.x += dx; n.y += dy }
-    }
-    clear();s.tool='select'
-    for(const n of added)s.selected.add(n.id)
-    const patch = { nodes: [...s.nodes, ...added] }
-    if (link) {
-      patch.edges = [...s.edges, ...added.map(n => ({
-        id: uid(),
-        fromNode: link.fromNode,
-        fromSide: link.fromSide,
-        toNode: n.id,
-        toSide: link.toSide,
-      }))]
-    }
-    change(patch)
-    if(added.length>1)fit()
-  }
-  function insertText(text,clientX,clientY,world){
-    if(expanded)return expanded.studio.insertText(text,clientX,clientY,world)
-    if(signal.aborted||typeof text!=='string'||!text.trim())return
-    const p=world??(clientX==null?middle():s.camera.world(gestures.screen({clientX,clientY})))
-    const lines=text.split(/\r?\n/).length
-    const h=Math.max(120,Math.min(360,80+lines*24))
-    const item={...newItem('text',300,h,p),text}
-    add(item)
-  }
-  function insertLink(url,clientX,clientY,world){
-    if(expanded)return expanded.studio.insertLink(url,clientX,clientY,world)
-    if(signal.aborted||typeof url!=='string')return
-    const clean=url.trim()
-    if(!/^https?:\/\/\S+$/i.test(clean))return insertText(url,clientX,clientY,world)
-    const p=world??(clientX==null?middle():s.camera.world(gestures.screen({clientX,clientY})))
-    add({...newItem('link',360,120,p),url:clean})
-  }
-  async function importFiles(files,x,y) {
-    if(!files.length)return
-    const g=docGeneration
-    const items=await host.importFiles(Array.from(files))
-    if(g===docGeneration)insertFiles(items,x,y)
+  const recorderWaiters=[]
+  function settleRecorderWaiters(ok){
+    while(recorderWaiters.length)recorderWaiters.shift()(ok)
   }
   function record(){
     if(recorder){recorder.stop();return}
     recorder=createRecorder(mic,{
-      onError:error,
+      onError(msg){error(msg);settleRecorderWaiters(false)},
       onClip:file=>importFiles([file]),
-      onStop(){recorder=null;repaint()}
+      onStop(){recorder=null;repaint();chromeUpdate();settleRecorderWaiters(true)}
     })
     repaint()
   }
-  function aiSelectionMeta() {
-    const chosen = selectedNodes()
-    return {
-      edge: s.edge != null,
-      selectedNodes: chosen.length,
-      singleNode: chosen.length === 1 && !s.selectedInk.size ? chosen[0] : null,
+  async function finishRecording(mode='save'){
+    if(expanded?.studio?.isRecording?.()){
+      const subOk=await expanded.studio.finishRecording?.(mode)
+      if(subOk===false)return false
     }
+    if(!recorder)return true
+    if(mode==='discard'){
+      const cur=recorder
+      recorder=null
+      cur.destroy()
+      repaint()
+      chromeUpdate()
+      settleRecorderWaiters(false)
+      return true
+    }
+    const done=new Promise(resolve=>recorderWaiters.push(resolve))
+    recorder.stop()
+    return await done
   }
-  function createAiBridge() {
-    const nodeById = () => new Map(s.nodes.map(n => [n.id, n]))
-    return {
-      signal,
-      getContext(at) {
-        const chosen = selectedNodes()
-        const singleNode = chosen.length === 1 && !s.selectedInk.size ? chosen[0] : null
-        const memberIds = members()
-        const targetNodes = s.nodes.filter(n => memberIds.has(n.id) && n.type !== 'group')
-        const map = nodeById()
-        let parentNode = null
-        const siblingNodes = []
-        if (singleNode && singleNode.type !== 'group') {
-          const inEdge = s.edges.find(e => e.toNode === singleNode.id && e.fromNode !== singleNode.id)
-          if (inEdge) {
-            parentNode = map.get(inEdge.fromNode) ?? null
-            if (parentNode) {
-              for (const e of s.edges) {
-                if (e.fromNode === parentNode.id && e.toNode !== singleNode.id) {
-                  const sib = map.get(e.toNode)
-                  if (sib && sib.type !== 'group') siblingNodes.push(sib)
-                }
-              }
-            }
-          }
-        }
-        return {
-          singleNode,
-          primaryNode: singleNode || chosen[0] || targetNodes[0] || null,
-          targetNodes,
-          parentNode,
-          siblingNodes,
-          selectionBox: chosen.length ? bounds(chosen.map(n => s.display(n))) : null,
-          anchorPoint: at || middle(),
-          edges: s.edges,
-          mindmapAutoLayout: Boolean(mindmapConfig().enabled || mindmapConfig().autoLayout),
-        }
-      },
-      async readNodeText(node) {
-        if (!node) return ''
-        if (node.type === 'text') return node.text || ''
-        if (markdown(node)) {
-          const cached = s.drafts.get(node.file) ?? s.originals.get(node.file)
-          if (typeof cached === 'string') return cached
-          if (typeof host.readText === 'function') {
-            const token = docGeneration
-            try {
-              const raw = await host.readText(node.file)
-              if (typeof raw === 'string' && token === docGeneration && !signal.aborted) {
-                s.originals.set(node.file, raw)
-                return raw
-              }
-            } catch { /* 读取单张笔记失败时跳过 */ }
-          }
-          return node.file || ''
-        }
-        if (node.type === 'link') return node.url || ''
-        if (node.type === 'group') return node.label || ''
-        return node.file || ''
-      },
-      beginStreamingCard({ anchorBox, connectFromId, edgeLabel, width = 360, height = 220, initialText = '' }) {
-        const beforeBoard = s.board
-        const beforeToken = docGeneration
-        const x = anchorBox ? Math.round(anchorBox.x + anchorBox.width + 96) : Math.round(middle().x - width / 2)
-        const y = anchorBox ? Math.round(anchorBox.y) : Math.round(middle().y - height / 2)
-        const cardId = uid()
-        const card = { id: cardId, type: 'text', x, y, width, height, text: initialText }
-        const edge = connectFromId ? {
-          id: uid(),
-          fromNode: connectFromId,
-          fromSide: 'right',
-          toNode: cardId,
-          toSide: 'left',
-          ...(edgeLabel ? { label: edgeLabel } : {}),
-        } : null
-        s.board = {
-          ...beforeBoard,
-          nodes: [...(beforeBoard.nodes || []), card],
-          ...(edge ? { edges: [...(beforeBoard.edges || []), edge] } : {}),
-        }
-        clear()
-        s.selected.add(cardId)
-        refreshFolds()
-        repaint()
-        let closed = false
-        let lastPaint = 0
-        const applyText = (text, size, force) => {
-          if (closed || docGeneration !== beforeToken || signal.aborted) return
-          const now = win.performance?.now?.() ?? Date.now()
-          if (!force && now - lastPaint < 50) return
-          lastPaint = now
-          s.board = {
-            ...s.board,
-            nodes: s.nodes.map(n => {
-              if (n.id !== cardId) return n
-              return {
-                ...n,
-                text,
-                ...(size?.width ? { width: size.width } : {}),
-                ...(size?.height ? { height: size.height } : {}),
-              }
-            }),
-          }
-          repaint()
-        }
-        return {
-          cardId,
-          update(text) {
-            applyText(text, null, false)
-          },
-          finish(finalText, size) {
-            if (closed || docGeneration !== beforeToken || signal.aborted) return
-            applyText(finalText, size, true)
-            closed = true
-            clear()
-            s.selected.add(cardId)
-            commit(beforeBoard)
-          },
-          cancel() {
-            if (closed) return
-            closed = true
-            if (docGeneration !== beforeToken || signal.aborted) return
-            s.board = beforeBoard
-            refreshFolds()
-            repaint()
-          },
-        }
-      },
-      insertNodesAndEdges({ nodes: addedNodes = [], edges: addedEdges = [], selectIds = [], layoutRootId = null, fitTarget = false }) {
-        if (signal.aborted || !addedNodes.length) return
-        const prev = s.board
-        let nextBoard = {
-          ...prev,
-          nodes: [...s.nodes, ...addedNodes],
-          edges: [...s.edges, ...addedEdges],
-        }
-        if (layoutRootId) {
-          nextBoard = layoutMindmapTree(core, nextBoard, layoutRootId, mindmapConfig(), { preserveSides: false })
-        }
-        s.board = nextBoard
-        clear()
-        for (const id of selectIds) s.selected.add(id)
-        commit(prev)
-        if (fitTarget) {
-          const addedSet = new Set(addedNodes.map(n => n.id))
-          const box = bounds(s.nodes.filter(n => addedSet.has(n.id)).map(n => s.display(n)))
-          if (box) {
-            shouldFit = false
-            s.camera.focus(box, s.w, s.h)
-            repaint()
-          }
-        }
-      },
-      setProgress(status) {
-        ui.setAiStatus?.(status)
-      },
-      notice(msg, isError = false) {
-        error(msg, isError)
-      },
+  async function saveAll(){
+    if(expanded?.studio){
+      expanded.studio.flushEdit?.()
+      if(expanded.studio.isDirty?.()){
+        const childOk=typeof expanded.studio.saveAll==='function'
+          ? await expanded.studio.saveAll()
+          : await expanded.studio.save?.()
+        if(!childOk)return false
+      }
     }
+    view.blur()
+    if(dirty){
+      const ok=await save()
+      if(!ok)return false
+    }
+    return !dirty && !expanded?.studio?.isDirty?.()
   }
   function load(board,title=host.title||'未命名',format='canvas',draft={},unsaved=false){
     host.ai?.cancel?.()
@@ -2568,7 +1734,7 @@ export function mount(root,host,core,navigation={}) {
     clearPendingRegion()
     s.altHover=null
     s.hovered=null
-    contextMenu?.hide?.()
+    hideContextMenu()
     if(signal.aborted)return
     if(recorder)throw new Error('请先停止录音')
     const next=core.removeSvgProxy?core.removeSvgProxy(board):clone(board)
@@ -2580,6 +1746,8 @@ export function mount(root,host,core,navigation={}) {
     restored=unsaved;composing=false;assetDirty=false;saveError=null
     stopDelay(doc,autoResizeTimer);closeQuickLink?.();closeQuickLink=null
     searchUi.close();s.searchHits.clear();s.searchCurrent=null;s.colorBrush=false;s.connected=null;connKey=''
+    backlinksUi.setOpen(false);backlinksSig=''
+    stopDelay(doc,backlinksTimer);backlinksTimer=null
     docGeneration++;s.board=next;s.active=null;s.title=title;s.format=format
     s.drafts=new Map(Object.entries(draft||{}));s.originals.clear()
     s.collapsed.clear();s.hidden.clear()
@@ -2751,6 +1919,13 @@ export function mount(root,host,core,navigation={}) {
         chromeUpdate()
         return
       }
+      if(name==='backlinks'){
+        const next=!backlinksUi.isOpen()
+        backlinksUi.setOpen(next)
+        chromeUpdate()
+        if(next)await syncBacklinks(true)
+        return
+      }
       if(name==='show-all-hidden'){
         showAllHidden()
         return
@@ -2797,7 +1972,53 @@ export function mount(root,host,core,navigation={}) {
         repaint()
         return
       }
-      if(['menu','help','palette','shapes','connectors','brushes','settings','history'].includes(name)||name==='arrange'&&!value?.mode) {ui.toggle(name);return}
+      if(name==='menu'){
+        if(docMenuOpen){
+          docMenuOpen=false
+          ui.setDocMenuOpen?.(false)
+          hideContextMenu()
+          return
+        }
+        ui.toggle('')
+        view.blur()
+        const anchorEl=ui.docTrigger?.()
+        const r=anchorEl?.getBoundingClientRect?.()
+        const menuEvent={
+          type:'click',
+          button:0,
+          clientX:r?Math.round(r.left):22,
+          clientY:r?Math.round(r.bottom+4):78,
+          preventDefault(){},
+        }
+        const generation=docGeneration
+        const externalViews=typeof host.getExternalViews==='function'?(host.getExternalViews()||[]):[]
+        const items=documentMenuItems({
+          isMac,
+          nested:Boolean(leave||host.nested),
+          vault:Boolean(host.pickVaultFile),
+          canCreateNote:Boolean(host.createVaultNote),
+          canReveal:Boolean(host.revealFile),
+          canPackage:typeof host.package==='function',
+          hasHistory:Boolean(host.history),
+          hasGlobalSettings:Boolean(host.openSettings),
+          externalViews,
+        },(key,val)=>{
+          if(generation===docGeneration&&!signal.aborted)return action(key,val)
+        })
+        docMenuOpen=true
+        ui.setDocMenuOpen?.(true)
+        openMenu(menuEvent,items,()=>{
+          docMenuOpen=false
+          ui.setDocMenuOpen?.(false)
+        })
+        return
+      }
+      if(name==='global-settings'){
+        ui.toggle('')
+        host.openSettings?.()
+        return
+      }
+      if(['help','palette','shapes','connectors','brushes','settings','history'].includes(name)||name==='arrange'&&!value?.mode) {ui.toggle(name);return}
       if(name==='board-theme'){
         if(!value||value==='follow'){
           if(s.board?.runeTheme!=null){
@@ -2851,6 +2072,58 @@ export function mount(root,host,core,navigation={}) {
         case 'record':record();break
         case 'pin':s.pinned=!!(await host.pin?.(!s.pinned));repaint();break
         case 'note':addNote(at);break
+        case 'markdown-note':{
+          if(typeof host.createVaultNote!=='function')break
+          const token=docGeneration
+          const savedLink=consumePendingLink()
+          const savedRegion=consumePendingRegion()
+          const targetPoint=at??middle()
+          const created=await host.createVaultNote()
+          if(!created?.path||token!==docGeneration||signal.aborted)break
+          const initialText=typeof created.text==='string'?created.text:''
+          s.originals.set(created.path,initialText)
+          let item={...newItem('file',360,255,targetPoint),file:created.path}
+          if(savedRegion){
+            item=fitNodeToRegion(item,savedRegion)
+          }else if(savedLink){
+            const center=anchoredCenter(savedLink.world,item.width,item.height,savedLink.toSide)
+            item={...item,x:Math.round(center.x-item.width/2),y:Math.round(center.y-item.height/2)}
+          }
+          clear();s.selected.add(item.id);s.tool='select'
+          const patch={nodes:[...s.nodes,item]}
+          if(savedLink){
+            patch.edges=[...s.edges,{
+              id:uid(),
+              fromNode:savedLink.fromNode,
+              fromSide:savedLink.fromSide,
+              toNode:item.id,
+              toSide:savedLink.toSide,
+            }]
+          }
+          change(patch)
+          focusNode(item.id)
+          view.draw(true)
+          view.edit(item.id)
+          repaint()
+          break
+        }
+        case 'text-to-note':{
+          const node=selectedNodes()[0]
+          if(!node||node.type!=='text'||isShape(node)||specOf(node)||!host.createCardNote)break
+          const token=docGeneration
+          const text=node.text||''
+          const file=await host.createCardNote(text)
+          if(token!==docGeneration||signal.aborted||!s.nodes.includes(node))break
+          const converted={...node,type:'file',file:file.path}
+          delete converted.text
+          s.originals.set(file.path,text)
+          change({nodes:s.nodes.map(n=>n===node?converted:n)})
+          clear()
+          s.selected.add(converted.id)
+          repaint()
+          ui.notice(`已转为 Markdown 笔记：${file.path}`)
+          break
+        }
         case 'group':add({...newItem('group',420,310,at),label:'新分组'},true);break
         case 'link':{
           const url=await prompt('网页链接','https://','添加')
@@ -2873,10 +2146,97 @@ export function mount(root,host,core,navigation={}) {
         case 'ungroup':groupContents(true);break
         case 'select-contents':groupContents(false);break
         case 'arrange':await arrange(value);break
-        case 'copy':clipboard=capture();break
-        case 'cut':clipboard=capture();if(clipboard)eraseSelection();break
+        case 'arrange-optimize':
+          if(s.selected.size+s.selectedInk.size){
+            await action('arrange',{...ui.arrangeOptions(),mode:'optimize'})
+          }else{
+            ui.notice('请先选中需要优化布局的对象或分组')
+          }
+          break
+        case 'copy':{
+          clipboard=capture()
+          await publishCopy(clipboard)
+          break
+        }
+        case 'card-share-mirror':{
+          const node=selectedNodes()[0]
+          if(!node||node.type!=='text'||isShape(node)||specOf(node)||!host.createCardNote)break
+          const token=docGeneration
+          const text=node.text||''
+          const file=await host.createCardNote(text)
+          if(token!==docGeneration||signal.aborted||!s.nodes.includes(node))break
+          const shared={...node,type:'file',file:file.path}
+          delete shared.text
+          const mirror={...shared,id:uid(),x:node.x+node.width+40,y:node.y}
+          s.originals.set(file.path,text)
+          change({nodes:s.nodes.flatMap(n=>n===node?[shared,mirror]:[n])})
+          clear()
+          s.selected.add(shared.id)
+          s.selected.add(mirror.id)
+          repaint()
+          ui.notice('已转为共享笔记并添加引用卡片，任一张编辑都会同步到同一笔记')
+          break
+        }
+        case 'excerpt-to-note':{
+          const node=selectedNodes()[0]
+          if(!node||node.type!=='file'||!node.subpath||!host.createCardNote)break
+          const token=docGeneration
+          let text=s.drafts.get(node.file+node.subpath)??s.originals.get(node.file+node.subpath)
+          if(typeof text!=='string'&&host.readText)text=await host.readText(node.file,node.subpath)
+          if(token!==docGeneration||signal.aborted||typeof text!=='string')break
+          const file=await host.createCardNote(text)
+          if(token!==docGeneration||signal.aborted||!s.nodes.includes(node))break
+          const standalone={...node,type:'file',file:file.path}
+          delete standalone.subpath
+          s.originals.set(file.path,text)
+          change({nodes:s.nodes.map(n=>n===node?standalone:n)})
+          clear()
+          s.selected.add(standalone.id)
+          repaint()
+          ui.notice('已将引用片段转为独立卡片，可直接编辑')
+          break
+        }
+        case 'card-copy-png':{
+          const node=selectedNodes()[0]
+          if(!node||node.type==='group'||s.selected.size!==1||s.selectedInk.size)break
+          await copyCardPng(node)
+          break
+        }
+        case 'card-copy-reference':{
+          const node=selectedNodes()[0]
+          if(!node||!host.cardReference)break
+          const token=docGeneration
+          let reference=node
+          if(node.type==='text'&&host.createCardNote&&!isShape(node)&&!specOf(node)){
+            const file=await host.createCardNote(node.text||'')
+            if(token!==docGeneration||signal.aborted||!s.nodes.includes(node))break
+            reference={...node,type:'file',file:file.path}
+            delete reference.text
+            change({nodes:s.nodes.map(n=>n===node?reference:n)})
+          }
+          if(!markdown(reference))break
+          const link=host.cardReference(reference)
+          if(host.copyText)await host.copyText(link)
+          else await win.navigator.clipboard.writeText(link)
+          ui.notice('已复制卡片引用，可粘贴到另一张画布')
+          break
+        }
+        case 'cut':{
+          clipboard=capture()
+          if(clipboard){
+            await publishCopy(clipboard)
+            eraseSelection(true)
+          }
+          break
+        }
         case 'paste':paste(clipboard,at);break
-        case 'duplicate':paste(capture());break
+        case 'duplicate':{
+          const contents=capture()
+          const mirrored=contents?.nodes.length===1&&!contents.strokes.length&&contents.nodes[0]?.type==='file'
+          paste(contents)
+          if(mirrored)ui.notice('已添加卡片引用：两张卡片共用同一笔记')
+          break
+        }
         case 'delete':{
           const mmCfg=mindmapConfig()
           if(s.selected.size===1&&!s.selectedInk.size&&s.edge==null){
@@ -2993,9 +2353,15 @@ export function mount(root,host,core,navigation={}) {
         }
         case 'mindmap-navigate':{
           const target=selectedNodes()[0]
-          if(!target)break
+          if(!target){
+            if(value==='left'&&leave)leave()
+            break
+          }
           const nextId=navigateMindmap(core,s.board,target.id,value,s.hidden)
-          if(!nextId)break
+          if(!nextId){
+            if(value==='left'&&leave)leave()
+            break
+          }
           clear()
           s.selected.add(nextId)
           focusNode(nextId)
@@ -3004,7 +2370,7 @@ export function mount(root,host,core,navigation={}) {
         }
         case 'mindmap-split-headings':{
           const target=selectedNodes()[0]
-          if(!target||target.type==='group'||isShape(target)||specOf(target)){
+          if(!target||target.type==='group'||isShape(target)||specOf(target)||target.subpath){
             ui.notice('请先选中一张文本卡片或 Markdown 笔记卡片');break
           }
           let sourceText=''
@@ -3164,13 +2530,32 @@ export function mount(root,host,core,navigation={}) {
             icon:a.icon||'sparkles',
             run:()=>{ if(generation===docGeneration&&!signal.aborted)void action('ai-run',a.key,at) },
           }))
-          contextMenu?.hide?.()
-          contextMenu=host.contextMenu?host.contextMenu(menuEvent,items):showContextMenu(root,menuEvent,items,signal)
+          openMenu(menuEvent,items)
           break
         }
         case 'ai-run':{
           if(!host.ai?.run||typeof value!=='string')break
           await host.ai.run(value,createAiBridge(),{at})
+          break
+        }
+        case 'arrange-align':
+        case 'arrange-distribute':{
+          if(s.selected.size+s.selectedInk.size&&typeof value==='string'){
+            await action('arrange',{...ui.arrangeOptions(),mode:value})
+          }
+          break
+        }
+        case 'mod-shift-arrow':{
+          const chosen=selectedNodes()
+          if(mindmapConfig().enabled&&s.selected.size===1&&!s.selectedInk.size&&chosen[0]?.type!=='group'){
+            await action('mindmap-child',value)
+          }else if(s.selected.size+s.selectedInk.size&&typeof value==='string'){
+            await action('arrange',{...ui.arrangeOptions(),mode:value})
+          }
+          break
+        }
+        case 'leave-nested':{
+          if(leave)leave()
           break
         }
         case 'select-all':{
@@ -3190,122 +2575,49 @@ export function mount(root,host,core,navigation={}) {
       }
     }catch(e){error(e)}
   }
+  function shortcutContext() {
+    const chosen=selectedNodes()
+    const singleNode=s.selected.size===1&&!s.selectedInk.size?chosen[0]:null
+    const selectedGroups=chosen.filter(n=>n.type==='group').length
+    const total=s.selected.size+s.selectedInk.size
+    const hasGroupedInk=Boolean(s.selectedInk.size&&s.strokes.some(st=>s.selectedInk.has(st.id)&&st.groupId))
+    return {
+      locked:s.locked,
+      loading,
+      mindmapEnabled:Boolean(mindmapConfig().enabled),
+      selectedCount:s.selected.size,
+      selectedInkCount:s.selectedInk.size,
+      singleNode,
+      hasMindmapParent:Boolean(singleNode&&singleNode.type!=='group'&&hasMindmapParent(core,s.board,singleNode.id)),
+      hasEdge:s.edge!=null,
+      inNested:Boolean(leave),
+      polyline:Boolean(s.polyline),
+      canArrange:!s.active&&s.edge==null&&(total>=2||(total===1&&selectedGroups===1)),
+      canUngroup:selectedGroups>0||hasGroupedInk,
+    }
+  }
+  function canHandleShortcut(actionName,value) {
+    if(expanded)return Boolean(expanded.studio.canHandleShortcut?.(actionName,value))
+    if(inline)return false
+    return canTriggerShortcut(actionName,value,shortcutContext())
+  }
   function keydown(e) {
     if(expanded||inline)return
-    const mod=e.ctrlKey||e.metaKey
-    const key=e.key.toLowerCase()
-    const inPanel=e.target.closest?.('.rc-arrange,.rc-quick-settings,.rc-history,.rc-context-menu,.rc-base-content,.rc-search-panel,.rc-quick-link')
-    if(inPanel&&!(mod&&key==='s'))return
-    const input=e.target.closest?.('input,textarea,[contenteditable=true],[contenteditable=plaintext-only],.rc-native-editing')
-    if(e.isComposing)return
-    if(s.locked){
-      if(mod&&key==='s'){
-        e.preventDefault();e.stopPropagation()
-        reportSaveError('请先关闭当前弹窗后再保存')
-      }
+    const match=resolveCanvasKeydown(e,shortcutContext(),isMac)
+    if(!match)return
+    if(match.lockedSave){
+      e.preventDefault();e.stopPropagation()
+      reportSaveError('请先关闭当前弹窗后再保存')
       return
     }
-    if(input&&!(mod&&(key==='s'||key==='m'&&e.shiftKey)))return
-    const arrowSide=({arrowleft:'left',arrowright:'right',arrowup:'top',arrowdown:'bottom'})[key]
-    if(e.altKey&&!mod){
-      if(arrowSide&&s.selected.size===1&&!s.selectedInk.size){
-        e.preventDefault();e.stopPropagation()
-        if(e.shiftKey){
-          const delta=(arrowSide==='top'||arrowSide==='left')?-1:1
-          if(!e.repeat)void action('mindmap-move-sibling',delta)
-        }else{
-          void action('mindmap-navigate',arrowSide)
-        }
-        return
-      }
-      if(!e.shiftKey&&key==='m'){
-        e.preventDefault();e.stopPropagation()
-        if(!e.repeat)void action('mindmap-toggle')
-        return
-      }
-      if(!e.shiftKey&&key==='l'){
-        e.preventDefault();e.stopPropagation()
-        if(!e.repeat)void action('layers')
-        return
-      }
-      const distOrder=({h:'distribute-x',v:'distribute-y'})[key]
-      if(distOrder&&s.selected.size+s.selectedInk.size){
-        e.preventDefault();e.stopPropagation()
-        if(!e.repeat)void action('arrange',{...ui.arrangeOptions(),mode:distOrder})
-        return
-      }
-      return
-    }
-    if(mod&&!e.altKey&&arrowSide){
-      if(e.shiftKey){
-        const chosen=selectedNodes()
-        if(s.selected.size===1&&!s.selectedInk.size&&chosen[0]?.type!=='group'){
-          e.preventDefault();e.stopPropagation()
-          if(!e.repeat)void action('mindmap-child',arrowSide)
-          return
-        }
-        if(s.selected.size+s.selectedInk.size){
-          e.preventDefault();e.stopPropagation()
-          if(!e.repeat)void action('arrange',{...ui.arrangeOptions(),mode:arrowSide})
-          return
-        }
-      }else if(s.selected.size===1&&!s.selectedInk.size){
-        e.preventDefault();e.stopPropagation()
-        if(!e.repeat)void action('mindmap-float',arrowSide)
-        return
-      }
-    }
-    if(mod&&!e.altKey&&!e.shiftKey&&key==='/'){
-      if(s.selected.size===1&&!s.selectedInk.size){
-        e.preventDefault();e.stopPropagation()
-        if(!e.repeat)void action('mindmap-collapse')
-        return
-      }
-    }
-    let command=mod?modKeys[key]:letters[key]
-    if(mod&&!e.altKey&&!e.shiftKey&&key==='f')command='search'
-    if(mod&&!e.altKey&&e.shiftKey&&key==='k')command='quick-link'
-    if(mod&&key==='z'&&e.shiftKey)command='redo'
-    if(mod&&key==='g'&&e.shiftKey)command='ungroup'
-    if(mod&&key==='l'&&e.shiftKey)command='arrange'
-    if(mod&&key==='s'&&e.shiftKey)command='save-as'
-    if(mod&&key==='m'&&e.shiftKey)command='save-excalidraw.md'
-    if(!mod && key==='tab'){
-      const node=selectedNodes()[0]
-      if(s.selected.size===1&&!s.selectedInk.size&&node&&node.type!=='group'){
-        e.preventDefault();e.stopPropagation()
-        if(!e.repeat)void action('mindmap-child')
-        return
-      }
-    }
-    if(!mod && key==='f2'){
-      if(s.selected.size===1||s.edge!=null){
-        e.preventDefault();e.stopPropagation()
-        if(!e.repeat)void action('edit')
-        return
-      }
-    }
-    if(!mod && ['delete','backspace'].includes(key)){
-      if(s.polyline){e.preventDefault();e.stopPropagation();gestures.undoPolylinePoint?.();return}
-      command='delete'
-    }
-    if(!mod && key==='enter') {
-      if(s.polyline){e.preventDefault();e.stopPropagation();gestures.finishPolyline?.();return}
-      const node=selectedNodes()[0]
-      if(node?.type==='group'){fold(node.id);e.preventDefault();return}
-      if(s.selected.size===1&&!s.selectedInk.size&&node&&hasMindmapParent(core,s.board,node.id)){
-        e.preventDefault();e.stopPropagation()
-        if(!e.repeat)void action(e.shiftKey?'mindmap-sibling-before':'mindmap-sibling')
-        return
-      }
-      command='edit'
-    }
-    if(!mod && key==='escape') {
+    if(match.action==='escape'){
       e.preventDefault()
       if(host.ai?.isBusy?.()){host.ai.cancel();return}
-      if(s.pendingWire){clearPendingWire();contextMenu?.hide?.()}
-      else if(s.pendingRegion){clearPendingRegion();contextMenu?.hide?.()}
+      if(s.pendingWire){clearPendingWire();hideContextMenu()}
+      else if(s.pendingRegion){clearPendingRegion();hideContextMenu()}
       else if(searchUi.isOpen){searchUi.close();chromeUpdate()}
+      else if(backlinksUi.isOpen()){backlinksUi.setOpen(false);chromeUpdate()}
+      else if(layersUi.isOpen()){layersUi.setOpen(false);chromeUpdate()}
       else if(s.colorBrush){s.colorBrush=false;ui.notice('已退出连续刷色模式');repaint()}
       else if(s.polyline){
         if(s.polyline.points.length>=2)gestures.finishPolyline?.()
@@ -3318,15 +2630,28 @@ export function mount(root,host,core,navigation={}) {
       else {clear();repaint()}
       return
     }
-    if(!mod && key===' '){
+    if(match.action==='space-down'){
       if(!e.repeat){s.space=true;s.spacePanned=false;repaint()}
       e.preventDefault()
       return
     }
-    if(!command)return
-    if(command==='paste'&&!clipboard)return
+    if(match.action==='polyline-undo'){
+      e.preventDefault();e.stopPropagation()
+      gestures.undoPolylinePoint?.()
+      return
+    }
+    if(match.action==='polyline-finish'){
+      e.preventDefault();e.stopPropagation()
+      gestures.finishPolyline?.()
+      return
+    }
+    if(match.action==='fold-group-single'){
+      e.preventDefault();e.stopPropagation()
+      fold(match.value)
+      return
+    }
     e.preventDefault();e.stopPropagation()
-    if(!e.repeat||['plus','minus'].includes(command))void action(command)
+    if(!e.repeat||match.allowRepeat)void action(match.action,match.value)
   }
   listen(root,'keydown',keydown,{capture:true})
   function unspace(triggerEdit=false){
@@ -3343,7 +2668,11 @@ export function mount(root,host,core,navigation={}) {
       }
     }
   }
+  // 同时在 root 与 window 捕获阶段监听空格释放（unspace 幂等）：
+  // 既确保焦点/指针移出画布容器后松开空格不会卡在抓手平移态，也兼容独立派发给 root 的测试环境。
   listen(root,'keyup',e=>{if(e.key===' ')unspace(true)},{capture:true})
+  listen(win,'keyup',e=>{if(e.key===' ')unspace(root.contains(e.target))},{capture:true})
+  listen(root,'focusout',e=>{if(s.space&&(!e.relatedTarget||!root.contains(e.relatedTarget)))unspace(false)})
   listen(win,'keydown',e=>{if(e.key==='Alt'||e.key==='Shift'||e.key==='Control'||e.key==='Meta')gestures.syncModifiers?.(e)},{capture:true})
   listen(win,'keyup',e=>{if(e.key==='Alt'||e.key==='Shift'||e.key==='Control'||e.key==='Meta')gestures.syncModifiers?.(e)},{capture:true})
   listen(root,'compositionstart',()=>{composing=true}, {capture:true})
@@ -3415,31 +2744,84 @@ export function mount(root,host,core,navigation={}) {
     },{capture:true})
   }
   listen(root,'paste',e=>{
-    if(expanded)return
-    if(e.target.closest('[data-interactive]')||!e.clipboardData?.files.length)return
-    if(typeof host.handlePaste==='function'&&host.handlePaste(e))return
-    e.preventDefault()
-    receiveFiles(Array.from(e.clipboardData.files)).catch(error)
+    if(expanded||inline||s.locked||loading||e.defaultPrevented||e.target.closest?.('[data-interactive],input,textarea,[contenteditable]'))return
+    const files=Array.from(e.clipboardData?.files||[])
+    if(files.length){
+      if(host.handlePaste?.(e))return
+      e.preventDefault()
+      receiveFiles(files).catch(error)
+      return
+    }
+    const text=e.clipboardData?.getData('text/plain')??''
+    const at=e.clientX==null?undefined:s.camera.world(gestures.screen({clientX:e.clientX,clientY:e.clientY}))
+    const hostClip=host.readCardClipboard?.()
+    // 同一轮复制优先保留画板内副本（含连线与笔迹）；其它画板复制来的卡片再走宿主载荷。
+    const internal=Boolean(clipboard)&&(!text||text===copiedText)&&(!hostClip?.id||hostClip.id===clipboardCopyId)
+    if(internal){
+      e.preventDefault()
+      void action('paste',undefined,at)
+      return
+    }
+    if(hostClip?.nodes?.length&&(!text||text===hostClip.text)){
+      e.preventDefault()
+      pasteCards(hostClip,at)
+      return
+    }
+    const refs=referencesFromText(text)
+    if(refs){
+      e.preventDefault()
+      insertFiles(refs,e.clientX,e.clientY,undefined,{sync:true})
+      return
+    }
+    const referenceLines=text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean)
+    if(referenceLines.length&&referenceLines.every(line=>/^!?\[\[[^\]]+\]\]$/.test(line))){
+      e.preventDefault()
+      error('部分引用的笔记不在库内，请确认文件仍在库内')
+      return
+    }
+    if(text.trim()){
+      e.preventDefault()
+      insertText(text,e.clientX,e.clientY)
+      return
+    }
+    if(clipboard){
+      e.preventDefault()
+      void action('paste',undefined,at)
+    }
   })
   function destroy() {
     if(signal.aborted)return
     host.ai?.cancel?.()
     stopDelay(doc,autoResizeTimer)
     closeQuickLink?.();closeQuickLink=null
-    contextMenu?.hide?.()
+    hideContextMenu()
     lifetime.abort();observer.disconnect()
     if(frame!==null)win.cancelAnimationFrame(frame)
     stopDelay(doc,frameTimer);frameTimer=null
+    stopDelay(doc,backlinksTimer);backlinksTimer=null
     recorder?.destroy()
+    recorder=null
+    settleRecorderWaiters(false)
     searchUi.destroy()
     layersUi.destroy()
+    backlinksUi.destroy()
     view.destroy();ui.destroy()
     root.replaceChildren()
     root.classList.remove('rc-studio')
   }
   load({},s.title,s.format)
   if(doc.activeElement===doc.body&&root.parentNode===doc.body)view.stage.focus({preventScroll:true})
-  return {destroy,load,serialize,drafts,fit,save,action,insertFiles,insertText,insertLink,projectClient,acceptInjected,hitAtClient,removeExtracted,restoreExtracted,
+  return {destroy,load,serialize,drafts,fit,save,action,canHandleShortcut,insertFiles,insertText,insertLink,projectClient,acceptInjected,hitAtClient,removeExtracted,restoreExtracted,
+    refreshNotes:view.refreshNotes,
+    refreshBacklinks(){
+      backlinksSig=''
+      if(!backlinksUi.isOpen())return
+      stopDelay(doc,backlinksTimer)
+      backlinksTimer=delayCall(doc,()=>{
+        backlinksTimer=null
+        if(backlinksUi.isOpen())void syncBacklinks(true)
+      },180)
+    },
     leaveChild:()=>Boolean(expanded?.leave?.()),
     isDirty:()=>dirty||!!expanded?.studio.isDirty(),isRecording:()=>!!recorder||!!expanded?.studio.isRecording(),
     activeChild:()=>!!expanded,isBusy:()=>s.saving||s.locked||!!s.gesture||!!s.polyline||!!expanded,notify:error,
@@ -3450,6 +2832,7 @@ export function mount(root,host,core,navigation={}) {
       if(active){enteredAt=win.performance.now();view.stage.focus({preventScroll:true})}
     },
     isRecovered:()=>restored,isOwnDirty:()=>dirty,flushEdit:()=>view.blur(),
+    finishRecording,saveAll,
     rename(nextTitle,nextFormat=s.format){s.title=nextTitle;s.format=nextFormat;chromeUpdate()},
     notifyBaseData(baseId,snap){view.notifyBaseData?.(baseId,snap)},
     refreshTheme(){syncTheme();view.refreshTheme?.();expanded?.studio?.refreshTheme?.();repaint()},

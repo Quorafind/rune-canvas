@@ -6,10 +6,10 @@ use canvas_schema::Edge;
 
 use crate::Scene;
 
-pub const EDGE_STYLE_KEY: &str = "runeStyle";
-pub const CSM_LINE_TYPE_KEY: &str = "lineType";
-pub const CSM_LINE_STYLE_KEY: &str = "lineStyle";
-pub const CSM_LINE_THICKNESS_KEY: &str = "lineThickness";
+pub const EDGE_STYLE_KEY: &str = canvas_schema::ext::RUNE_STYLE;
+pub const CSM_LINE_TYPE_KEY: &str = canvas_schema::ext::CSM_LINE_TYPE;
+pub const CSM_LINE_STYLE_KEY: &str = canvas_schema::ext::CSM_LINE_STYLE;
+pub const CSM_LINE_THICKNESS_KEY: &str = canvas_schema::ext::CSM_LINE_THICKNESS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum EdgeShape {

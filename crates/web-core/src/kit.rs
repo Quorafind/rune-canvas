@@ -5,7 +5,7 @@
 //! 彻底消除每次交互整板 JSON（含 `runeInk` / 媒体 / `excalidraw` 大对象）跨边界往返序列化的性能开销。
 use std::collections::{HashMap, HashSet};
 
-use canvas_kit::{fold, links, mindmap, resize, search};
+use canvas_kit::{fold, links, mindmap, resize, search, smart_drop};
 use canvas_schema::{Canvas, Edge, Node, Side};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -74,6 +74,10 @@ struct EdgePatch {
     to_side: Option<Option<Side>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     color: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line_type: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    style_attributes: Option<Option<Value>>,
 }
 
 #[derive(Default, Serialize)]
@@ -186,12 +190,33 @@ fn diff_canvas(before: &Canvas, after: &Canvas) -> CanvasDelta {
             let to_side = (e.to_side != old.to_side).then_some(e.to_side);
             let color = (e.color != old.color)
                 .then(|| e.color.as_ref().map(|c| c.as_str().to_owned()));
-            if from_side.is_some() || to_side.is_some() || color.is_some() {
+            let old_lt = old
+                .extra
+                .get("lineType")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let new_lt = e
+                .extra
+                .get("lineType")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let line_type = (old_lt != new_lt).then_some(new_lt);
+            let old_sa = old.extra.get("styleAttributes").cloned();
+            let new_sa = e.extra.get("styleAttributes").cloned();
+            let style_attributes = (old_sa != new_sa).then_some(new_sa);
+            if from_side.is_some()
+                || to_side.is_some()
+                || color.is_some()
+                || line_type.is_some()
+                || style_attributes.is_some()
+            {
                 delta.updated_edges.push(EdgePatch {
                     id: e.id.clone(),
                     from_side,
                     to_side,
                     color,
+                    line_type,
+                    style_attributes,
                 });
             }
         } else {
@@ -638,6 +663,61 @@ impl KitSession {
         }
     }
 
+    /// 批量拖入智能排版、双链自动连线与防穿卡/防压线几何路由（仅返回差量 Patch）。
+    pub fn smart_drop(
+        &mut self,
+        inserted_ids_json: &str,
+        options_json: &str,
+    ) -> Result<String, String> {
+        let ids: Vec<String> =
+            serde_json::from_str(inserted_ids_json).map_err(|e| e.to_string())?;
+        let options: smart_drop::SmartDropOptions =
+            serde_json::from_str(options_json).map_err(|e| e.to_string())?;
+        match smart_drop::smart_drop_layout(
+            &self.primary.canvas,
+            &ids,
+            &self.note_texts,
+            &self.resolved_links,
+            &options,
+        ) {
+            Some((next, summary)) => {
+                let delta = diff_canvas(&self.primary.canvas, &next);
+                let token = self.stage_next(next);
+                to_json(&json!({
+                    "addedEdges": summary.added_edges,
+                    "groupId": summary.group_id,
+                    "token": token,
+                    "delta": delta,
+                }))
+            }
+            None => to_json(&Value::Null),
+        }
+    }
+
+    /// 选中对象或单组优化布局：跨层虚拟走廊避障 + 已有连线防穿卡重路由（仅返回差量 Patch）。
+    pub fn optimize_layout(
+        &mut self,
+        ids_json: &str,
+        options_json: &str,
+    ) -> Result<String, String> {
+        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|e| e.to_string())?;
+        let options: smart_drop::OptimizeLayoutOptions =
+            serde_json::from_str(options_json).map_err(|e| e.to_string())?;
+        match smart_drop::optimize_layout(&self.primary.canvas, &ids, &options) {
+            Some((next, summary)) => {
+                let delta = diff_canvas(&self.primary.canvas, &next);
+                let token = self.stage_next(next);
+                to_json(&json!({
+                    "movedNodes": summary.moved_nodes,
+                    "reroutedEdges": summary.rerouted_edges,
+                    "token": token,
+                    "delta": delta,
+                }))
+            }
+            None => to_json(&Value::Null),
+        }
+    }
+
     /// 快速选两节点建边（仅返回新增单边差量 Patch）。
     pub fn link_pair(
         &mut self,
@@ -965,4 +1045,50 @@ pub fn kit_connected(canvas_input: &str, ids_json: &str) -> Result<String, Strin
     let canvas = read(canvas_input)?;
     let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|e| e.to_string())?;
     to_json(&links::connected_subgraph(&canvas, &ids))
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn kit_smart_drop(
+    canvas_input: &str,
+    inserted_ids_json: &str,
+    note_texts_json: &str,
+    resolved_links_json: &str,
+    options_json: &str,
+) -> Result<String, String> {
+    let canvas = read(canvas_input)?;
+    let ids: Vec<String> = serde_json::from_str(inserted_ids_json).map_err(|e| e.to_string())?;
+    let notes: HashMap<String, String> =
+        serde_json::from_str(note_texts_json).map_err(|e| e.to_string())?;
+    let resolved: HashMap<String, Vec<String>> =
+        serde_json::from_str(resolved_links_json).map_err(|e| e.to_string())?;
+    let options: smart_drop::SmartDropOptions =
+        serde_json::from_str(options_json).map_err(|e| e.to_string())?;
+    match smart_drop::smart_drop_layout(&canvas, &ids, &notes, &resolved, &options) {
+        Some((next, summary)) => to_json(&json!({
+            "canvas": next,
+            "addedEdges": summary.added_edges,
+            "groupId": summary.group_id,
+        })),
+        None => to_json(&Value::Null),
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn kit_optimize_layout(
+    canvas_input: &str,
+    ids_json: &str,
+    options_json: &str,
+) -> Result<String, String> {
+    let canvas = read(canvas_input)?;
+    let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|e| e.to_string())?;
+    let options: smart_drop::OptimizeLayoutOptions =
+        serde_json::from_str(options_json).map_err(|e| e.to_string())?;
+    match smart_drop::optimize_layout(&canvas, &ids, &options) {
+        Some((next, summary)) => to_json(&json!({
+            "canvas": next,
+            "movedNodes": summary.moved_nodes,
+            "reroutedEdges": summary.rerouted_edges,
+        })),
+        None => to_json(&Value::Null),
+    }
 }

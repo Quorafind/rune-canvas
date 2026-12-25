@@ -14,7 +14,7 @@ function obsidianAliasPlugin() {
   const swaps = new Map([
     [file('web/diagrams.js'), file('obsidian/diagrams.js')],
     [file('web/pdf-loader.js'), file('obsidian/pdf-loader.js')],
-    [file('web/ui/rune-surface.js'), file('obsidian/rune-surface-stub.js')],
+    [file('web/ui/rune-surface.js'), file('web/host/rune-surface-stub.js')],
   ])
   return {
     name: 'obsidian-runtime-aliases',

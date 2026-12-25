@@ -31,10 +31,7 @@ impl Command {
         // act 在关闭菜单前读取原始点击位置，包含异步插入和属性对话框的落点。
         if !matches!(self, Self::Action(_)) {
             s.context_menu = None;
-            s.palette_open = false;
-            s.arrange_open = false;
-            s.settings_open = false;
-            s.history_open = false;
+            s.close_popovers();
         }
         match self {
             Self::Action(action) => s.act(action, tx),
@@ -440,6 +437,71 @@ fn items(s: &State) -> Vec<Item> {
             ));
         }
         if !group {
+            entries.push(item(
+                "context-card-copy-png",
+                "复制为图片 (PNG)",
+                &icons::CAMERA,
+                "",
+                CardCopyPng,
+            ));
+            entries.push(item(
+                "context-card-png",
+                "保存卡片图片 (PNG)",
+                &icons::CAMERA,
+                "PNG",
+                CardSavePng,
+            ));
+            match &node.kind {
+                NodeKind::File { .. } => {
+                    entries.push(item(
+                        "context-card-ref-copy",
+                        "复制卡片引用",
+                        &icons::LINK,
+                        "",
+                        CardCopyReference,
+                    ));
+                    entries.push(item(
+                        "context-card-ref-add",
+                        "添加卡片引用",
+                        &icons::COPY,
+                        "",
+                        CardAddReference,
+                    ));
+                    entries.push(item(
+                        "context-backlinks",
+                        "反向链接…",
+                        &icons::LINK,
+                        "Alt+B",
+                        Backlinks,
+                    ));
+                }
+                NodeKind::Link { .. } => {
+                    entries.push(item(
+                        "context-card-link-copy",
+                        "复制链接",
+                        &icons::LINK,
+                        "",
+                        CardCopyReference,
+                    ));
+                }
+                NodeKind::Text { .. } if crate::cards::plain_text(node).is_some() => {
+                    entries.push(item(
+                        "context-card-share-copy",
+                        "转为共享笔记并复制引用",
+                        &icons::LINK,
+                        "",
+                        CardShareCopy,
+                    ));
+                    entries.push(item(
+                        "context-card-share-mirror",
+                        "转为共享笔记并添加引用卡片",
+                        &icons::COPY,
+                        "",
+                        CardShareMirror,
+                    ));
+                }
+                _ => {}
+            }
             entries.push(
                 item(
                     "context-card-fold",
@@ -578,6 +640,15 @@ fn items(s: &State) -> Vec<Item> {
             &icons::GROUP,
             "Ctrl+G",
             GroupSelection,
+        ));
+    }
+    if multi {
+        entries.push(item(
+            "context-card-ref-copy-all",
+            "复制所选卡片引用",
+            &icons::LINK,
+            "",
+            CardCopyReference,
         ));
     }
     entries.extend([

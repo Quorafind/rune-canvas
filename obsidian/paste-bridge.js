@@ -1,5 +1,5 @@
 import { delayCall, stopDelay } from "../web/timers.js";
-import { canInsert, vaultLink } from "./vault.js";
+import { canInsert, cleanImageName, vaultLink } from "./vault.js";
 
 const BOARD_FILE = /\.(?:canvas|excalidraw(?:\.md)?)$/i;
 
@@ -159,18 +159,34 @@ export function bridgeEditorPaste(view, event, { fallbackImport, onInsert, repor
     });
   }
 
-  // 部分粘贴插件通过 workspace.getActiveFile() 解析附件存放位置；
-  // 仅在同步派发期间临时暴露当前画布文件，不改变 CanvasView 常规类型。
-  const hadOwnFile = Object.hasOwn(view, "file");
-  const prevFile = view.file;
-  if (!hadOwnFile && sourceFile) view.file = sourceFile;
+  // 第三方插件能从 files 或 items 取图；用同一份规范化数据保留两条路径。
+  const win = doc?.defaultView;
+  const names = clipboardFiles.map(file => cleanImageName(file.name));
+  let pasteEvent = event;
+  if (win?.DataTransfer && win.File && names.some((name, i) => name !== clipboardFiles[i].name)) {
+    const transfer = new win.DataTransfer();
+    for (const type of event.clipboardData.types) {
+      if (type !== "Files") transfer.setData(type, event.clipboardData.getData(type));
+    }
+    clipboardFiles.forEach((file, i) => transfer.items.add(names[i] === file.name ? file :
+      new win.File([file], names[i], { type: file.type, lastModified: file.lastModified })));
+    pasteEvent = new Proxy(event, {
+      get(target, key) {
+        if (key === "clipboardData") return transfer;
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }
+  // 保留独立调用桥接时的视图文件上下文。
+  const temporaryFile = !Object.hasOwn(view, "file") && sourceFile;
+  if (temporaryFile) view.file = sourceFile;
   try {
-    app.workspace.trigger("editor-paste", event, proxyEditor, proxyInfo);
+    app.workspace.trigger("editor-paste", pasteEvent, proxyEditor, proxyInfo);
   } catch {
-    // 第三方插件异常时确保安全回退到原生导入，不阻断用户粘贴。
+    // 第三方插件异常时交回原生导入。
   } finally {
-    if (!hadOwnFile && sourceFile) delete view.file;
-    else if (hadOwnFile) view.file = prevFile;
+    if (temporaryFile) delete view.file;
   }
 
   if (!event.defaultPrevented) {

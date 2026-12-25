@@ -1,5 +1,6 @@
 import { createCore } from "../web/core.js";
 import { summarizeBoard } from "../web/history.js";
+import { HOST_VIEW_SHORTCUTS, classifyFocusTarget } from "../web/input/keymap.js";
 import { normalizePreferences } from "../web/preferences.js";
 import { mount } from "../web/studio.js";
 import { hostGlobal } from "../web/timers.js";
@@ -32,12 +33,6 @@ const ICON = "layout-dashboard";
 const ACCEPTS = [".canvas", ".excalidraw", ".excalidraw.md"];
 
 let activeRuntime = null;
-
-function isEditingTarget(el) {
-  return Boolean(el?.closest?.(
-    "input,textarea,[contenteditable=true],[contenteditable=plaintext-only],.rc-native-editing,.rc-arrange,.rc-quick-settings,.rc-history,.rc-context-menu"
-  ));
-}
 
 function formatLabel(ctx, format) {
   if (format === "excalidraw") return tr(ctx, "format.excalidraw", "Excalidraw JSON", "Excalidraw JSON");
@@ -1122,32 +1117,26 @@ class MorzPluginRuntime {
   }
 
   registerView() {
-    const runKey = (action, value, allowInInput = false) => () => {
-      const inst = this.activeInstance();
-      if (!inst?.isReady()) return false;
-      const activeEl = inst.root?.ownerDocument?.activeElement;
-      if (!allowInInput && isEditingTarget(activeEl)) return false;
-      void inst.studio.action(action, value);
-      return true;
-    };
-
-    const keymap = {
-      "Mod-s": runKey("save", undefined, true),
-      "Mod-Shift-s": runKey("save-as", undefined, true),
-      "Mod-f": runKey("search"),
-      "Mod-Shift-k": runKey("quick-link"),
-      "Mod-/": runKey("mindmap-collapse"),
-      "Alt-l": runKey("layers"),
-      "Alt-m": runKey("mindmap-toggle"),
-      "Mod-ArrowUp": runKey("mindmap-float", "top"),
-      "Mod-ArrowDown": runKey("mindmap-float", "bottom"),
-      "Mod-ArrowLeft": runKey("mindmap-float", "left"),
-      "Mod-ArrowRight": runKey("mindmap-float", "right"),
-      "Alt-ArrowUp": runKey("mindmap-navigate", "top"),
-      "Alt-ArrowDown": runKey("mindmap-navigate", "bottom"),
-      "Alt-ArrowLeft": runKey("mindmap-navigate", "left"),
-      "Alt-ArrowRight": runKey("mindmap-navigate", "right"),
-    };
+    const keymap = {};
+    for (const entry of HOST_VIEW_SHORTCUTS) {
+      keymap[entry.morzKey] = () => {
+        const inst = this.activeInstance();
+        if (!inst?.isReady()) return false;
+        const activeEl = inst.root?.ownerDocument?.activeElement;
+        const focus = classifyFocusTarget(activeEl);
+        if (!entry.allowInInput) {
+          if (focus === "input" || focus === "blocking-panel") return false;
+          if (focus === "side-panel" && entry.action !== "layers" && entry.action !== "backlinks") return false;
+          if (focus === "arrange-panel" && !["arrange", "ungroup", "arrange-distribute", "mod-shift-arrow", "undo", "redo"].includes(entry.action)) {
+            return false;
+          }
+        }
+        if (!inst.studio) return false;
+        if (typeof inst.studio.canHandleShortcut === "function" && !inst.studio.canHandleShortcut(entry.action, entry.value)) return false;
+        void inst.studio.action(entry.action, entry.value);
+        return true;
+      };
+    }
 
     const offView = this.ctx.views.register({
       id: VIEW_ID,
@@ -1377,8 +1366,13 @@ class MorzPluginRuntime {
       ["pdf", "Insert PDF Page", "插入 PDF 页面"],
       ["fit", "Fit Canvas to View", "适合窗口"],
       ["arrange", "Arrange Selection", "排列组内或选中对象"],
+      ["arrange-optimize", "Optimize Selection Layout & Wires", "优化选中对象布局与连线"],
+      ["group-selection", "Group Selection", "将所选对象编组"],
+      ["ungroup", "Ungroup Selection", "取消分组或拆散笔迹组合"],
+      ["select-contents", "Select Group Contents", "选择组内对象"],
       ["history", "View Canvas History", "查看画布历史记录"],
       ["layers", "Toggle Layers Panel", "切换图层与分层面板"],
+      ["backlinks", "Toggle Backlinks & Links Panel", "切换反向链接与关联卡片面板"],
       ["show-all-hidden", "Show All Hidden Elements", "显示全部隐藏元素"],
       ["settings", "Open Canvas Quick Settings", "打开画板快捷设置"],
       ["mindmap-toggle", "Toggle MindMap Mode", "切换脑图模式"],

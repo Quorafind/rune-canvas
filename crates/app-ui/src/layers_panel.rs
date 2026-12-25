@@ -227,14 +227,14 @@ fn build_tree(s: &State, th: &ThemeColors) -> (Vec<LayerItem>, usize, usize) {
     let mut total = 0usize;
     let mut hidden_total = 0usize;
     fn finalize(
-        list: &mut Vec<LayerItem>,
+        list: &mut [LayerItem],
         children_map: &mut HashMap<usize, Vec<LayerItem>>,
         depth: usize,
         ancestor_hidden: bool,
         total: &mut usize,
         hidden_total: &mut usize,
     ) -> usize {
-        list.sort_by(|a, b| b.order.cmp(&a.order));
+        list.sort_by_key(|a| std::cmp::Reverse(a.order));
         let len = list.len();
         let mut subtotal = 0usize;
         for (idx, item) in list.iter_mut().enumerate() {

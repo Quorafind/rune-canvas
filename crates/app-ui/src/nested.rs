@@ -65,6 +65,9 @@ struct Parent {
     timeline: Timeline,
     clipboard: Option<scene::Clipboard>,
     copied_ink: Vec<ink::Stroke>,
+    copied_files: HashMap<String, PathBuf>,
+    copied_reference: Option<String>,
+    adopted_notes: HashMap<PathBuf, String>,
     links: HashMap<String, PathBuf>,
     markdown: HashMap<PathBuf, String>,
     drawings: HashMap<PathBuf, Arc<crate::draw_file::Drawing>>,
@@ -497,6 +500,9 @@ impl State {
             timeline: mem::take(&mut self.timeline),
             clipboard: self.clipboard.take(),
             copied_ink: mem::take(&mut self.copied_ink),
+            copied_files: mem::take(&mut self.copied_files),
+            copied_reference: self.copied_reference.take(),
+            adopted_notes: mem::take(&mut self.adopted_notes),
             links: mem::take(&mut self.links),
             markdown: mem::take(&mut self.markdown),
             drawings: mem::take(&mut self.drawings),
@@ -549,6 +555,7 @@ impl State {
             progress,
         );
         let snap = self.scene.snap;
+        let marquee_mode = self.scene.marquee_mode;
         self.clear_document();
         self.title = parent.title;
         self.path = parent.path;
@@ -556,12 +563,16 @@ impl State {
         self.storage = parent.storage;
         self.scene = parent.scene;
         self.scene.snap = snap;
+        self.scene.marquee_mode = marquee_mode;
         self.ink = parent.ink;
         self.camera = parent.camera;
         self.manual();
         self.timeline = parent.timeline;
         self.clipboard = parent.clipboard;
         self.copied_ink = parent.copied_ink;
+        self.copied_files = parent.copied_files;
+        self.copied_reference = parent.copied_reference;
+        self.adopted_notes = parent.adopted_notes;
         self.links = parent.links;
         self.markdown = parent.markdown;
         self.drawings = parent.drawings;
@@ -616,15 +627,15 @@ impl State {
         self.zoom(at, factor);
     }
 
-    /// 按住 Alt 悬停子画布卡片或笔迹时更新高亮投影矩形与状态，拖动中修饰键变更也同步更新移入预览。
-    pub fn update_alt_hover(&mut self, screen: Option<Point>, alt: bool, shift: bool) {
-        self.alt_down = alt;
+    /// 按住 Ctrl/Cmd+Alt 悬停子画布卡片或笔迹时更新高亮投影矩形与状态，拖动中修饰键变更也同步更新移入预览。
+    pub fn update_alt_hover(&mut self, screen: Option<Point>, mod_alt: bool, shift: bool) {
+        self.alt_down = mod_alt;
         self.shift_down = shift;
         if let Some(drag) = self.extracting.as_mut() {
             drag.copy = shift;
         } else if let Some(pt) = screen {
             if self.ink.moving_strokes() {
-                self.inject_target = if alt {
+                self.inject_target = if mod_alt {
                     let world = self.camera.screen_to_world(pt);
                     let stroke_indices: Vec<usize> = self.ink.selected_indices().collect();
                     self.probe_nested_inject(pt, world, shift, Vec::new(), stroke_indices)
@@ -632,7 +643,7 @@ impl State {
                     None
                 };
             } else if let Some(member_indices) = self.scene.moving_node_indices() {
-                self.inject_target = if alt {
+                self.inject_target = if mod_alt {
                     let world = self.camera.screen_to_world(pt);
                     let strokes = crate::drawing::carried_indices(self);
                     self.probe_nested_inject(pt, world, shift, member_indices, strokes)
@@ -641,7 +652,7 @@ impl State {
                 };
             }
         }
-        let next = if !alt
+        let next = if !mod_alt
             || !self.ready
             || self.navigating_busy()
             || self.dragging()
@@ -761,15 +772,14 @@ impl State {
         let mut source_stroke_ids = Vec::new();
         let mut attachments = HashMap::new();
         let mut markdown = HashMap::new();
-        let title: String;
-        match hit {
+        let title: String = match hit {
             nested_preview::PreviewHit::Stroke(si) => {
                 let Some(st) = board.document.ink.strokes().get(si) else {
                     return false;
                 };
                 source_stroke_ids.push(st.id.clone());
                 strokes.push(st.clone());
-                title = "手绘笔迹".into();
+                "手绘笔迹".into()
             }
             nested_preview::PreviewHit::Node(hit_i) => {
                 let child_nodes = board.scene.canvas.nodes();
@@ -849,9 +859,9 @@ impl State {
                         }
                     }
                 }
-                title = canvas_kit::fold::card_title(hit_node);
+                canvas_kit::fold::card_title(hit_node)
             }
-        }
+        };
         let mut low = Point::new(f64::INFINITY, f64::INFINITY);
         let mut high = -low;
         for n in &nodes {

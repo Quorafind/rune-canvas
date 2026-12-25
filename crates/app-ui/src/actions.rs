@@ -42,12 +42,20 @@ pub enum Action {
     EdgeDash(Option<scene::EdgeDash>),
     EdgeThickness(Option<scene::EdgeThickness>),
     RegionSavePng,
+    CardSavePng,
+    CardCopyPng,
+    CardCopyReference,
+    CardAddReference,
+    CardShareCopy,
+    CardShareMirror,
+    Backlinks,
     SaveQuit,
     SelectAll,
     GroupSelection,
     GroupFrame,
     Fit,
     Copy,
+    Cut,
     Paste,
     MindmapToggle,
     MindmapChild,
@@ -315,6 +323,7 @@ impl State {
         self.extracting = None;
         self.inject_target = None;
         self.drag_link = Default::default();
+        self.drag_duplicate = false;
         self.camera.stop();
     }
 
@@ -355,18 +364,26 @@ impl State {
         out
     }
 
-    /// 拖动节点期间实时计算：脑图子树随行、Shift 断开连线集合、Ctrl/Cmd 附近自动连线目标。
+    /// 拖动节点期间实时计算：
+    /// - 脑图模式下默认携带子树（仅 Ctrl+Alt 单移父节点不带子树）；
+    /// - Alt（无 Ctrl）原地拖拽复制（可叠加 Shift 正交复制）；
+    /// - Ctrl/Cmd 靠近自动连线（脑图模式改接父节点）；
+    /// - Ctrl/Cmd+Shift 断开既有连线（脑图模式脱离父节点）。
     pub fn update_drag_link(&mut self, shift: bool, cmd: bool, alt: bool, active: bool) {
         let Some(focus) = self.scene.moving_focus_index() else {
             self.drag_link = Default::default();
+            self.drag_duplicate = false;
             return;
         };
-        let is_alt = alt && !cmd;
-        let is_auto = active && !is_alt && cmd;
-        let is_detach = active && !is_alt && !is_auto && shift;
+        let mod_alt = cmd && alt;
+        let alt_dup = alt && !cmd;
+        let is_detach = active && cmd && shift && !alt;
+        let is_auto = active && cmd && !shift && !alt;
         let mm_on = self.mindmap_config().enabled;
 
-        if mm_on && (is_detach || is_auto) {
+        self.drag_duplicate = active && alt_dup;
+
+        if mm_on && !mod_alt {
             let roots: Vec<usize> = self.scene.selected_indices().collect();
             let extra = self.collect_mindmap_subtree(&roots);
             self.scene.set_drag_extra_nodes(&extra);
@@ -688,8 +705,8 @@ impl State {
         changed
     }
 
-    /// 将选中世界矩形区域离屏光栅化并保存为 PNG 文件。
-    pub fn export_region_png(&mut self, rect: animation::Rect) -> Result<std::path::PathBuf, String> {
+    /// 将世界矩形离屏光栅化为 2× PNG，最多 2048 像素边。
+    pub fn region_png(&self, rect: animation::Rect) -> image::RgbaImage {
         let scale = (2.0_f64).min(2048.0 / rect.width.max(rect.height).max(1.0)).max(0.5);
         let img_w = (rect.width * scale).round().clamp(1.0, 2048.0) as u32;
         let img_h = (rect.height * scale).round().clamp(1.0, 2048.0) as u32;
@@ -822,11 +839,40 @@ impl State {
             }
         }
 
+        img
+    }
+
+    pub fn export_region_png(&mut self, rect: animation::Rect) -> Result<std::path::PathBuf, String> {
+        let img = self.region_png(rect);
         let dir = if self.dir.as_os_str().is_empty() {
             std::env::temp_dir()
         } else {
             self.dir.clone()
         };
+        self.save_png(img, &dir, "region")
+    }
+
+    /// 将单张卡片按可视区域导出为 PNG，供右键直接复制/保存为图片。
+    pub fn export_card_png(&self, index: usize) -> Result<std::path::PathBuf, String> {
+        let name = self.scene.canvas.nodes().get(index).map(|n| n.id.clone()).unwrap_or_default();
+        if self.scene.hidden(index) {
+            return Err(format!("卡片 {name} 已隐藏"));
+        }
+        let rect = self.scene.rect(index);
+        let dir = if self.dir.as_os_str().is_empty() {
+            std::env::temp_dir()
+        } else {
+            self.dir.clone()
+        };
+        self.save_png(self.region_png(rect), &dir, "card")
+    }
+
+    fn save_png(
+        &self,
+        img: image::RgbaImage,
+        dir: &std::path::Path,
+        suffix: &str,
+    ) -> Result<std::path::PathBuf, String> {
         let stem: String = self
             .title
             .chars()
@@ -836,7 +882,7 @@ impl State {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let out = dir.join(format!("{stem}-region-{ts}.png"));
+        let out = dir.join(format!("{stem}-{suffix}-{ts}.png"));
         img.save(&out).map_err(|e| format!("保存 PNG 失败：{e}"))?;
         Ok(out)
     }
@@ -996,13 +1042,9 @@ impl State {
         ) {
             self.pending_region = None;
         }
-        self.menu_open = false;
-        self.arrange_open = false;
-        self.settings_open = false;
-        self.history_open = false;
-        self.shape_pop_open = false;
-        self.connector_pop_open = false;
-        self.brush_pop_open = false;
+        let palette_was_open = self.palette_open;
+        self.close_popovers();
+        self.palette_open = palette_was_open;
         if self.exporting {
             return;
         }
@@ -1249,12 +1291,52 @@ impl State {
                 }
                 return;
             }
+            CardSavePng => {
+                let Some(index) = self.scene.selected_indices().next() else {
+                    return;
+                };
+                match self.export_card_png(index) {
+                    Ok(path) => self.message = Some(format!("已保存卡片图片：{}", path.display())),
+                    Err(err) => self.message = Some(err),
+                }
+                return;
+            }
+            CardCopyPng => {
+                self.copy_card_image(tx);
+                return;
+            }
+            CardCopyReference => {
+                self.copy_card_reference(tx);
+                return;
+            }
+            CardAddReference => {
+                self.add_card_reference();
+                return;
+            }
+            CardShareCopy => {
+                self.share_card(false, tx);
+                return;
+            }
+            CardShareMirror => {
+                self.share_card(true, tx);
+                return;
+            }
+            Backlinks => {
+                self.toggle_backlinks();
+                return;
+            }
             Back => (self.scene.send_to_back(), self.ink.send_to_back()),
             Front => (self.scene.bring_to_front(), self.ink.bring_to_front()),
             Copy => {
-                self.clipboard = self.scene.copy_selection();
-                self.copied_ink = self.ink.copy_selected();
+                self.copy_selection_to_clipboard();
                 return;
+            }
+            Cut => {
+                self.copy_selection_to_clipboard();
+                if self.mindmap_delete_selected() {
+                    return;
+                }
+                (self.scene.delete_selected(), self.ink.delete_selected())
             }
             Paste => {
                 let p = at.unwrap_or_else(|| {
@@ -1262,10 +1344,20 @@ impl State {
                         .pointer
                         .map_or_else(|| self.center(), |p| self.camera.screen_to_world(p))
                 });
+                // 画布内副本优先；内部剪贴板为空时才读取系统剪贴板里的双链或纯文本。
+                if self.clipboard.is_none() && self.copied_ink.is_empty() {
+                    self.paste_at = Some(p);
+                    tx.read_clipboard(|s: &mut State, content, _| {
+                        s.paste_card_text(content.text().to_owned());
+                    });
+                    return;
+                }
+                let mut clip = self.clipboard.clone();
+                if let Some(clip) = clip.as_mut() {
+                    self.remap_copied_files(clip);
+                }
                 (
-                    self.clipboard
-                        .as_ref()
-                        .is_some_and(|clip| self.scene.paste(clip, p)),
+                    clip.as_ref().is_some_and(|clip| self.scene.paste(clip, p)),
                     !self.copied_ink.is_empty() && self.ink.paste(&self.copied_ink, p),
                 )
             }
@@ -1293,6 +1385,19 @@ impl State {
             self.reset_indices();
         }
         self.commit(a, b);
+    }
+
+    fn copy_selection_to_clipboard(&mut self) {
+        self.clipboard = self.scene.copy_selection();
+        self.copied_ink = self.ink.copy_selected();
+        self.copied_files.clear();
+        for index in self.scene.selected_indices() {
+            if let NodeKind::File { file, .. } = &self.scene.canvas.nodes()[index].kind
+                && let Some(path) = self.links.get(file)
+            {
+                self.copied_files.insert(file.clone(), path.clone());
+            }
+        }
     }
 }
 

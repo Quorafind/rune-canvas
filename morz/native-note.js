@@ -86,6 +86,7 @@ export function mountMorzNote(ctx, viewHost, parent, node, initial, hooks, optio
       editor?.focus?.();
       return;
     }
+    const savedScrollTop = preview.getScrollTop?.() ?? previewHost.scrollTop ?? 0;
     editing = true;
     previewHost.hidden = true;
     editorHost = doc.createElement("div");
@@ -147,6 +148,13 @@ export function mountMorzNote(ctx, viewHost, parent, node, initial, hooks, optio
           emitChange(value);
         },
       });
+      const syncEditorScroll = () => {
+        if (disposed || !editing || !editorHost) return;
+        const scroller = editorHost.querySelector?.(".cm-scroller") ?? editorHost;
+        if (scroller) scroller.scrollTop = savedScrollTop;
+      };
+      syncEditorScroll();
+      queueMicrotask(syncEditorScroll);
       editor?.focus?.();
     } catch {
       // 宿主编辑器创建失败时平滑回退到内置编辑。
@@ -176,11 +184,13 @@ export function mountMorzNote(ctx, viewHost, parent, node, initial, hooks, optio
       preview.blur();
       return;
     }
+    const savedScrollTop = (editorHost?.querySelector?.(".cm-scroller") ?? editorHost)?.scrollTop ?? 0;
     editing = false;
     syncFromEditor();
     destroyEditor();
     previewHost.hidden = false;
     preview.setText(currentText);
+    preview.setScrollTop?.(savedScrollTop);
     hooks.onBlur?.();
   }
 

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -166,6 +166,8 @@ pub struct State {
     pub alt_down: bool,
     pub shift_down: bool,
     pub drag_link: DragLinkState,
+    pub drag_duplicate: bool,
+    pub marquee_ink_base: BTreeSet<usize>,
     pub edit_enter_mode: EditEnterMode,
     pub pending_wire: Option<PendingWire>,
     pub pending_region: Option<Rect>,
@@ -228,6 +230,17 @@ pub struct State {
     pub prompt: Option<Prompt>,
     pub clipboard: Option<scene::Clipboard>,
     pub copied_ink: Vec<ink::Stroke>,
+    /// 复制时每个文件卡对应的绝对路径，跨画布粘贴时据此改写引用。
+    pub(crate) copied_files: HashMap<String, PathBuf>,
+    /// 最近一次写入系统剪贴板的卡片引用，用于区分画布内副本与外部粘贴。
+    pub copied_reference: Option<String>,
+    /// 系统剪贴板引用卡片的落点；异步读取期间保留。
+    pub paste_at: Option<Point>,
+    /// 通过引用卡片或共享笔记新加入的笔记：保存前把磁盘原文登记给 I/O 线程。
+    pub(crate) adopted_notes: HashMap<PathBuf, String>,
+    pub backlinks: crate::cards::BacklinkPanel,
+    /// 复制卡片图片到系统剪贴板时复用同一个解码缓存。
+    pub(crate) images: Option<Arc<rune::ImageCache>>,
     pub exporting: bool,
     pub imports: VecDeque<(Point, Vec<PathBuf>)>,
     pub landing: Option<Point>,
@@ -301,6 +314,7 @@ impl State {
         Self::open_with_root(path, asset_root)
     }
 
+    #[cfg(test)]
     pub fn open(path: PathBuf) -> Self {
         Self::open_with_root(path, None)
     }
@@ -319,6 +333,8 @@ impl State {
             alt_down: false,
             shift_down: false,
             drag_link: DragLinkState::default(),
+            drag_duplicate: false,
+            marquee_ink_base: BTreeSet::new(),
             edit_enter_mode: EditEnterMode::Newline,
             pending_wire: None,
             pending_region: None,
@@ -381,6 +397,12 @@ impl State {
             prompt: None,
             clipboard: None,
             copied_ink: Vec::new(),
+            copied_files: HashMap::new(),
+            copied_reference: None,
+            paste_at: None,
+            adopted_notes: HashMap::new(),
+            backlinks: Default::default(),
+            images: None,
             exporting: false,
             imports: VecDeque::new(),
             landing: None,
@@ -417,6 +439,7 @@ impl State {
     }
 
     pub fn setup(&mut self, wake: Waker) {
+        self.images = Some(Arc::new(rune::ImageCache::new(wake.clone())));
         self.nesting.setup(wake.clone());
         self.pages.set_waker(wake.clone());
         self.diagrams.set_waker(wake.clone());
@@ -494,6 +517,19 @@ impl State {
         true
     }
 
+    /// 统一收起所有互斥弹层与工具栏气泡，避免分散重复重置多个布尔开关。
+    pub fn close_popovers(&mut self) {
+        self.help = false;
+        self.menu_open = false;
+        self.settings_open = false;
+        self.history_open = false;
+        self.arrange_open = false;
+        self.palette_open = false;
+        self.shape_pop_open = false;
+        self.connector_pop_open = false;
+        self.brush_pop_open = false;
+    }
+
     pub(crate) fn clear_document(&mut self) {
         self.nesting.finish_animation();
         self.nesting.clear_previews();
@@ -508,8 +544,9 @@ impl State {
         self.pins.close_all();
         self.audio.stop_playback();
         self.timeline = Timeline::default();
-        self.clipboard = None;
-        self.copied_ink.clear();
+        // 卡片剪贴板跨画布保留；文本卡片与笔迹不依赖路径，文件卡仍按原引用粘贴。
+        self.paste_at = None;
+        self.backlinks.close();
         self.prompt = None;
         self.dirty = false;
         self.auto_save_mark = AutoSaveMark::Idle;
@@ -519,20 +556,15 @@ impl State {
         self.previews.clear();
         self.input = Input::default();
         self.drag_link = DragLinkState::default();
+        self.drag_duplicate = false;
+        self.marquee_ink_base.clear();
         self.editing = Editing::default();
         self.editing_edge = None;
         self.ink_cache = Default::default();
         self.media_view = None;
         self.arranging = None;
-        self.arrange_open = false;
-        self.settings_open = false;
-        self.history_open = false;
+        self.close_popovers();
         self.history_entries.clear();
-        self.menu_open = false;
-        self.palette_open = false;
-        self.shape_pop_open = false;
-        self.connector_pop_open = false;
-        self.brush_pop_open = false;
         self.color_brush = false;
         self.search_open = false;
         self.search_query = TextEdit::default();
@@ -544,6 +576,8 @@ impl State {
 
     pub(crate) fn loaded(&mut self, doc: Document) {
         self.clear_document();
+        // 新文档的笔记由它自己的 I/O 会话管理；上一层未保存的笔记已随 Parent 快照暂存。
+        self.adopted_notes.clear();
         self.path = doc.path;
         self.dir = doc.dir;
         self.asset_root = doc.asset_root;
@@ -552,8 +586,10 @@ impl State {
         }
         self.ink = doc.ink;
         let snap = self.scene.snap;
+        let marquee_mode = self.scene.marquee_mode;
         self.scene = Scene::new(doc.canvas);
         self.scene.snap = snap;
+        self.scene.marquee_mode = marquee_mode;
         self.mindmap = crate::mindmap::Config::from_canvas(&self.scene.canvas, self.mindmap);
         self.sync_theme_grid();
         self.links = doc.attachments;
@@ -815,33 +851,34 @@ impl State {
                 }
             }
         }
-        if let Some(edit) = self.editing_shape.take() {
-            if edit.index < self.scene.canvas.nodes().len() && edit.buffer.text != edit.initial {
-                let next_text = edit.buffer.text.clone();
-                let node_id = self.scene.canvas.nodes()[edit.index].id.clone();
-                let mut next = self.scene.canvas.clone();
-                if let Some(node) = next.nodes_mut().get_mut(edit.index) {
-                    if let NodeKind::Text { text } = &mut node.kind {
-                        *text = next_text.clone();
-                    }
-                    if next_text.is_empty() {
-                        node.extra.remove("excalidrawBoundText");
-                    } else if let Some(serde_json::Value::Object(map)) =
-                        node.extra.get_mut("excalidrawBoundText")
-                    {
-                        map.insert("text".into(), serde_json::Value::String(next_text.clone()));
-                        map.insert(
-                            "originalText".into(),
-                            serde_json::Value::String(next_text),
-                        );
-                    }
+        if let Some(edit) = self.editing_shape.take()
+            && edit.index < self.scene.canvas.nodes().len()
+            && edit.buffer.text != edit.initial
+        {
+            let next_text = edit.buffer.text.clone();
+            let node_id = self.scene.canvas.nodes()[edit.index].id.clone();
+            let mut next = self.scene.canvas.clone();
+            if let Some(node) = next.nodes_mut().get_mut(edit.index) {
+                if let NodeKind::Text { text } = &mut node.kind {
+                    *text = next_text.clone();
                 }
-                if self
-                    .scene
-                    .replace_canvas_with_selection(next, std::slice::from_ref(&node_id))
+                if next_text.is_empty() {
+                    node.extra.remove("excalidrawBoundText");
+                } else if let Some(serde_json::Value::Object(map)) =
+                    node.extra.get_mut("excalidrawBoundText")
                 {
-                    self.commit(true, false);
+                    map.insert("text".into(), serde_json::Value::String(next_text.clone()));
+                    map.insert(
+                        "originalText".into(),
+                        serde_json::Value::String(next_text),
+                    );
                 }
+            }
+            if self
+                .scene
+                .replace_canvas_with_selection(next, std::slice::from_ref(&node_id))
+            {
+                self.commit(true, false);
             }
         }
         if let Some(index) = self.editing.index.take() {
@@ -1430,12 +1467,10 @@ impl State {
     }
 
     pub fn toggle_history(&mut self) {
-        self.palette_open = false;
-        self.arrange_open = false;
-        self.menu_open = false;
-        self.settings_open = false;
-        self.help = false;
-        self.history_open = !self.history_open;
+        let next = !self.history_open;
+        self.close_popovers();
+        self.backlinks.close();
+        self.history_open = next;
         if self.history_open && self.path.is_some() {
             self.reload_history();
         }
@@ -1526,9 +1561,11 @@ impl State {
         }
         self.sync_edit();
         self.message = None;
-        match self.storage.save_with_ink(
+        match self.storage.save_with_notes(
             self.scene.canvas.clone(),
             self.markdown.clone(),
+            self.adopted_notes.clone(),
+            self.links.clone(),
             self.ink.strokes().to_vec(),
         ) {
             Ok(()) => {
@@ -1627,6 +1664,7 @@ impl State {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut update = self.poll_io(tx);
         update |= self.poll_entry(now, tx);
+        update |= self.poll_backlinks();
         if self.auto_save
             && self.dirty
             && self.path.is_some()

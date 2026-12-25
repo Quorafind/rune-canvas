@@ -1,13 +1,20 @@
 // 三端采用相同的交互语义。浏览器和 Obsidian 各自绘制菜单（均支持子菜单）。
 import { DEFAULT_CSM_EDGE_CONFIG, edgeAttrValue } from '../edge-style-menu.js'
+import { formatShortcut } from '../input/modifiers.js'
 
-export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,selectedNodes=0,selectedInk=0,selectedInkGroup=false,canGroupInk=false,hasHidden=false,layersOpen=false,groupFolded=false,groups,canPaste,canEdit,vault,canReveal,mindmap,dynamicCard=null,aiActions=null},invoke) {
-  const item=(title,icon,key,flags={})=>({title,icon,run:()=>invoke(key,flags.value),...flags})
-  const group=(title,icon,submenu)=>({title,icon,submenu})
+export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,selectedNodes=0,selectedInk=0,selectedInkGroup=false,canGroupInk=false,hasHidden=false,layersOpen=false,groupFolded=false,groups,deleteGroupContents=true,canPaste,canEdit,vault,canCreateNote=false,canConvertToNote=false,canReveal,canReference,readOnly=false,mindmap,dynamicCard=null,aiActions=null,isMac=false},invoke) {
+  const fmt=title=>isMac?formatShortcut(title,true):title
+  const item=(title,icon,key,flags={})=>({title:fmt(title),icon,run:()=>invoke(key,flags.value),...flags})
+  const group=(title,icon,submenu)=>({title:fmt(title),icon,submenu})
   const aiEntry=Array.isArray(aiActions)&&aiActions.length
     ? group('AI 助手','sparkles',aiActions.map(a=>item(a.title,a.icon||'sparkles','ai-run',{value:a.key})))
     : null
-  const remove=item('删除所选','trash-2','delete',{danger:true})
+  const removeTitle=!edge&&groups>0
+    ? (deleteGroupContents
+      ? '删除分组及组内内容'
+      : (count===groups ? '仅删除分组框（保留内容）' : '删除所选（保留组内未选内容）'))
+    : '删除所选'
+  const remove=item(removeTitle,'trash-2','delete',{danger:true})
   if(edge){
     const cfg=edgeMenuConfig||DEFAULT_CSM_EDGE_CONFIG
     const mark=(on,text)=>(on?'✓ ':'')+text
@@ -37,8 +44,10 @@ export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,sele
   }
   if(!count)return [
     item('新建卡片','file-plus-2','note'),
+    ...(canCreateNote?[item('新建 Markdown 笔记…','file-plus','markdown-note')]:[]),
     item('新建分组','square-dashed','group'),
     group('插入','plus',[
+      ...(canCreateNote?[item('新建 Markdown 笔记…','file-plus','markdown-note'),null]:[]),
       item('链接','link','link'),
       item('外部附件','image','import'),
       ...(vault?[item('库内文件','file-text','vault-file'),item('Bases 数据库','database','base')]:[]),
@@ -50,7 +59,7 @@ export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,sele
     ...(aiEntry?[null,aiEntry]:[]),
     null,
     group('脑图模式','git-fork',[
-      item(mindmap?.enabled?'关闭脑图模式':'开启脑图模式','git-fork','mindmap-toggle'),
+      item(mindmap?.enabled?'关闭脑图模式 (Alt+M)':'开启脑图模式 (Alt+M)','git-fork','mindmap-toggle'),
       item('一键整理脑图布局','workflow','mindmap-layout'),
       item('导出脑图为 Markdown 大纲','file-text','mindmap-export-md'),
     ]),
@@ -60,6 +69,7 @@ export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,sele
       null,
       item('画布内搜索 (Ctrl+F)','scan','search'),
       item('按双链自动连线','link','auto-link'),
+      item('反向链接与关联卡片 (Alt+B)','link','backlinks'),
       null,
       item('折叠全部卡片','list-checks','card-fold-all'),
       item('展开全部卡片','list-checks','card-expand-all'),
@@ -71,7 +81,7 @@ export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,sele
     item('画板快捷设置','settings','settings'),
   ]
   const menu=[]
-  if(canEdit&&count===1)menu.push(item(target?.type==='group'?'重命名分组':
+  if(canEdit&&count===1&&!readOnly)menu.push(item(target?.type==='group'?'重命名分组':
     vault&&/\.base$/i.test(target?.file)?'打开 Bases 数据库':'编辑','pencil','edit'))
   if((canReveal||vault)&&count===1&&target?.type==='file'&&target.file){
     menu.push(item('在文件列表中显示','folder-search','reveal-file',{value:target.file}))
@@ -95,6 +105,7 @@ export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,sele
       item('贴合内容尺寸','maximize','fit-content'),
       item('连接到画布节点… (Ctrl+Shift+K)','link','quick-link'),
       item('按双链自动连线','link','auto-link'),
+      item('反向链接与关联卡片 (Alt+B)','link','backlinks'),
     ]))
     if(dynamicCard?.connected){
       menu.push(group('动态数据 (Base)','database',[
@@ -130,8 +141,11 @@ export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,sele
     layoutItems.push(item(groupFolded?'展开群组并显示内部卡片':'折叠群组并隐藏内部卡片','layers','fold-group'))
     layoutItems.push(item('选择组内对象','list-checks','select-contents'))
   }
-  if(groups||count>=2)layoutItems.push(item('排列与布局','layout-grid','arrange'))
-  if(groups)layoutItems.push(item('取消分组，保留内容','ungroup','ungroup'))
+  if(groups||count>=2){
+    layoutItems.push(item('排列与布局 (Ctrl+Shift+L)','layout-grid','arrange'))
+    layoutItems.push(item('优化布局（避障与重排连线）','sparkles','arrange-optimize'))
+  }
+  if(groups)layoutItems.push(item('取消分组，保留内容 (Ctrl+Shift+G)','ungroup','ungroup'))
   else if(selectedInkGroup)layoutItems.push(item('拆散笔迹组合 (Ctrl+Shift+G)','ungroup','ungroup'))
   if(canGroupInk)layoutItems.push(item('将所选笔迹组合为一幅图 (Ctrl+G)','group','group-selection'))
   if(selectedInk>0&&selectedNodes===0)layoutItems.push(item('用画布分组框住笔迹','square-dashed','group-frame'))
@@ -144,7 +158,14 @@ export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,sele
     item('隐藏所选图层','eye-off','hide-selection'),
     item('颜色和笔触','palette','palette'),null,
     item('复制','copy','copy'),
-    item('创建副本','copy-plus','duplicate'),
+    ...(count===1&&target&&target.type!=='group'?[item('复制为图片 (PNG)','camera','card-copy-png')]:[]),
+    ...(count===1&&target?.type==='text'&&canConvertToNote?[item('转为 Markdown 笔记','file-plus','text-to-note')]:[]),
+    ...(count===1&&target?.type==='text'&&canReference?[group('共享卡片','link',[
+      item('转为共享笔记并复制引用','link','card-copy-reference'),
+      item('转为共享笔记并添加引用卡片','copy-plus','card-share-mirror'),
+    ])]:count===1&&target&&canReference?[item('复制卡片引用','link','card-copy-reference')]:[]),
+    ...(count===1&&target?.type==='file'&&target.subpath?[item('将引用片段转为独立卡片','file-plus-2','excerpt-to-note')]:[]),
+    item(count===1&&target?.type==='file'?'添加卡片引用':'创建副本','copy-plus','duplicate'),
     group('层级','layers',[
       item('移到最上层','bring-to-front','front'),
       item('移到最下层','send-to-back','back'),
@@ -154,10 +175,11 @@ export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,sele
 }
 
 // 从节点端口拉线松手在空白处时弹出的创建/引入节点菜单。
-export function wireDropMenuItems({ vault = false, hasExisting = false }, invoke) {
+export function wireDropMenuItems({ vault = false, canCreateNote = false, hasExisting = false }, invoke) {
   const item = (title, icon, key) => ({ title, icon, run: () => invoke(key) })
   return [
     item('新建文本卡片', 'file-plus-2', 'note'),
+    ...(canCreateNote ? [item('新建 Markdown 笔记…', 'file-plus', 'markdown-note')] : []),
     item('新建分组', 'square-dashed', 'group'),
     item('添加链接', 'link', 'link'),
     null,
@@ -175,13 +197,14 @@ export function wireDropMenuItems({ vault = false, hasExisting = false }, invoke
 }
 
 // 按住 Ctrl/Cmd 拖动拉框松手后弹出的区域操作菜单：支持直接导出该区域高清截图，或按所拉方框尺寸创建/引入节点。
-export function regionBoxMenuItems({ vault = false }, invoke) {
+export function regionBoxMenuItems({ vault = false, canCreateNote = false }, invoke) {
   const item = (title, icon, key) => ({ title, icon, run: () => invoke(key) })
   return [
     item('复制选中区域截图 (PNG)', 'camera', 'region-copy-png'),
     item('保存选中区域截图 (PNG)', 'download', 'region-save-png'),
     null,
     item('新建文本卡片', 'file-plus-2', 'note'),
+    ...(canCreateNote ? [item('新建 Markdown 笔记…', 'file-plus', 'markdown-note')] : []),
     item('新建分组', 'square-dashed', 'group'),
     item('添加链接', 'link', 'link'),
     null,
@@ -195,4 +218,86 @@ export function regionBoxMenuItems({ vault = false }, invoke) {
     item('插入 Mermaid 图表', 'workflow', 'mermaid'),
     item('插入 PDF 页面', 'file-text', 'pdf'),
   ]
+}
+
+// 左上角文档菜单（多级分层结构，Obsidian 下由原生 Menu API 渲染，Web/Morz 下由自绘菜单渲染）。
+export function documentMenuItems({
+  isMac = false,
+  nested = false,
+  vault = false,
+  canCreateNote = false,
+  canReveal = false,
+  canPackage = false,
+  hasHistory = false,
+  hasGlobalSettings = false,
+  externalViews = [],
+} = {}, invoke) {
+  const fmt = title => (isMac ? formatShortcut(title, true) : title)
+  const item = (title, icon, key, flags = {}) => ({
+    title: fmt(title),
+    icon,
+    run: () => invoke(key, flags.value),
+    ...flags,
+  })
+  const group = (title, icon, submenu) => ({ title: fmt(title), icon, submenu })
+
+  const items = [
+    item('新建画布 (Ctrl+N)', 'file-plus-2', 'new', { disabled: nested }),
+    item('打开画布… (Ctrl+O)', 'folder-open', 'open', { disabled: nested }),
+    item('保存画布 (Ctrl+S)', 'save', 'save'),
+  ]
+  if (canReveal) {
+    items.push(item('在文件列表中显示', 'folder-search', 'reveal-file'))
+  }
+  if (Array.isArray(externalViews) && externalViews.length) {
+    items.push(group(
+      '使用其他视图打开',
+      'external-link',
+      externalViews.map(v => ({ title: fmt(v.title), icon: v.icon || 'external-link', run: v.run })),
+    ))
+  }
+
+  items.push(
+    null,
+    group('插入', 'plus', [
+      item('新建文本卡片', 'file-plus-2', 'note'),
+      ...(canCreateNote ? [item('新建 Markdown 笔记…', 'file-plus', 'markdown-note')] : []),
+      item('新建分组', 'square-dashed', 'group'),
+      null,
+      ...(vault ? [
+        item('引入库内文件…', 'paperclip', 'vault-file'),
+        item('引入 Bases 数据库…', 'database', 'base'),
+      ] : []),
+      item('导入外部附件… (Ctrl+I)', 'image', 'import'),
+      item('添加网页链接… (Ctrl+K)', 'link', 'link'),
+      null,
+      item('LaTeX 公式', 'sigma', 'formula'),
+      item('Mermaid 图表', 'workflow', 'mermaid'),
+      item('PDF 页面', 'file-text', 'pdf'),
+    ]),
+    group('导出与另存为', 'download', [
+      item('另存为 JSON Canvas (.canvas)', 'file', 'save-canvas', { disabled: nested }),
+      item('另存为 Excalidraw (.excalidraw)', 'file', 'save-excalidraw', { disabled: nested }),
+      item('另存为 Excalidraw MD (.excalidraw.md)', 'file-text', 'save-excalidraw.md', { disabled: nested }),
+      ...(canPackage ? [item('下载含附件的 ZIP (.zip)', 'download', 'package', { disabled: nested })] : []),
+      null,
+      item('导出脑图为 Markdown 大纲', 'git-fork', 'mindmap-export-md'),
+    ]),
+    group('画布工具', 'layers', [
+      item('画布内搜索 (Ctrl+F)', 'scan', 'search'),
+      item('按双链自动连线', 'link', 'auto-link'),
+      item('反向链接与关联卡片 (Alt+B)', 'link', 'backlinks'),
+      item('图层与分层面板 (Alt+L)', 'layers', 'layers'),
+      ...(hasHistory ? [item('版本历史记录', 'history', 'history')] : []),
+      null,
+      item('折叠全部卡片', 'list-checks', 'card-fold-all'),
+      item('展开全部卡片', 'list-checks', 'card-expand-all'),
+    ]),
+    null,
+    item('画板快捷设置', 'settings', 'settings'),
+    ...(hasGlobalSettings ? [item('全局插件设置…', 'sliders-horizontal', 'global-settings')] : []),
+    item('操作指南 (?)', 'help-circle', 'help'),
+  )
+
+  return items
 }

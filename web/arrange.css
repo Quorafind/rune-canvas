@@ -90,6 +90,15 @@
   color:var(--ar-accent);background:var(--ar-surface);box-shadow:0 1px 4px #18363220;font-weight:650;
 }
 .rc-studio .rc-arrange .rc-ar-grid {grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.rc-studio .rc-arrange .rc-ar-optimize {
+  height:36px;justify-content:flex-start;gap:7px;padding:0 11px;
+  background:var(--ar-soft);border:1px solid var(--ar-line);border-radius:9px;font-weight:580;
+}
+.rc-studio .rc-arrange .rc-ar-optimize svg {width:17px;height:17px}
+.rc-studio .rc-arrange .rc-ar-hint {
+  margin-left:auto;font-size:11px;font-weight:480;color:var(--ar-muted);
+  overflow:hidden;text-overflow:ellipsis;
+}
 .rc-studio .rc-arrange .rc-ar-tile {
   height:48px;background:var(--ar-faint);border:1px solid var(--ar-line);border-radius:9px;
 }
@@ -146,6 +155,7 @@
   .rc-studio .rc-arrange .rc-ar-row {align-items:stretch;flex-direction:column;gap:4px}
   .rc-studio .rc-arrange .rc-ar-orders {margin-left:0;justify-content:space-evenly}
   .rc-studio .rc-arrange .rc-ar-caption {display:none}
+  .rc-studio .rc-arrange .rc-ar-hint {display:none}
   .rc-studio .rc-arrange .rc-ar-values {grid-template-columns:1fr}
   .rc-studio .rc-arrange .rc-ar-field {display:grid;align-items:center;grid-template-columns:50px minmax(0,1fr)}
   .rc-studio .rc-arrange .rc-ar-number {grid-template-columns:24px minmax(0,1fr) 24px}

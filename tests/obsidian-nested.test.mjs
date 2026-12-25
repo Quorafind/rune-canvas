@@ -17,8 +17,8 @@ const loader = registerHooks({
   },
 });
 const { TFile } = await import(stub);
-const { VaultDocument } = await import("../obsidian/vault.js");
-const { nestedHost } = await import("../obsidian/nested.js").finally(() => loader.deregister());
+const { VaultDocument, cleanImageName } = await import("../obsidian/vault.js");
+const { nestedHost } = await import("../obsidian/nested.js");
 const reference = (file) => ({ type: "file", file });
 const aborted = { name: "AbortError" };
 
@@ -88,6 +88,106 @@ async function setup() {
   const open = nestedHost(view, parent);
   return { app, view, parent, files, writes, root, child, add, open, opened, children };
 }
+
+test("图片附件命名去掉 Obsidian 的 .canvas 叠加后缀，保留普通多段图片名", async () => {
+  const cases = [
+    ["Pasted image 20261222.canvas.png", "Pasted image 20261222.png"],
+    ["图.canvas.excalidraw.md.webp", "图.webp"],
+    ["图.excalidraw.canvas.png", "图.png"],
+    ["图.canvas.draw.json.jpg", "图.jpg"],
+    ["photo.canvas.png", "photo.png"],
+    ["我的.canvas 备份.png", "我的.canvas 备份.png"],
+    ["扫描件.tiff", "扫描件.tiff"],
+    ["笔记.canvas.md", "笔记.canvas.md"],
+  ];
+  for (const [input, output] of cases) assert.equal(cleanImageName(input), output, input);
+});
+
+test("块引用与标题引用从真实笔记范围读取，双链粘贴只接受库内 Markdown 笔记", async () => {
+  const { cleanImageName: naming } = await import("../obsidian/vault.js");
+  assert.equal(naming, cleanImageName);
+  const files = new Map();
+  const add = (path, data, cache = null) => {
+    const file = new TFile(path, data, vault);
+    file.cache = cache;
+    files.set(path, file);
+    return file;
+  };
+  const offsets = (text, needle) => {
+    const start = text.indexOf(needle);
+    return { start: { offset: start }, end: { offset: start + needle.length } };
+  };
+  const blockRaw = "本地优先 ^设计";
+  const noteRaw = "# 架构\n## 存储\n" + blockRaw + "\n## 渲染\nWebGPU\n```\n# 不是标题\n```";
+  const blocks = { 设计: { position: offsets(noteRaw, blockRaw) } };
+  const headings = [
+    { heading: "架构", level: 1, position: offsets(noteRaw, "# 架构") },
+    { heading: "存储", level: 2, position: offsets(noteRaw, "## 存储") },
+    { heading: "渲染", level: 2, position: offsets(noteRaw, "## 渲染") },
+  ];
+  const vault = {
+    getFileByPath: (path) => files.get(path) ?? null,
+    getAbstractFileByPath: (path) => files.get(path) ?? null,
+    read: async (file) => file.data,
+    async create(path, data) {
+      assert(!files.has(path));
+      return add(path, data);
+    },
+  };
+  const note = add("笔记/架构.md", noteRaw, { blocks, headings });
+  const host = add("笔记/宿主.canvas", '{"nodes":[]}');
+  add("画布/设计.canvas", "{}");
+  files.get("画布/设计.canvas").extension = "canvas";
+  const app = {
+    vault,
+    fileManager: { getAvailablePathForAttachment: async (name, source) => source.slice(0, source.lastIndexOf("/") + 1) + name },
+    metadataCache: {
+      getFirstLinkpathDest: (path) => files.get(path) ?? files.get(path + ".md") ??
+        [...files.values()].find((file) => file.path.split("/").pop() === path || file.path.split("/").pop() === path + ".md") ?? null,
+      getFileCache: (file) => file.cache ?? null,
+    },
+  };
+  const core = { parseCanvas: (v) => v, removeSvgProxy: (v) => v, embeddedImages: () => ({}), stringifyCanvas: JSON.stringify };
+  const doc = new VaultDocument(app, core);
+  await doc.read(host);
+
+  assert.equal(await doc.readText(note.path, "#^设计"), "本地优先");
+  assert.equal(await doc.readText(note.path, "#存储"), "## 存储\n本地优先 ^设计\n");
+  await assert.rejects(doc.readText(note.path, "#缺失"), /未找到笔记标题/);
+
+  assert.deepEqual(doc.noteReference("![[架构#^设计]]"), { file: note.path, subpath: "#^设计" });
+  assert.deepEqual(doc.noteReference("[[笔记/架构]]"), { file: note.path });
+  assert.equal(doc.noteReference("[[画布/设计.canvas]]"), null, "画布不能作为块引用卡片");
+  assert.equal(doc.noteReference("[[不存在]]"), null);
+
+  const created = await doc.createSharedNote("# 需求\n第二行");
+  assert.equal(created.path, "笔记/需求.md");
+  assert.equal(created.data, "# 需求\n第二行");
+  const unnamed = await doc.createSharedNote("\n\n");
+  assert.equal(unnamed.path, "笔记/共享卡片.md");
+});
+test("反链汇总排除画板自身、区分笔记与画板并按库内路径排序", async () => {
+  const { collectBacklinks } = await import("../obsidian/backlinks.js");
+  const resolved = {
+    "笔记/A.md": { "画板/看板.canvas": 1, "笔记/B.md": 2 },
+    "笔记/B.md": { "笔记/A.md": 1 },
+    "画板/看板.canvas": { "笔记/A.md": 1 },
+    "画板/其他.canvas": { "画板/看板.canvas": 1 },
+  };
+  const card = collectBacklinks(resolved, "笔记/A.md", "画板/看板.canvas");
+  assert.deepEqual(card.incoming.map(item => item.path), ["笔记/B.md"], "指向卡片的笔记反链");
+  assert.deepEqual(card.outgoing.map(item => [item.path, item.kind]), [
+    ["笔记/B.md", "note"],
+  ], "卡片指向当前画板自身的链接不重复列出");
+  const board = collectBacklinks(resolved, "画板/看板.canvas", "画板/看板.canvas");
+  assert.deepEqual(board.incoming, [
+    { path: "笔记/A.md", title: "A", kind: "note" },
+    { path: "画板/其他.canvas", title: "其他", kind: "canvas" },
+  ], "画板反链同时包含链接该画板的笔记与画板");
+  assert.deepEqual(board.outgoing.map(item => item.path), ["笔记/A.md"]);
+  assert.deepEqual(collectBacklinks(null, "笔记/A.md"), { incoming: [], outgoing: [] });
+  assert.deepEqual(collectBacklinks(resolved, ""), { incoming: [], outgoing: [] });
+});
 
 test("子画布独立读取、编辑与显式保存，父文档及其自动保存均保持原样", async () => {
   const { view, writes, root, child, add, open } = await setup();

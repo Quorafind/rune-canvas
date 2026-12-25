@@ -105,8 +105,9 @@ export const contains = (a, b) => a.x <= b.x && a.y <= b.y &&
 export const intersects = (a, b) =>
   a.x <= b.x + (b.width || 0) && a.x + a.width >= b.x &&
   a.y <= b.y + (b.height || 0) && a.y + a.height >= b.y
-export function marqueeHits(box, target, mode = 'contain', leftward = false) {
-  const hitIntersect = mode === 'intersect' || (mode === 'direction' && leftward)
+export function marqueeHits(box, target, mode = 'contain', leftward = false, invert = false) {
+  let hitIntersect = mode === 'intersect' || (mode === 'direction' && leftward)
+  if (invert) hitIntersect = !hitIntersect
   return hitIntersect ? intersects(box, target) : contains(box, target)
 }
 export function rectDistance(a, b) {

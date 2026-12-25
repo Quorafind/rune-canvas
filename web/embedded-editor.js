@@ -302,6 +302,7 @@ function pdfControls(panel, spec, ui) {
   return {
     start() { page.focus({preventScroll:true}); load() },
     cancelDrag,
+    stepPage: step,
     loaded(info, data) {
       setCount(info.pageCount)
       geometry = pageGeometry(info)
@@ -473,6 +474,9 @@ export async function editEmbed(root, spec, host, signal, renderer = renderEmbed
       if (event.key === 'Escape') {
         event.preventDefault()
         if (!controls.cancelDrag?.()) abort()
+      } else if (pdf && (event.key === 'PageUp' || event.key === 'PageDown')) {
+        event.preventDefault()
+        controls.stepPage?.(event.key === 'PageUp' ? -1 : 1)
       } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault()
         submit()

@@ -7,6 +7,7 @@ pub mod links;
 pub mod mindmap;
 pub mod resize;
 pub mod search;
+pub mod smart_drop;
 
 pub(crate) fn fresh_id(canvas: &canvas_schema::Canvas, prefix: &str) -> String {
     let mut n = canvas.nodes().len() + canvas.edges().len() + 1;

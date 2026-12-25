@@ -1,6 +1,6 @@
 {
   "name": "rune-canvas-bundles",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "scripts": {
     "build": "node tools/build-plugin.mjs",
@@ -10,6 +10,7 @@
     "build:core": "bun tools/build-core.mjs",
     "build:surface": "bun tools/build-surface.mjs",
     "lint": "eslint --max-warnings 0 .",
+    "pretest": "node tools/ensure-surface-stub.mjs",
     "test": "node --test --test-timeout=60000 tests/*.test.mjs web/ui/*.test.mjs crates/web-core/core.test.mjs crates/rune-surface/surface.test.mjs"
   },
   "dependencies": {

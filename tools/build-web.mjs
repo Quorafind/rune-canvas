@@ -52,8 +52,14 @@ async function bundledDemo(title) {
 }
 
 export async function buildWeb() {
-  if (!existsSync(file('web/generated/surface.js'))) {
+  const surfacePath = file('web/generated/surface.js')
+  if (!existsSync(surfacePath)) {
     throw new Error('缺少 web/generated/surface.js，请先运行 npm run build:surface')
+  }
+  const surfaceCode = await readFile(surfacePath, 'utf8')
+  const surfacePayload = surfaceCode.match(/export\s+const\s+compressedSurface\s*=\s*(["'])([^"']*)\1/)
+  if (!surfacePayload || surfacePayload[2].trim().length === 0) {
+    throw new Error('web/generated/surface.js 仅包含测试占位（compressedSurface 为空），正式 Web 构建请先运行 npm run build:surface')
   }
   const outDir = file('dist/web')
   await mkdir(outDir, { recursive: true })

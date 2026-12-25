@@ -1,10 +1,22 @@
+import {
+  BOARD_FORMATS as FORMATS,
+  DRAWING_MD,
+  IMAGE_TYPES,
+  MEDIA_EXTENSIONS as MEDIA,
+  assetKey,
+  boardStem,
+  checkPdfHeader,
+  isDrawingName as drawingName,
+  isMarkdownNotePath as isNotePath,
+  isPdfFilePath as isPdfPath,
+  normalizeVaultPath as normalizePath,
+  pathExtension as extension,
+  stripBom,
+  validateRelativeVaultPath,
+  withBom,
+} from "../web/host/vault-common.js";
 import { tr } from "./context.js";
 
-const IMAGE_TYPES = new Map([
-  ["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"],
-  ["gif", "image/gif"], ["webp", "image/webp"], ["svg", "image/svg+xml"],
-  ["avif", "image/avif"], ["bmp", "image/bmp"],
-]);
 const MIME_BY_EXT = new Map([
   ...IMAGE_TYPES,
   ["pdf", "application/pdf"],
@@ -14,21 +26,9 @@ const MIME_BY_EXT = new Map([
   ["mp3", "audio/mpeg"], ["wav", "audio/wav"], ["m4a", "audio/mp4"],
   ["ogg", "audio/ogg"], ["opus", "audio/opus"], ["flac", "audio/flac"],
 ]);
-const MEDIA = new Set([
-  ...IMAGE_TYPES.keys(), "ico", "apng", "tif", "tiff",
-  "mp4", "mov", "m4v", "webm", "mkv", "ogv", "avi", "mpg", "mpeg",
-  "mp3", "wav", "m4a", "ogg", "opus", "weba", "aac", "flac", "oga", "aif", "aiff",
-]);
-export const DRAWING_MD = "excalidraw.md";
-const FORMATS = new Set(["canvas", "excalidraw", DRAWING_MD]);
-const SYSTEM_DOT_DIRS = /^\.(?:obsidian|morz|git|svn|hg|trash|ds_store)$/i;
 
-export const drawingName = (path) => typeof path === "string" && /\.excalidraw\.md$/i.test(path);
-export const boardStem = (path) => String(path || "").replace(/\.(?:canvas|excalidraw(?:\.md)?|md)$/i, "");
-export const extension = (path) => /\.([a-z0-9]+)$/i.exec(String(path || ""))?.[1].toLowerCase() ?? "";
-export const isNotePath = (path) => typeof path === "string" && /\.(?:md|markdown)$/i.test(path) && !drawingName(path);
-export const isPdfPath = (path) => typeof path === "string" && /\.pdf$/i.test(path);
-export const assetKey = (ref) => String(ref || "").replaceAll("\\", "/").replace(/^\.\//, "");
+export { DRAWING_MD, drawingName, boardStem, extension, isNotePath, isPdfPath, assetKey, normalizePath };
+
 export const directory = (path = "") => {
   const normalized = String(path || "").replaceAll("\\", "/");
   return normalized.slice(0, normalized.lastIndexOf("/") + 1);
@@ -37,15 +37,6 @@ export const baseName = (path = "") => {
   const normalized = String(path || "").replaceAll("\\", "/");
   return normalized.slice(normalized.lastIndexOf("/") + 1);
 };
-const stripBom = (text) => String(text ?? "").replace(/^\uFEFF/, "");
-const withBom = (text, previous) => previous?.startsWith("\uFEFF") ? "\uFEFF" + text : text;
-
-export function normalizePath(input) {
-  return String(input ?? "")
-    .replaceAll("\\", "/")
-    .replace(/\/+/g, "/")
-    .replace(/^\/+|\/+$/g, "");
-}
 
 export function boardFormat(path) {
   if (typeof path !== "string" || !path) return null;
@@ -84,28 +75,16 @@ export function base64ToArrayBuffer(base64) {
 }
 
 function checkPdf(bytes, ctx) {
-  const head = new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 1024));
-  if (!String.fromCharCode(...head).includes("%PDF-")) {
-    throw new Error(tr(ctx, "vault.invalidPdf", "Invalid PDF header", "未识别到 PDF 文件头"));
-  }
-  return bytes;
+  return checkPdfHeader(bytes, tr(ctx, "vault.invalidPdf", "Invalid PDF header", "未识别到 PDF 文件头"));
 }
 
 export function safePath(input, { allowDotDir = false, ctx = null } = {}) {
-  if (typeof input !== "string" || !input || /[:*?"<>|]/.test(input) ||
-      Array.from(input).some((ch) => ch.charCodeAt(0) < 32)) {
-    throw new Error(tr(ctx, "vault.invalidPath", "Please enter a valid relative vault path", "请输入库内相对路径"));
-  }
-  const path = input.replaceAll("\\", "/");
-  const reserved = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
-  if (path.split("/").some((part) => {
-    if (!part || part === "." || part === ".." || /[. ]$/.test(part) || reserved.test(part)) return true;
-    if (part.startsWith(".")) return !allowDotDir || SYSTEM_DOT_DIRS.test(part);
-    return false;
-  })) {
-    throw new Error(tr(ctx, "vault.unsafePath", "Absolute paths, system hidden folders, and '..' are not allowed", "无法使用绝对路径、隐藏目录或上级目录"));
-  }
-  return normalizePath(path);
+  return validateRelativeVaultPath(input, {
+    allowDotDir,
+    normalize: normalizePath,
+    invalidMessage: tr(ctx, "vault.invalidPath", "Please enter a valid relative vault path", "请输入库内相对路径"),
+    unsafeMessage: tr(ctx, "vault.unsafePath", "Absolute paths, system hidden folders, and '..' are not allowed", "无法使用绝对路径、隐藏目录或上级目录"),
+  });
 }
 
 export async function listVaultFiles(ctx) {

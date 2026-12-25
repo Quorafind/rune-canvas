@@ -1,0 +1,67 @@
+// 画布运行时共享状态工厂：显式声明所有核心字段与渲染派生字段，杜绝跨模块隐式挂载未声明属性。
+import { Camera } from '../ui/geometry.js'
+import { normalizePreferences } from '../preferences.js'
+import { themePalette } from '../themes.js'
+
+/**
+ * 创建并初始化 Studio 可观测状态对象 s（含跨模块渲染、手势与媒体批次字段）。
+ */
+export function createStudioState(root, host) {
+  return {
+    preferences: normalizePreferences(host.preferences),
+    board: {},
+    title: host.title || '未命名',
+    format: host.format || 'canvas',
+    camera: new Camera(),
+    w: root.clientWidth,
+    h: root.clientHeight,
+    tool: 'select',
+    color: '#22675e',
+    width: 4,
+    opacity: 1,
+    shapeStyle: { backgroundColor: 'transparent', fillStyle: 'solid', strokeStyle: 'solid', roughness: 1, roundness: null },
+    polyline: null,
+    pendingWire: null,
+    pendingRegion: null,
+    altHover: null,
+    hovered: null,
+    editingEdge: null,
+    editingShape: null,
+    edgeMenuConfig: null,
+    themeId: 'default',
+    dark: false,
+    palette: themePalette('default'),
+    selected: new Set(),
+    selectedInk: new Set(),
+    edge: null,
+    active: null,
+    hidden: new Map(),
+    hiddenInk: new Set(),
+    collapsed: new Map(),
+    collapsedCounts: new Map(),
+    foldVersion: 0,
+    mmCounts: new Map(),
+    mmParents: new Map(),
+    space: false,
+    spacePanned: false,
+    touchMode: false,
+    gesture: null,
+    searchHits: new Set(),
+    searchCurrent: null,
+    colorBrush: false,
+    connected: null,
+    imagesBatched: false,
+    imageBatchSize: 0,
+    surfaceNodes: null,
+    mediaOnly: false,
+    drafts: new Map(),
+    originals: new Map(),
+    saving: false,
+    locked: false,
+    pinned: false,
+    get nodes() { return this.board.nodes || [] },
+    get edges() { return this.board.edges || [] },
+    get strokes() { return this.board.runeInk || [] },
+    display(n) { return this.collapsed.has(n.id) ? { ...n, height: 40 } : n },
+  }
+}

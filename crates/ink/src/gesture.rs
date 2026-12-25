@@ -28,6 +28,8 @@ enum Operation {
         press: Point,
         bounds: Rect,
         resize: bool,
+        toggle_on_click: Option<usize>,
+        last_delta: Point,
     },
 }
 
@@ -127,6 +129,10 @@ impl Ink {
     }
 
     pub fn select_rect(&mut self, area: Rect, additive: bool) {
+        self.select_rect_mode(area, additive, false);
+    }
+
+    pub fn select_rect_mode(&mut self, area: Rect, additive: bool, intersect: bool) {
         if !additive {
             self.clear_selection();
         }
@@ -135,7 +141,12 @@ impl Ink {
             if stroke.hidden {
                 continue;
             }
-            if area.contains_rect(stroke.bounds()) {
+            let matched = if intersect {
+                area.intersects(stroke.bounds())
+            } else {
+                area.contains_rect(stroke.bounds())
+            };
+            if matched {
                 self.current.selected.insert(i);
                 if let Some(gid) = &stroke.group_id
                     && !hit_groups.contains(gid)
@@ -153,6 +164,37 @@ impl Ink {
                     self.current.selected.insert(i);
                 }
             }
+        }
+    }
+
+    pub fn selection_snapshot(&self) -> BTreeSet<usize> {
+        self.current.selected.clone()
+    }
+
+    pub fn restore_selection(&mut self, selected: BTreeSet<usize>) {
+        self.current.selected = selected
+            .into_iter()
+            .filter(|&i| i < self.current.strokes.len())
+            .collect();
+    }
+
+    pub fn preview_select_rect(
+        &mut self,
+        base: &BTreeSet<usize>,
+        area: Option<Rect>,
+        additive: bool,
+        intersect: bool,
+    ) {
+        self.current.selected = if additive {
+            base.iter()
+                .copied()
+                .filter(|&i| i < self.current.strokes.len())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        if let Some(rect) = area {
+            self.select_rect_mode(rect, true, intersect);
         }
     }
 
@@ -227,7 +269,8 @@ impl Ink {
             .strokes
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| (!set.contains(&i)).then(|| s.clone()))
+            .filter(|(i, _)| !set.contains(i))
+            .map(|(_, s)| s.clone())
             .collect();
         let insert_at = if delta > 0 {
             let hi = *set.iter().next_back().unwrap();
@@ -364,6 +407,33 @@ impl Ink {
         )
     }
 
+    pub fn resizing_strokes(&self) -> bool {
+        matches!(
+            self.gesture,
+            Some((Operation::Transform { resize: true, .. }, _))
+        )
+    }
+
+    pub fn moving_delta(&self) -> Point {
+        match &self.gesture {
+            Some((
+                Operation::Transform {
+                    resize: false,
+                    last_delta,
+                    ..
+                },
+                _,
+            )) => *last_delta,
+            _ => Point::ZERO,
+        }
+    }
+
+    pub fn set_erase_whole(&mut self, whole: bool) {
+        if let Some((Operation::Erase { split, .. }, _)) = self.gesture.as_mut() {
+            *split = !whole;
+        }
+    }
+
     pub fn begin(
         &mut self,
         brush: Brush,
@@ -446,6 +516,15 @@ impl Ink {
 
     /// resize 为真时拖动右下角，左上角作为锚点。所有位移均从按下时的快照计算。
     pub fn begin_transform(&mut self, at: Point, resize: bool) {
+        self.begin_transform_with_toggle(at, resize, None);
+    }
+
+    pub fn begin_transform_with_toggle(
+        &mut self,
+        at: Point,
+        resize: bool,
+        toggle_on_click: Option<usize>,
+    ) {
         self.cancel();
         let Some(bounds) = self.selection_bounds() else {
             return;
@@ -456,6 +535,8 @@ impl Ink {
                     press: at,
                     bounds,
                     resize,
+                    toggle_on_click,
+                    last_delta: Point::ZERO,
                 },
                 self.current.clone(),
             ));
@@ -463,6 +544,10 @@ impl Ink {
     }
 
     pub fn push(&mut self, sample: Sample) {
+        self.push_with_mods(sample, false);
+    }
+
+    pub fn push_with_mods(&mut self, sample: Sample, constrain: bool) {
         let point = sample.point();
         if !point.is_finite() {
             return;
@@ -500,17 +585,35 @@ impl Ink {
                 press,
                 bounds,
                 resize,
+                last_delta,
+                ..
             } => {
-                let delta = point - *press;
+                let mut delta = point - *press;
+                if !*resize && constrain {
+                    if delta.x.abs() >= delta.y.abs() {
+                        delta.y = 0.0;
+                    } else {
+                        delta.x = 0.0;
+                    }
+                }
                 let scale = if *resize {
-                    Point::new(
-                        (1. + delta.x / bounds.width.max(0.01)).clamp(0.01, 1e4),
-                        (1. + delta.y / bounds.height.max(0.01)).clamp(0.01, 1e4),
-                    )
+                    let sx = (1. + delta.x / bounds.width.max(0.01)).clamp(0.01, 1e4);
+                    let sy = (1. + delta.y / bounds.height.max(0.01)).clamp(0.01, 1e4);
+                    if constrain {
+                        let s = if (sx - 1.).abs() >= (sy - 1.).abs() {
+                            sx
+                        } else {
+                            sy
+                        };
+                        Point::new(s, s)
+                    } else {
+                        Point::new(sx, sy)
+                    }
                 } else {
                     Point::new(1., 1.)
                 };
                 let offset = if *resize { Point::ZERO } else { delta };
+                *last_delta = offset;
                 let origin = Point::new(bounds.x, bounds.y);
                 for &index in &before.selected {
                     let source = &before.strokes[index];
@@ -522,9 +625,23 @@ impl Ink {
     }
 
     pub fn finish(&mut self) -> bool {
-        let Some((_, before)) = self.gesture.take() else {
+        self.finish_with_moved(true)
+    }
+
+    pub fn finish_with_moved(&mut self, moved: bool) -> bool {
+        let Some((op, before)) = self.gesture.take() else {
             return false;
         };
+        if !moved
+            && let Operation::Transform {
+                toggle_on_click: Some(index),
+                ..
+            } = op
+        {
+            self.current = before;
+            self.select(index, true);
+            return false;
+        }
         self.commit(before)
     }
 
@@ -728,6 +845,27 @@ impl Ink {
             return false;
         }
         self.append(&self.copy_selected(), Point::new(20., 20.))
+    }
+
+    /// 克隆指定索引的笔迹并精确平移 offset，保留组内独立 groupId，选区切换到新副本。
+    pub fn duplicate_indices_by(&mut self, indices: &[usize], offset: Point) -> bool {
+        if self.dragging() || indices.is_empty() || !offset.is_finite() {
+            return false;
+        }
+        let mut set = BTreeSet::new();
+        for &i in indices {
+            if i < self.current.strokes.len() {
+                set.insert(i);
+            }
+        }
+        if set.is_empty() {
+            return false;
+        }
+        let picked: Vec<Stroke> = set
+            .into_iter()
+            .map(|i| self.current.strokes[i].clone())
+            .collect();
+        self.append(&picked, offset)
     }
 
     /// 保留选中笔画之间的绘制次序，共享冻结的采样与几何。

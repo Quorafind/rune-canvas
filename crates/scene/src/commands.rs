@@ -19,6 +19,29 @@ pub struct Clipboard {
     center: Point,
 }
 
+impl Clipboard {
+    /// 跨画布粘贴时把文件引用改写成目标画布可解析的相对路径。
+    pub fn remap_files(&mut self, map: &HashMap<String, String>) -> usize {
+        let mut changed = 0;
+        for node in &mut self.nodes {
+            if let NodeKind::File { file, .. } = &mut node.kind
+                && let Some(next) = map.get(file)
+            {
+                *file = next.clone();
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    pub fn node_files(&self) -> impl Iterator<Item = &str> {
+        self.nodes.iter().filter_map(|node| match &node.kind {
+            NodeKind::File { file, .. } => Some(file.as_str()),
+            _ => None,
+        })
+    }
+}
+
 /// 用 i128 计算包围盒，防止极端坐标下的边界加法溢出。
 fn extent<'a>(nodes: impl Iterator<Item = &'a Node>) -> [i128; 4] {
     let mut bounds = [i128::MAX, i128::MAX, i128::MIN, i128::MIN];
@@ -268,6 +291,52 @@ impl Scene {
         };
         let at = clip.center + Point::new(40.0, 40.0);
         self.paste_owned(clip, at)
+    }
+
+    /// 原地拖拽复制指定节点集合（可含脑图子树或分组后代）并精确偏移 (dx, dy)，
+    /// 保留内部连线、扩展字段与折叠关系，将选区切换到新副本并仅产生一条撤销记录。
+    pub fn duplicate_indices_by(&mut self, indices: &[usize], dx: i64, dy: i64) -> bool {
+        if self.dragging() || indices.is_empty() {
+            return false;
+        }
+        let len = self.canvas.nodes().len();
+        let mut members: Vec<usize> = indices.iter().copied().filter(|&i| i < len).collect();
+        members.sort_unstable();
+        members.dedup();
+        if members.is_empty() {
+            return false;
+        }
+        let map: HashMap<usize, usize> = members
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(new_i, old_i)| (old_i, new_i))
+            .collect();
+        let nodes: Vec<_> = members
+            .iter()
+            .map(|&i| self.canvas.nodes()[i].clone())
+            .collect();
+        let contains = |id: &str| self.indices.get(id).is_some_and(|i| map.contains_key(i));
+        let edges = self
+            .canvas
+            .edges()
+            .iter()
+            .filter(|e| e.from_node != e.to_node && contains(&e.from_node) && contains(&e.to_node))
+            .cloned()
+            .collect();
+        let [l, t, r, b] = extent(nodes.iter());
+        let center = Point::new((r + l) as f64 / 2.0, (t + b) as f64 / 2.0);
+        let mut marks = self.marks(|i| map.get(&i).copied());
+        if marks.selected.is_empty() {
+            marks.selected = (0..nodes.len()).collect();
+        }
+        let clip = Clipboard {
+            nodes,
+            edges,
+            center,
+            marks,
+        };
+        self.paste_owned(clip, center + Point::new(dx as f64, dy as f64))
     }
 
     /// 使用世界坐标定位副本中心。每次粘贴为节点和内部连线分配一组独立 ID。

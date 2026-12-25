@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-pub const KEY: &str = "runeInk";
+pub const KEY: &str = canvas_schema::ext::RUNE_INK;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

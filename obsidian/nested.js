@@ -1,4 +1,5 @@
 import { TFile } from "obsidian";
+import { collectBacklinks } from "./backlinks.js";
 import { buildBaseSampleTemplate, mountBase, openBase } from "./bases.js";
 import { revealFileInExplorer } from "./context-menu.js";
 import { mountNativeNote } from "./native-note.js";
@@ -104,7 +105,9 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
       openDroppedFiles: async () => mainOnly(),
       resolve: (path) => read(() => child.resolve(path)),
       readBinary: (path) => read(() => child.readBinary(path)),
-      readText: (path) => read(() => child.readText(path)),
+      readText: (path, subpath) => read(() => child.readText(path, subpath)),
+      writeCardClipboard: (payload, text) => parentHost.writeCardClipboard?.(payload, text),
+      readCardClipboard: () => parentHost.readCardClipboard?.() ?? null,
       pdfPath(path) {
         check();
         return child.pdfResource(path).path;
@@ -144,9 +147,9 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
           return `> [!danger] 动态模板解析错误\n> \`${msg}\``;
         }
       },
-      mountNote(container, item, initial, hooks) {
+      mountNote(container, item, initial, hooks, options) {
         check();
-        const note = mountNativeNote(baseView, container, item, initial, hooks);
+        const note = mountNativeNote(baseView, container, item, initial, hooks, options);
         if (!note) return null;
         mounted.add(note);
         return { ...note, destroy() { if (mounted.delete(note)) note.destroy(); } };
@@ -157,6 +160,17 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
         if (!file) throw new Error("库内未找到该文件");
         await revealFileInExplorer(view.app, file);
       },
+      getBacklinks({ path = null, board = false } = {}) {
+        check();
+        const target = path ? child.fileFor(path) : board ? child.source?.file : null;
+        if (!target) return { incoming: [], outgoing: [] };
+        return collectBacklinks(
+          app.metadataCache?.resolvedLinks || {},
+          target.path,
+          child.source?.path ?? ""
+        );
+      },
+      openVaultPath: (path) => read(() => parentHost.openVaultPath(path)),
       openBase: (item) => read(() => openBase(baseView, item)),
       async importFiles(files) {
         check();

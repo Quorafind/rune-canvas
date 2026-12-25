@@ -127,10 +127,12 @@ impl State {
         }
         self.finish_edit();
         self.message = None;
-        match self.storage.save_as(
+        match self.storage.save_as_with_notes(
             path,
             self.scene.canvas.clone(),
             self.markdown.clone(),
+            self.adopted_notes.clone(),
+            self.links.clone(),
             self.ink.strokes().to_vec(),
         ) {
             Ok(()) => {

@@ -192,6 +192,8 @@ export function edgeAttrValue(edge, type) {
   if (!edge || !type) return ''
   const direct = edge[type]
   if (typeof direct === 'string' && direct.trim()) return direct.trim()
+  const sa = edge.styleAttributes?.[type]
+  if (typeof sa === 'string' && sa.trim()) return sa.trim()
   const rs = edge.runeStyle
   if (rs && typeof rs === 'object') {
     if (type === 'lineType' && typeof rs.shape === 'string') {

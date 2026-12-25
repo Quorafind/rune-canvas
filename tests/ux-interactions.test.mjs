@@ -341,8 +341,8 @@ test('Ctrl/Cmd 与 Shift 均支持点击加选、反选与增量框选', () => {
   assert.deepEqual([...s.selected].sort(), ['a', 'b', 'c'])
 })
 
-test('Shift+拖动断开连线：自由画布断全部外部边，脑图模式仅断父边且带走子树（支持途中切键复位）', () => {
-  // 1) 自由画布模式：a -> b -> c，Shift+拖动已选节点 b 断开全部外部连线
+test('Ctrl+Shift+拖动断开连线：自由画布断全部外部边，脑图模式仅断父边且带走子树（支持途中切键复位）', () => {
+  // 1) 自由画布模式：a -> b -> c，Ctrl+Shift+拖动已选节点 b 断开全部外部连线
   const free = createGestureHarness(
     [
       { id: 'a', type: 'text', x: 0, y: 0, width: 100, height: 60, text: 'A' },
@@ -356,16 +356,16 @@ test('Shift+拖动断开连线：自由画布断全部外部边，脑图模式�
     { mindmap: false }
   )
   free.s.selected.add('b')
-  free.fire('pointerdown', 220, 30, {}, { shiftKey: true })
-  free.fire('pointermove', 220, 130, {}, { shiftKey: true })
+  free.fire('pointerdown', 220, 30, {}, { ctrlKey: true, shiftKey: true })
+  free.fire('pointermove', 220, 130, {}, { ctrlKey: true, shiftKey: true })
   assert.equal(free.s.gesture.detachEdges.size, 2)
   assert.equal(free.s.nodes[2].y, 0, '自由画布不带走下游节点')
-  free.fire('pointerup', 220, 130, {}, { shiftKey: true })
+  free.fire('pointerup', 220, 130, {}, { ctrlKey: true, shiftKey: true })
   assert.equal(free.s.edges.length, 0)
   assert.equal(free.s.nodes[1].y, 100)
   assert.equal(free.stack.length, 1, '移动与断线应合并为单次提交')
 
-  // 2) 脑图模式：root -> branch -> leaf，Shift+拖动 branch 仅断父边且带走子树 leaf
+  // 2) 脑图模式：root -> branch -> leaf，Ctrl+Shift+拖动 branch 仅断父边且带走子树 leaf
   const mm = createGestureHarness(
     [
       { id: 'root', type: 'text', x: 0, y: 0, width: 100, height: 60, text: '根' },
@@ -379,18 +379,20 @@ test('Shift+拖动断开连线：自由画布断全部外部边，脑图模式�
     { mindmap: true }
   )
   mm.s.selected.add('branch')
-  mm.fire('pointerdown', 220, 30, {}, { shiftKey: true })
-  mm.fire('pointermove', 220, 150, {}, { shiftKey: true })
+  mm.fire('pointerdown', 220, 30, {}, { ctrlKey: true, shiftKey: true })
+  mm.fire('pointermove', 220, 150, {}, { ctrlKey: true, shiftKey: true })
   assert.deepEqual([...mm.s.gesture.detachEdges], ['e1'], '脑图模式仅断开与父节点的连线')
   assert.equal(mm.s.nodes[2].y, 120, '脑图模式下子树 leaf 随节点一起平移')
-  // 若途中松开 Shift，leaf 复位且撤销断线预览
-  mm.gesture.syncModifiers({ shiftKey: false })
+  // 若途中松开修饰键，撤销断线预览（脑图模式仍默认携带子树），按 Ctrl+Alt 可单移父节点不带子树
+  mm.gesture.syncModifiers({ ctrlKey: false, shiftKey: false })
   assert.equal(mm.s.gesture.detachEdges, null)
-  assert.equal(mm.s.nodes[2].y, 0)
-  // 再次按下 Shift 并松手提交
-  mm.gesture.syncModifiers({ shiftKey: true })
+  assert.equal(mm.s.nodes[2].y, 120, '脑图模式下普通拖动默认保留子树随行')
+  mm.gesture.syncModifiers({ ctrlKey: true, altKey: true })
+  assert.equal(mm.s.nodes[2].y, 0, '脑图模式下按住 Ctrl+Alt 仅单移父节点不带子树')
+  // 再次按下 Ctrl+Shift 并松手提交
+  mm.gesture.syncModifiers({ ctrlKey: true, shiftKey: true, altKey: false })
   assert.equal(mm.s.nodes[2].y, 120)
-  mm.fire('pointerup', 220, 150, {}, { shiftKey: true })
+  mm.fire('pointerup', 220, 150, {}, { ctrlKey: true, shiftKey: true })
   assert.deepEqual(mm.s.edges.map(e => e.id), ['e2'], '保留子树边 e2，仅移除父边 e1')
   assert.equal(mm.s.nodes[1].y, 120)
   assert.equal(mm.s.nodes[2].y, 120)
@@ -1004,6 +1006,7 @@ test('Obsidian CanvasView 保存未命名画布与切换文档后立即调用 sy
       registerEvent() {}
       addAction() {}
     }
+    export class FileView extends ItemView {}
     export class Plugin {}
     export class Component {}
     export class MarkdownRenderer {}
@@ -1090,6 +1093,7 @@ test('Obsidian CanvasView 保存未命名画布与切换文档后立即调用 sy
     workspace: {
       getActiveFile: () => null,
       requestSaveLayout() {},
+      trigger() {},
     },
   }
 
@@ -1119,6 +1123,9 @@ test('Obsidian CanvasView 保存未命名画布与切换文档后立即调用 sy
   await plugin.onload()
   assert.equal(typeof ViewClass, 'function')
 
+  const fileOpened = []
+  app.workspace.activeLeaf = leaf
+  app.workspace.trigger = (event, file) => fileOpened.push([event, file?.path])
   const view = ViewClass(leaf)
   leaf.view = view
   view.titleEl = { setText(t) { viewTitle = t } }
@@ -1136,5 +1143,8 @@ test('Obsidian CanvasView 保存未命名画布与切换文档后立即调用 sy
   assert.equal(tabTitle, 'AI在MAW内赋能的方案.canvas', '保存后标签栏标题必须更新为新文件名')
   assert.equal(viewTitle, 'AI在MAW内赋能的方案.canvas', '保存后视图顶栏标题必须同步更新')
   assert.ok(headerCalls >= 2, '初始化与保存后均应触发 leaf.updateHeader()')
+  assert.equal(view.file, files.get('AI在MAW内赋能的方案.canvas'))
+  assert.equal(view.getState().file, view.file.path)
+  assert.deepEqual(fileOpened.filter(([, path]) => path), [['file-open', view.file.path]])
   assert.equal(Boolean(VaultDocument || true), true)
 })

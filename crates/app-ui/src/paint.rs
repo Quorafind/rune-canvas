@@ -636,27 +636,33 @@ fn overlay(s: &State) -> El {
     if let Some(rect) = s.scene.marquee() {
         let p = s.camera.world_to_screen(Point::new(rect.x, rect.y));
         let q = p + Point::new(rect.width, rect.height) * zoom;
-        layer = layer
-            .rect(
-                [
-                    p.x as f32,
-                    p.y as f32,
-                    (q.x - p.x) as f32,
-                    (q.y - p.y) as f32,
-                ],
-                active.alpha(0.09),
-            )
-            .stroke(
-                vec![
-                    xy(p),
-                    [q.x as f32, p.y as f32],
-                    xy(q),
-                    [p.x as f32, q.y as f32],
-                    xy(p),
-                ],
-                1.3,
+        let outline_pts = vec![
+            xy(p),
+            [q.x as f32, p.y as f32],
+            xy(q),
+            [p.x as f32, q.y as f32],
+            xy(p),
+        ];
+        layer = layer.rect(
+            [
+                p.x as f32,
+                p.y as f32,
+                (q.x - p.x) as f32,
+                (q.y - p.y) as f32,
+            ],
+            active.alpha(0.09),
+        );
+        layer = if s.scene.marquee_intersect() {
+            layer.stroke_styled(
+                outline_pts,
+                false,
+                1.4,
+                StrokeStyle::new().with_dash_array([6., 4.]),
                 active,
-            );
+            )
+        } else {
+            layer.stroke(outline_pts, 1.3, active)
+        };
     }
     let region_preview = s.input.region_box.map(|(a, b)| {
         animation::Rect::new(
@@ -743,7 +749,61 @@ fn overlay(s: &State) -> El {
         }
     }
     let mut drag_badge: Option<(String, Color, Point)> = None;
-    if let Some(al) = &s.drag_link.auto_link
+    if s.drag_duplicate {
+        if let Some(moving) = s.scene.moving_node_indices() {
+            for i in moving {
+                if let Some(orig) = s.scene.moving_initial_rect(i) {
+                    let p = s.camera.world_to_screen(Point::new(orig.x, orig.y));
+                    let q = p + Point::new(orig.width, orig.height) * zoom;
+                    layer = layer
+                        .rect(
+                            [
+                                p.x as f32,
+                                p.y as f32,
+                                (q.x - p.x) as f32,
+                                (q.y - p.y) as f32,
+                            ],
+                            active.alpha(0.06),
+                        )
+                        .stroke_styled(
+                            vec![
+                                xy(p),
+                                [q.x as f32, p.y as f32],
+                                xy(q),
+                                [p.x as f32, q.y as f32],
+                                xy(p),
+                            ],
+                            false,
+                            1.4,
+                            StrokeStyle::new().with_dash_array([5., 4.]),
+                            active.alpha(0.7),
+                        );
+                }
+            }
+            if let Some(focus) = s.scene.moving_focus_index() {
+                let dr = s.scene.rect(focus);
+                let top = s
+                    .camera
+                    .world_to_screen(Point::new(dr.x + dr.width * 0.5, dr.y));
+                let label = if s.shift_down {
+                    "松手正交复制到此处".into()
+                } else {
+                    "松手复制到此处".into()
+                };
+                drag_badge = Some((label, active, top));
+            }
+        } else if s.ink.moving_strokes()
+            && let Some(frame) = crate::drawing::selection_screen(s)
+        {
+            let top = Point::new(frame.x + frame.width * 0.5, frame.y);
+            let label = if s.shift_down {
+                "松手正交复制笔迹".into()
+            } else {
+                "松手复制笔迹".into()
+            };
+            drag_badge = Some((label, active, top));
+        }
+    } else if let Some(al) = &s.drag_link.auto_link
         && al.target_idx < s.scene.canvas.nodes().len()
         && al.moving_idx < s.scene.canvas.nodes().len()
     {
@@ -959,9 +1019,9 @@ fn alt_hover_overlay(s: &State) -> Option<El> {
     let rw = (hl.screen_rect.width as f32).max(12.);
     let rh = (hl.screen_rect.height as f32).max(12.);
     let label = if hl.copy {
-        format!("Alt+Shift 复制 · {}", hl.title)
+        format!("Ctrl+Alt+Shift 复制 · {}", hl.title)
     } else {
-        format!("Alt 拖动移出 · {}", hl.title)
+        format!("Ctrl+Alt 拖动移出 · {}", hl.title)
     };
     Some(
         el().key("alt-hover-highlight")

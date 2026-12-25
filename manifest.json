@@ -1,7 +1,7 @@
 {
   "id": "rune-canvas",
   "name": "Rune Canvas",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "minAppVersion": "1.7.2",
   "description": "Edit JSON Canvas and Excalidraw drawings with MindMap mode, live Markdown, LaTeX, Mermaid, PDF pages, touch gestures, and version history.",
   "author": "Boninall",

@@ -268,6 +268,13 @@ export function quickSettings(root, {change, boardTheme, reset, global, close, n
   syncThemeCards('default', null)
   const grid = section('grid', '网格')
   toggle(grid, 'gridVisible', '显示网格', '显示或隐藏画布背景网格')
+  selectField(grid, 'gridStyle', '背景纹理', [
+    ['dots', '柔和点阵'],
+    ['lines', '方格细线'],
+    ['blueprint', '双级工程方格'],
+    ['cross', '十字准星'],
+    ['ruled', '横线信纸'],
+  ])
   toggle(grid, 'gridSnap', '吸附到网格', '移动对象时吸附到最近的网格点')
   stepper(grid, 'gridSize', '网格间距', 4, 160, '画布像素')
   const guides = section('guides', '对齐与连线')
@@ -277,13 +284,23 @@ export function quickSettings(root, {change, boardTheme, reset, global, close, n
   toggle(guides, 'snapPorts', '连线吸附到端口', '创建或调整连线时吸附到附近的连接点')
   const view = section('zoom', '视图与交互')
   toggle(view, 'zoomToPointer', '以指针为中心缩放', '关闭后以画布视口中心缩放')
+  selectField(view, 'wheelMode', '鼠标滚轮行为', [
+    ['auto', '自动识别（触控板平移 / 滚轮缩放）'],
+    ['pan', '滚动平移（按 Ctrl/Cmd 缩放）'],
+    ['zoom', '始终缩放（Shift 横移 / Alt 纵移）'],
+  ])
   toggle(view, 'highlightConnected', '高亮关联连线', '选中卡片时突出显示相连的边与邻居节点')
   toggle(view, 'autoResizeNodes', '输入时自动扩展卡片', '编辑文本卡片时自动按内容高度扩展并推开相邻卡片')
   toggle(view, 'compactEdgeLabels', '未选中时折叠长连线标签', '长连线标签仅在选中该连线时完整显示')
+  toggle(view, 'deleteGroupContents', '删除分组时含组内内容', '关闭后删除分组仅移除分组外框；仅拆框保留内容也可按 Ctrl+Shift+G')
   selectField(view, 'marqueeMode', '框选命中方式', [
-    ['contain', '全包围选中（默认）'],
-    ['intersect', '局部触碰即选中'],
-    ['direction', '智能方向（左→右全包围，右→左局部）'],
+    ['contain', '全包围选中（按住 Alt 临时相交）'],
+    ['intersect', '局部触碰选中（按住 Alt 临时全包围）'],
+    ['direction', '智能方向（左→右全包围，右→左相交）'],
+  ])
+  selectField(view, 'resizeMode', '卡片缩放方式', [
+    ['all', '四边与四角自由缩放'],
+    ['corner', '仅右下角手柄'],
   ])
   selectField(view, 'editEnterMode', '编辑时 Enter 键', [
     ['newline', '换行（Esc/Ctrl+Enter 结束）'],
@@ -291,7 +308,7 @@ export function quickSettings(root, {change, boardTheme, reset, global, close, n
     ['finish', '始终结束（Shift+Enter 换行）'],
   ])
   const mm = section('mindmap', '脑图模式')
-  toggle(mm, 'mindmapMode', '启用脑图模式', '启用脑图快捷控制栏、紧凑节点尺寸与分支配色（快捷键始终直通）')
+  toggle(mm, 'mindmapMode', '启用脑图模式', '开启后 Enter 建兄弟/子节点、拖动父节点默认携带子树，自由画布下 Enter 始终编辑')
   selectField(mm, 'mindmapDirection', '生长方向', [
     ['LR', '向右 (LR)'], ['RL', '向左 (RL)'], ['BI', '双向平衡 (BI)'], ['TB', '向下 (TB)'], ['BT', '向上 (BT)'],
   ])

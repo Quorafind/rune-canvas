@@ -3,7 +3,7 @@
 use rune::Color;
 
 /// 写入 JSON Canvas 顶层可选扩展字段的键名。
-pub const BOARD_THEME_KEY: &str = "runeTheme";
+pub const BOARD_THEME_KEY: &str = canvas_schema::ext::RUNE_THEME;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ThemeId {

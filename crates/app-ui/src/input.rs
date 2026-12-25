@@ -113,12 +113,7 @@ impl State {
         self.camera.stop();
         self.input.pointer = Some(screen);
         self.input.last_click = None;
-        self.help = false;
-        self.menu_open = false;
-        self.settings_open = false;
-        self.history_open = false;
-        self.arrange_open = false;
-        self.palette_open = false;
+        self.close_popovers();
         self.context_menu = Some(screen);
         tx.blur();
 
@@ -194,11 +189,19 @@ impl State {
             self.input.last_click = None;
         }
         if d.phase != Phase::Down {
-            self.scene.bypass_snap(tx.mods().alt);
+            let mods = tx.mods();
+            self.shift_down = mods.shift;
+            self.scene.set_drag_modifiers(
+                mods.cmd && mods.alt,
+                mods.shift && !mods.cmd,
+                mods.shift,
+                mods.alt,
+            );
         }
         if d.phase != Phase::Down {
+            let mods = tx.mods();
             if self.extracting.is_some() {
-                self.update_nested_extract(at, tx.mods().shift);
+                self.update_nested_extract(at, mods.shift);
                 if d.phase == Phase::Up {
                     self.finish_nested_extract(!d.cancelled());
                 }
@@ -208,10 +211,11 @@ impl State {
                 if d.phase == Phase::Up
                     && !d.cancelled()
                     && let Some(mut target) = self.inject_target.take()
-                    && tx.mods().alt
-                    && !tx.mods().cmd
+                    && mods.cmd
+                    && mods.alt
                 {
-                    target.copy = tx.mods().shift;
+                    target.copy = mods.shift;
+                    self.drag_duplicate = false;
                     self.finish_nested_inject(target);
                     self.hover(p);
                     return;
@@ -220,19 +224,19 @@ impl State {
                 let ink = crate::drawing::drag(self, at, d, tx);
                 if d.phase == Phase::Move
                     && moving_ink
-                    && tx.mods().alt
-                    && !tx.mods().cmd
+                    && mods.cmd
+                    && mods.alt
                     && d.dx.hypot(d.dy) >= 3.
                 {
                     let stroke_indices: Vec<usize> = self.ink.selected_indices().collect();
                     self.inject_target = self.probe_nested_inject(
                         p,
                         at,
-                        tx.mods().shift,
+                        mods.shift,
                         Vec::new(),
                         stroke_indices,
                     );
-                } else if d.phase != Phase::Move || !tx.mods().alt || tx.mods().cmd {
+                } else if d.phase != Phase::Move || !(mods.cmd && mods.alt) {
                     self.inject_target = None;
                 }
                 self.commit(false, ink);
@@ -257,7 +261,7 @@ impl State {
                 return;
             }
             if self.input.sketch.is_some() {
-                self.extend_shape(at, d.press_mods().shift);
+                self.extend_shape(at, mods.shift);
                 if d.phase == Phase::Up {
                     if !d.cancelled()
                         && let Some(node) = self.draft_node()
@@ -272,16 +276,9 @@ impl State {
         }
         match d.phase {
             Phase::Down => {
-                self.help = false;
-                self.arrange_open = false;
-                self.settings_open = false;
-                self.history_open = false;
-                self.menu_open = false;
-                self.palette_open = false;
-                self.shape_pop_open = false;
-                self.connector_pop_open = false;
-                self.brush_pop_open = false;
+                self.close_popovers();
                 self.drag_link = Default::default();
+                self.drag_duplicate = false;
                 self.finish_edit();
                 self.manual();
                 self.camera.stop();
@@ -295,10 +292,11 @@ impl State {
                     self.input.pan = Some((p, d.time()));
                     self.camera.begin_pan();
                 } else {
-                    if d.press_mods().alt
-                        && !d.press_mods().cmd
+                    let press = d.press_mods();
+                    if press.cmd
+                        && press.alt
                         && self.input.tool == Tool::Select
-                        && self.begin_nested_extract(p, at, d.press_mods().shift)
+                        && self.begin_nested_extract(p, at, press.shift)
                     {
                         return;
                     }
@@ -333,9 +331,9 @@ impl State {
                         self.input.sketch = Some((at, at));
                         return;
                     }
-                    if d.press_mods().cmd
-                        && !d.press_mods().shift
-                        && !d.press_mods().alt
+                    if press.cmd
+                        && !press.shift
+                        && !press.alt
                         && self.input.tool == Tool::Select
                         && !self.scene.control_at(at, zoom)
                         && self.ink.hit(at, 4. / zoom).is_none()
@@ -345,8 +343,9 @@ impl State {
                         self.input.region_box = Some((at, at));
                         return;
                     }
-                    let additive = d.press_mods().shift || d.press_mods().cmd;
-                    crate::drawing::node_down(self, at, zoom, additive);
+                    let additive = (press.shift || press.cmd) && !press.alt;
+                    let reconnect = press.shift && !press.cmd && !press.alt;
+                    crate::drawing::node_down(self, at, zoom, additive, reconnect);
                 }
             }
             Phase::Move | Phase::Up if self.input.pan.is_some() => {
@@ -378,41 +377,88 @@ impl State {
             Phase::Move => {
                 self.scene.move_to(at, zoom);
                 let active_move = d.dx.hypot(d.dy) >= 3.;
-                self.update_drag_link(tx.mods().shift, tx.mods().cmd, tx.mods().alt, active_move);
-                self.inject_target = if tx.mods().alt && !tx.mods().cmd && active_move {
+                let mods = tx.mods();
+                if let Some(area) = self.scene.marquee() {
+                    let additive = d.press_mods().shift || d.press_mods().cmd;
+                    self.ink.preview_select_rect(
+                        &self.marquee_ink_base,
+                        Some(area),
+                        additive,
+                        self.scene.marquee_intersect(),
+                    );
+                }
+                self.update_drag_link(mods.shift, mods.cmd, mods.alt, active_move);
+                self.inject_target = if mods.cmd && mods.alt && active_move {
                     self.scene.moving_node_indices().and_then(|ids| {
                         let strokes = crate::drawing::carried_indices(self);
-                        self.probe_nested_inject(p, at, tx.mods().shift, ids, strokes)
+                        self.probe_nested_inject(p, at, mods.shift, ids, strokes)
                     })
                 } else {
                     None
                 };
             }
             Phase::Up if d.cancelled() => {
+                let was_marquee = self.scene.marquee().is_some();
                 self.inject_target = None;
                 self.drag_link = Default::default();
+                self.drag_duplicate = false;
                 self.scene.cancel();
+                if was_marquee {
+                    self.ink.restore_selection(self.marquee_ink_base.clone());
+                }
                 crate::drawing::finish_nodes(self, false);
             }
             Phase::Up => {
                 if !self.scene.dragging() {
                     self.inject_target = None;
                     self.drag_link = Default::default();
+                    self.drag_duplicate = false;
                     return;
                 }
+                let mods = tx.mods();
                 if let Some(mut target) = self.inject_target.take()
-                    && tx.mods().alt
-                    && !tx.mods().cmd
+                    && mods.cmd
+                    && mods.alt
                 {
                     self.drag_link = Default::default();
-                    target.copy = tx.mods().shift;
+                    self.drag_duplicate = false;
+                    target.copy = mods.shift;
                     self.finish_nested_inject(target);
                     self.hover(p);
                     return;
                 }
+                let active_move = d.dx.hypot(d.dy) >= 3.;
+                if self.drag_duplicate && active_move && mods.alt && !mods.cmd {
+                    self.scene.move_to(at, zoom);
+                    let delta = self.scene.moving_delta();
+                    let dx = delta.x.round() as i64;
+                    let dy = delta.y.round() as i64;
+                    let moving = self.scene.moving_node_indices().unwrap_or_default();
+                    self.drag_link = Default::default();
+                    self.drag_duplicate = false;
+                    self.scene.cancel();
+                    if dx != 0 || dy != 0 {
+                        let nodes_dup = self.scene.duplicate_indices_by(&moving, dx, dy);
+                        let ink_dup = crate::drawing::finish_nodes_duplicate(self, dx, dy);
+                        if nodes_dup {
+                            self.reset_indices();
+                        }
+                        self.input.last_click = None;
+                        self.commit(nodes_dup, ink_dup);
+                    } else {
+                        crate::drawing::finish_nodes(self, false);
+                    }
+                    self.hover(p);
+                    return;
+                }
+                self.drag_duplicate = false;
                 if let Some(area) = self.scene.marquee() {
-                    self.ink
-                        .select_rect(area, d.press_mods().shift || d.press_mods().cmd);
+                    self.ink.preview_select_rect(
+                        &self.marquee_ink_base,
+                        Some(area),
+                        d.press_mods().shift || d.press_mods().cmd,
+                        self.scene.marquee_intersect(),
+                    );
                 }
                 let loose_wire = self.scene.pending_new_wire();
                 let (remove_edges, add_edge) = self.drag_link_edge_edits();
@@ -552,9 +598,17 @@ impl State {
     }
 
     pub fn key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
-        self.update_alt_hover(self.input.pointer, e.mods.alt, e.mods.shift);
-        if self.scene.moving_node_indices().is_some() {
-            self.update_drag_link(e.mods.shift, e.mods.cmd, e.mods.alt, true);
+        self.update_alt_hover(self.input.pointer, e.mods.cmd && e.mods.alt, e.mods.shift);
+        if self.scene.dragging() {
+            self.scene.set_drag_modifiers(
+                e.mods.cmd && e.mods.alt,
+                e.mods.shift && !e.mods.cmd,
+                e.mods.shift,
+                e.mods.alt,
+            );
+            if self.scene.moving_node_indices().is_some() {
+                self.update_drag_link(e.mods.shift, e.mods.cmd, e.mods.alt, true);
+            }
         }
         if self.context_menu.is_some() {
             if e.key == Key::Escape {
@@ -611,12 +665,20 @@ impl State {
                     } else {
                         self.finish_navigation_motion();
                     }
-                } else {
+                } else if self.palette_open
+                    || self.input.tool != Tool::Select
+                    || self.ink.has_selection()
+                    || self.scene.selected_indices().next().is_some()
+                    || self.scene.selected_edge().is_some()
+                    || self.message.is_some()
+                {
                     self.palette_open = false;
                     self.change_tool(Tool::Select);
                     self.ink.clear_selection();
                     self.scene.clear_selection();
                     self.message = None;
+                } else if self.nesting.depth() > 0 {
+                    self.leave_nested();
                 }
                 return true;
             }
@@ -626,7 +688,7 @@ impl State {
             {
                 return false;
             }
-            Key::Tab if !e.mods.cmd && !e.mods.alt => {
+            Key::Tab if !e.mods.cmd && !e.mods.alt && !e.mods.shift => {
                 if let Some(i) = self.single_selected_index()
                     && !self.ink.has_selection()
                     && !matches!(self.scene.canvas.nodes()[i].kind, NodeKind::Group { .. })
@@ -674,16 +736,20 @@ impl State {
                 self.layers_open = !self.layers_open;
                 return true;
             }
+            Key::Text(ch)
+                if e.mods.alt && !e.mods.cmd && !e.mods.shift && ch.eq_ignore_ascii_case("b") =>
+            {
+                self.toggle_backlinks();
+                return true;
+            }
             Key::Command('g') if e.mods.shift => {
                 self.ungroup_selection();
                 return true;
             }
             Key::Command('l') if e.mods.shift => {
-                self.settings_open = false;
-                self.history_open = false;
-                self.menu_open = false;
-                self.palette_open = false;
-                self.arrange_open = !self.arrange_open;
+                let next = !self.arrange_open;
+                self.close_popovers();
+                self.arrange_open = next;
                 return true;
             }
             Key::Left | Key::Right | Key::Up | Key::Down if e.mods.cmd && !e.mods.alt => {
@@ -694,7 +760,8 @@ impl State {
                     _ => canvas_schema::Side::Bottom,
                 };
                 if e.mods.shift {
-                    if let Some(i) = self.single_selected_index()
+                    if self.mindmap_config().enabled
+                        && let Some(i) = self.single_selected_index()
                         && !self.ink.has_selection()
                         && !matches!(self.scene.canvas.nodes()[i].kind, NodeKind::Group { .. })
                     {
@@ -730,6 +797,7 @@ impl State {
             Key::Command('k') => Action::Link,
             Key::Command('a') => Action::SelectAll,
             Key::Command('c') => Action::Copy,
+            Key::Command('x') if !e.mods.shift && !e.mods.alt => Action::Cut,
             Key::Command('v') => Action::Paste,
             Key::Command('d') => Action::Duplicate,
             Key::Command('z') if !e.mods.shift => Action::Undo,
@@ -743,8 +811,12 @@ impl State {
                         self.toggle_group_fold(i);
                         return true;
                     }
-                    if crate::mindmap::has_parent(&self.scene.canvas, i) {
-                        self.mindmap_create_sibling(e.mods.shift, tx);
+                    if self.mindmap_config().enabled {
+                        if crate::mindmap::has_parent(&self.scene.canvas, i) {
+                            self.mindmap_create_sibling(e.mods.shift, tx);
+                        } else {
+                            self.mindmap_create_child(None, tx);
+                        }
                         return true;
                     }
                 }
@@ -773,6 +845,11 @@ impl State {
                 "t" => Action::Note,
                 "g" => Action::Group,
                 "f" => Action::Fit,
+                "0" if !e.mods.shift => {
+                    self.camera.stop();
+                    self.zoom(self.viewport * 0.5, 1. / self.camera.zoom());
+                    return true;
+                }
                 "=" | "+" => {
                     self.zoom(self.viewport * 0.5, 1.25);
                     return true;
@@ -830,7 +907,8 @@ pub fn bind(view: El, state: &State) -> El {
             let pt = Point::new(ev.x.into(), ev.y.into());
             let prev_alt = s.alt_hover.clone();
             let hovered = s.hover(pt);
-            s.update_alt_hover(Some(pt), tx.mods().alt, tx.mods().shift);
+            let mods = tx.mods();
+            s.update_alt_hover(Some(pt), mods.cmd && mods.alt, mods.shift);
             if !hovered && s.alt_hover == prev_alt && !s.input.tool.brush() {
                 tx.live_only();
             }
@@ -865,9 +943,17 @@ pub fn bind(view: El, state: &State) -> El {
             true
         })
         .on_key_up(|s: &mut State, e, tx| {
-            s.update_alt_hover(s.input.pointer, e.mods.alt, e.mods.shift);
-            if s.scene.moving_node_indices().is_some() {
-                s.update_drag_link(e.mods.shift, e.mods.cmd, e.mods.alt, true);
+            s.update_alt_hover(s.input.pointer, e.mods.cmd && e.mods.alt, e.mods.shift);
+            if s.scene.dragging() {
+                s.scene.set_drag_modifiers(
+                    e.mods.cmd && e.mods.alt,
+                    e.mods.shift && !e.mods.cmd,
+                    e.mods.shift,
+                    e.mods.alt,
+                );
+                if s.scene.moving_node_indices().is_some() {
+                    s.update_drag_link(e.mods.shift, e.mods.cmd, e.mods.alt, true);
+                }
             }
             if matches!(&e.key, Key::Text(ch) if ch == " ") && s.input.space {
                 let panned = s.input.space_panned;
@@ -879,12 +965,10 @@ pub fn bind(view: El, state: &State) -> El {
                     && s.input.tool == Tool::Select
                     && !s.ink.has_selection()
                     && s.scene.selected_edge().is_none()
+                    && let Some(i) = s.single_selected_index()
+                    && s.source(i).is_some()
                 {
-                    if let Some(i) = s.single_selected_index()
-                        && s.source(i).is_some()
-                    {
-                        s.begin_edit(i, 0, tx);
-                    }
+                    s.begin_edit(i, 0, tx);
                 }
                 return true;
             }

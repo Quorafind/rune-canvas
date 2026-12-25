@@ -683,6 +683,59 @@ test('群组折叠展开后连线即时清晰呈现：无双重 dim 透明度、
   studio.destroy()
 })
 
+test('右键卡片复制为图片：长文按全文展开写入剪贴板，剪贴板受限时回退保存', async () => {
+  const { doc, win } = makeDom()
+  const root = doc.createElement('div')
+  doc.body.append(root)
+  const written = [], saved = []
+  win.ClipboardItem = class { constructor(map) { this.map = map } }
+  win.navigator = { clipboard: { async write(items) { written.push(...items) } } }
+  let menu = null
+  const studio = mount(root, {
+    title: '长文卡片.canvas',
+    format: 'canvas',
+    contextMenu(_event, items) {
+      menu = items
+      return { hide() {} }
+    },
+    saveScreenshot: async (blob, name) => {
+      saved.push({ blob, name })
+      return '附件/' + name
+    },
+  }, core)
+  const long = Array.from({ length: 80 }, (_, i) => '第 ' + i + ' 行正文').join('\n')
+  studio.load({ nodes: [{ id: 'long', type: 'text', x: 0, y: 0, width: 300, height: 160, text: long }], edges: [] }, '长文卡片.canvas', 'canvas')
+  win.flush()
+
+  const stage = walk(root).find(el => el.classList.contains('rc-stage'))
+  const cardEl = walk(root).find(el => el.dataset?.key === 'long')
+  const worldEl = walk(root).find(el => el.classList.contains('rc-world'))
+  const transform = /translate\(([\d.-]+)px,([\d.-]+)px\)\s*scale\(([\d.-]+)\)/.exec(worldEl.style.transform || '')
+  const ox = Number(transform?.[1] || 0) + 150 * Number(transform?.[3] || 1)
+  const oy = Number(transform?.[2] || 0) + 80 * Number(transform?.[3] || 1)
+  stage.dispatch('pointerdown', { clientX: ox, clientY: oy, target: cardEl, pointerId: 1, button: 2, timeStamp: 1 })
+  stage.dispatch('pointerup', { clientX: ox, clientY: oy, target: cardEl, pointerId: 1, button: 2, timeStamp: 2 })
+  cardEl.dispatch('contextmenu', { clientX: ox, clientY: oy, target: cardEl })
+  win.flush()
+  assert.ok(menu?.some(item => item?.title === '复制为图片 (PNG)'), '单张卡片右键应提供复制为图片')
+
+  const item = menu.find(entry => entry?.title === '复制为图片 (PNG)')
+  item.run()
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(written.length, 1, '应通过剪贴板写入卡片 PNG')
+  assert.ok(written[0].map['image/png'].size >= 8, '剪贴板应收到合法 PNG Blob')
+  assert.equal(menu.some(entry => entry?.title === '复制卡片引用'), false, '无宿主引用能力时不显示跨画布引用')
+
+  // 剪贴板抛错时回退为库内/下载 PNG，而不是静默丢失。
+  win.navigator = { clipboard: { async write() { throw new Error('Document is not focused.') } } }
+  studio.action('card-copy-png')
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(saved.length, 1, '剪贴板受限时应回退保存卡片图片')
+  assert.match(saved[0].name, /长文卡片-card-\d+\.png$/)
+
+  studio.destroy()
+})
+
 test('区域截图防跨域污染（Tainted Canvas）与剪贴板受限平滑降级', async () => {
   const { captureRegionPng, copyRegionPngToClipboard } = await import('../web/region-capture.js')
   const { doc, win } = makeDom()
