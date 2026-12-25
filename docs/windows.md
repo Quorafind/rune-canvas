@@ -1,4 +1,4 @@
-# Rune Canvas 0.8.0 · Windows x64
+# Rune Canvas 0.8.1 · Windows x64
 
 解压整个目录后启动 `rune-canvas.exe`。应用为本地未签名的 Rust 发布版，旁边的 `examples` 包含可编辑的示例和媒体。
 
