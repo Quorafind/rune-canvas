@@ -1,4 +1,6 @@
 import { FileView, FuzzySuggestModal, Modal, Notice, Plugin, Scope } from "obsidian";
+import * as obsidianApi from "obsidian";
+import { RUNE_ICON_ID, RUNE_ICON_SVG } from "./icon.js";
 import { HOST_VIEW_SHORTCUTS, classifyFocusTarget } from "../web/input/keymap.js";
 import { mount } from "../web/studio.js";
 import { createCore } from "../web/core.js";
@@ -23,7 +25,7 @@ import { bridgeEditorPaste } from "./paste-bridge.js";
 import { DRAWING_MD, VaultDocument, boardStem, canInsert, isBoard, isPdf, newPath, safePath, vaultLink } from "./vault.js";
 
 const VIEW = "rune-canvas";
-const ICON = "layout-dashboard";
+const ICON = RUNE_ICON_ID;
 const EXCALIDRAW = "excalidraw";
 const LABELS = {
   canvas: "JSON Canvas",
@@ -1538,6 +1540,9 @@ export default class RuneCanvasPlugin extends Plugin {
   }
 
   async onload() {
+    if (typeof obsidianApi.addIcon === "function") {
+      obsidianApi.addIcon(RUNE_ICON_ID, RUNE_ICON_SVG);
+    }
     this.savedData = await this.loadData() ?? {};
     this.csmSettingsCache = null;
     this.nativeCanvasBypass = new WeakMap();

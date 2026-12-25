@@ -1,6 +1,12 @@
-# Rune Canvas 0.8.0
+<p align="center">
+  <img src="docs/logo.svg" alt="Rune Canvas Logo" width="96" />
+</p>
 
-[English](README.md) | **简体中文**
+<h1 align="center">Rune Canvas 0.8.0</h1>
+
+<p align="center">
+  <a href="README.md">English</a> | <strong>简体中文</strong>
+</p>
 
 [Obsidian 内置白板对比报告](docs/paired-report.html) · [实测方法与前台检查](docs/obdev-comparison.md) · [逐次记录](docs/paired-results.csv)
 

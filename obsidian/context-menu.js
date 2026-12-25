@@ -1,5 +1,6 @@
 import { ItemView, Menu, Notice } from "obsidian";
 import { buildFolderDropMenu, categorizeFiles, collectFolderFiles, isVaultFolder } from "./drop-menu.js";
+import { RUNE_ICON_ID } from "./icon.js";
 import { canInsert, isBoard, safePath } from "./vault.js";
 
 const RUNE = "rune-canvas";
@@ -131,7 +132,7 @@ export function installCanvasMenus(plugin) {
   function makeOpenItem(file, path) {
     return {
       title: "用 Rune Canvas 打开",
-      icon: "layout-dashboard",
+      icon: RUNE_ICON_ID,
       run: async () => {
         if (file.path !== path || vault.getFileByPath(safePath(path)) !== file) {
           throw new Error("文件已移动或删除，请重新选择");
@@ -167,7 +168,7 @@ export function installCanvasMenus(plugin) {
     if (dual && target) {
       populateMenu(menu, [{
         title: "Rune Canvas",
-        icon: "layout-dashboard",
+        icon: RUNE_ICON_ID,
         submenu: [
           makeOpenItem(file, path),
           makeInsertItem(file, path, target, "作为子画布插入当前画布"),

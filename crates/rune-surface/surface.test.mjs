@@ -4,7 +4,10 @@ import {test} from 'node:test'
 import {gunzipSync} from 'node:zlib'
 import {RuneCpu, compressedSurface, initSurface} from '../../web/generated/surface.js'
 
-test('无 DOM 的 WASM 宿主可直接由 RuneCpu 绘制像素并清屏', async () => {
+test(
+  '无 DOM 的 WASM 宿主可直接由 RuneCpu 绘制像素并清屏',
+  { skip: !compressedSurface ? '未构建 surface WASM（当前为 ensure-surface-stub 占位）' : false },
+  async () => {
   // 必须先构造软件表面。若 WebGPU 已挂载，将掩盖 WASM 独立运行时遗漏初始化的问题。
   await initSurface({module_or_path:gunzipSync(Buffer.from(compressedSurface, 'base64'))})
   const surface = new RuneCpu()

@@ -116,6 +116,7 @@ class ItemView {
   async setState() {}
 }
 const messages = [];
+const addedIcons = new Map();
 async function until(predicate) {
   const deadline = performance.now() + 3000;
   while (!predicate()) {
@@ -125,6 +126,7 @@ async function until(predicate) {
 }
 
 mock.module("obsidian", () => ({
+  addIcon: (id, svg) => { addedIcons.set(id, svg); },
   PluginSettingTab:class { constructor(app, plugin){this.app=app;this.plugin=plugin;} },
   Setting:class {},
   Plugin, TFile, ItemView, FileView: ItemView, FuzzySuggestModal: Picker, Modal,
@@ -233,6 +235,7 @@ vault.add(photo, new Uint8Array([0, 1, 2]).buffer);
 workspace.file = active;
 const plugin = new RuneCanvas(app);
 await plugin.onload();
+assert(addedIcons.has("rune-canvas"), "应向 Obsidian 注册专属 rune-canvas 图标");
 assert(plugin.tab);
 assert.equal(plugin.preferences.saveMode,"manual");
 await plugin.updatePreferences({gridSize:31,smartGuides:false,saveMode:"idle",saveDelay:4});

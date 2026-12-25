@@ -1,9 +1,17 @@
-# Rune Canvas
+<p align="center">
+  <img src="docs/logo.svg" alt="Rune Canvas Logo" width="96" />
+</p>
 
-**English** | [简体中文](README.zh-CN.md)
+<h1 align="center">Rune Canvas</h1>
 
-[![Obsidian Plugin CI](https://github.com/Quorafind/rune-canvas/actions/workflows/ci.yml/badge.svg)](https://github.com/Quorafind/rune-canvas/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<p align="center">
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Quorafind/rune-canvas/actions/workflows/ci.yml"><img src="https://github.com/Quorafind/rune-canvas/actions/workflows/ci.yml/badge.svg" alt="Obsidian Plugin CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+</p>
 
 A high-performance infinite canvas built with **Rust 2024** and **Rune**, targeting **Obsidian (Desktop & Mobile)**, **Morz (Native SDK v1.30)**, **Web**, and **native Windows**.
 

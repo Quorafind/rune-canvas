@@ -1,12 +1,61 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <rect width="128" height="128" rx="28" fill="#173836"/>
-  <rect x="20" y="24" width="40" height="32" rx="8" fill="#2A8C82" stroke="#9CE5D8" stroke-width="4"/>
-  <rect x="74" y="24" width="34" height="24" rx="7" fill="#1F5954" stroke="#7AD3C6" stroke-width="3.5"/>
-  <rect x="68" y="70" width="40" height="34" rx="8" fill="#236E67" stroke="#9CE5D8" stroke-width="4"/>
-  <rect x="20" y="76" width="32" height="28" rx="7" fill="#1F5954" stroke="#7AD3C6" stroke-width="3.5"/>
-  <path d="M60 40 C68 40, 66 36, 74 36" stroke="#C5F5EC" stroke-width="4" stroke-linecap="round"/>
-  <path d="M40 56 C40 66, 36 66, 36 76" stroke="#9CE5D8" stroke-width="4" stroke-linecap="round"/>
-  <path d="M52 90 C60 90, 60 87, 68 87" stroke="#C5F5EC" stroke-width="4" stroke-linecap="round"/>
-  <path d="M54 56 C62 63, 62 72, 68 80" stroke="#F4C77B" stroke-width="4" stroke-linecap="round"/>
-  <circle cx="68" cy="80" r="4.5" fill="#F4C77B"/>
+  <defs>
+    <linearGradient id="rc-bg" x1="6" y1="6" x2="122" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#194843"/>
+      <stop offset="52%" stop-color="#123431"/>
+      <stop offset="100%" stop-color="#0A1F1D"/>
+    </linearGradient>
+    <radialGradient id="rc-glow" cx="38" cy="28" r="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#32998B" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#123431" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rc-border" x1="6" y1="6" x2="122" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4AB8A9" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#1B4D47" stop-opacity="0.48"/>
+    </linearGradient>
+    <linearGradient id="rc-facet" x1="34" y1="26" x2="68" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3BB8A8" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#1E635B" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="rc-rune" x1="34" y1="22" x2="64" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ECFFFC"/>
+      <stop offset="58%" stop-color="#9CE5D8"/>
+      <stop offset="100%" stop-color="#6DD1C2"/>
+    </linearGradient>
+    <linearGradient id="rc-wire" x1="38" y1="62" x2="80" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8CE6D8"/>
+      <stop offset="52%" stop-color="#CBE0AC"/>
+      <stop offset="100%" stop-color="#F4C77B"/>
+    </linearGradient>
+    <linearGradient id="rc-gold" x1="25" y1="53" x2="43" y2="71" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE8B0"/>
+      <stop offset="100%" stop-color="#E8A849"/>
+    </linearGradient>
+    <linearGradient id="rc-gold-card" x1="78" y1="82" x2="102" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE4A6"/>
+      <stop offset="100%" stop-color="#E5A241"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#rc-bg)"/>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#rc-glow)"/>
+  <rect x="6.75" y="6.75" width="114.5" height="114.5" rx="27.25" stroke="url(#rc-border)" stroke-width="1.5"/>
+  <g fill="#8CE6D8" fill-opacity="0.15">
+    <circle cx="26" cy="26" r="1.25"/><circle cx="45" cy="26" r="1.25"/><circle cx="64" cy="26" r="1.25"/><circle cx="83" cy="26" r="1.25"/><circle cx="102" cy="26" r="1.25"/>
+    <circle cx="26" cy="45" r="1.25"/><circle cx="45" cy="45" r="1.25"/><circle cx="64" cy="45" r="1.25"/><circle cx="83" cy="45" r="1.25"/><circle cx="102" cy="45" r="1.25"/>
+    <circle cx="26" cy="64" r="1.25"/><circle cx="45" cy="64" r="1.25"/><circle cx="64" cy="64" r="1.25"/><circle cx="83" cy="64" r="1.25"/><circle cx="102" cy="64" r="1.25"/>
+    <circle cx="26" cy="83" r="1.25"/><circle cx="45" cy="83" r="1.25"/><circle cx="64" cy="83" r="1.25"/><circle cx="83" cy="83" r="1.25"/><circle cx="102" cy="83" r="1.25"/>
+    <circle cx="26" cy="102" r="1.25"/><circle cx="45" cy="102" r="1.25"/><circle cx="64" cy="102" r="1.25"/><circle cx="83" cy="102" r="1.25"/><circle cx="102" cy="102" r="1.25"/>
+  </g>
+  <path d="M68 44 C76 44 75 30 83 30" stroke="#8CE6D8" stroke-width="3.6" stroke-linecap="round"/>
+  <rect x="83" y="21" width="23" height="18" rx="5" fill="#1C5953" stroke="#8CE6D8" stroke-width="2.8"/>
+  <path d="M89 30 H100" stroke="#D4FBF4" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M34 26 L68 44 L34 62 Z" fill="url(#rc-facet)"/>
+  <path d="M38 62 C58 62 58 94 78 94" stroke="url(#rc-wire)" stroke-width="7" stroke-linecap="round"/>
+  <path d="M34 100 V26 L68 44 L34 62" stroke="url(#rc-rune)" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="26" y="18" width="16" height="16" rx="4.5" fill="#257A70" stroke="#E6FFFA" stroke-width="3"/>
+  <circle cx="34" cy="100" r="5" fill="#123431" stroke="#8CE6D8" stroke-width="3"/>
+  <circle cx="68" cy="44" r="3.6" fill="#123431" stroke="#C9FAF1" stroke-width="2.4"/>
+  <path d="M34 52.8 L43.2 62 L34 71.2 L24.8 62 Z" fill="url(#rc-gold)" stroke="#123431" stroke-width="2.4" stroke-linejoin="round"/>
+  <rect x="78" y="82" width="24" height="24" rx="6.5" fill="url(#rc-gold-card)"/>
+  <rect x="85" y="89" width="10" height="10" rx="2.5" fill="#143A36"/>
 </svg>
