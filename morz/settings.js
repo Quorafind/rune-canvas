@@ -171,6 +171,15 @@ export function defineMorzSettings(ctx) {
         ["auto", t("settings.wheel.auto", "Auto device (trackpad pan / mouse wheel zoom)", "自动区分设备（触控板双指平移 / 鼠标滚轮缩放）")],
       ],
     },
+    {
+      key: "wheelSpeed",
+      group: canvasGroup,
+      label: t("settings.wheelSpeed", "Wheel sensitivity (%)", "滚轮灵敏度（%）"),
+      type: "number",
+      min: 40,
+      max: 250,
+      help: t("settings.wheelSpeed.help", "Adjust pan and zoom speed for mouse wheel (40% to 250%, default 100%).", "调整鼠标滚轮平移与缩放的速度比例（40% 至 250%，默认 100%）。"),
+    },
 
     {
       key: "smartGuides",

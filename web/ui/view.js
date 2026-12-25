@@ -1400,11 +1400,11 @@ export function createView(root,s,host,core,actions) {
     atlas?.draw(s.camera,s.w,s.h,doc.defaultView.devicePixelRatio||1,moving)
     const edgesShifted=s.edges.length>0&&s.w>0&&s.h>0&&
       cameraNeedsSync(wireCam,s.camera,s.w,s.h,viewportMargins(s.w,s.h))
-    const hasOverlay=Boolean(s.polyline||s.pendingWire||s.pendingRegion||s.altHover||s.hovered||s.gesture?.dropTarget||s.gesture?.autoLink||s.gesture?.detachEdges?.size||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract'||s.gesture?.kind==='region-box')
+    const hasOverlay=Boolean(s.polyline||s.pendingWire||s.pendingRegion||s.altHover||s.gesture?.dropTarget||s.gesture?.autoLink||s.gesture?.detachEdges?.size||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract'||s.gesture?.kind==='region-box')
     const hoverChanged=s.hovered!==lastHovered
     // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏、连线端点或叠加层显隐变化时重建 SVG。
     if(full||hasOverlay||hadOverlay||hoverChanged||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
-       (s.edges.length||s.selected.size||s.selectedInk.size||s.gesture?.guides))){
+       (s.edges.length||s.selected.size||s.selectedInk.size||s.hovered!=null||s.gesture?.guides))){
       drawEdges(full,moving)
       hadOverlay=hasOverlay
       lastHovered=s.hovered??null

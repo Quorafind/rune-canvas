@@ -97,9 +97,10 @@ test("现代设置搜索与旧版渲染提供同样的控件，显示时不写�
     }
   }
   assert.equal(rows.filter((row) => row.heading).length, 6);
-  assert.equal(new Set(keys).size, 45);
+  assert.equal(new Set(keys).size, 46);
   assert(keys.includes("gridStyle"));
   assert(keys.includes("wheelMode"));
+  assert(keys.includes("wheelSpeed"));
   assert(keys.includes("resizeMode"));
   assert(keys.includes("newNoteLocation"));
   assert(keys.includes("deleteGroupContents"));
@@ -121,7 +122,7 @@ test("现代设置搜索与旧版渲染提供同样的控件，显示时不写�
   assert.equal(modern.rows.find((row) => row.name === "卡片缩放手柄方式").control.value, "all");
   assert.match(modern.rows.find((row) => row.name === "保存方式").desc, /未命名.*恢复.*冲突.*录音/);
   tab.display();
-  assert.equal(rows.length, 52);
+  assert.equal(rows.length, 53);
   assert.equal(writes.length, 0);
 });
 

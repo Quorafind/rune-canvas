@@ -486,5 +486,47 @@ test('滚轮默认上下平移、Ctrl 平稳缩放、Shift 左右滚动与卡片
   env.fire('wheel', 200, 150, { target: longCard.target, deltaX: 0, deltaY: -100, deltaMode: 0, ctrlKey: true })
   assert.ok(env.s.camera.target > zLong, '编辑态长卡片上方按 Ctrl+滚轮仍应优先缩放画布')
 
+  // 4) 卡片角标按钮（data-interactive）不吞滚轮、手势会话锁定（路过长卡片不截停）、无断崖缩放与 wheelSpeed 灵敏度
+  env.s.preferences.wheelMode = 'pan'
+  env.s.preferences.wheelSpeed = 100
+  const foldBtn = { dataset: { interactive: '' }, closest: sel => sel.includes('[data-interactive]') ? foldBtn : (sel.includes('.rc-node') ? { classList: { contains: () => false }, contains: () => true, querySelector: () => null } : null) }
+  const yFold = env.s.camera.y
+  env.fire('wheel', 300, 300, { target: foldBtn, deltaX: 0, deltaY: 80, deltaMode: 0, timeStamp: 1000 })
+  assert.equal(env.s.camera.y, yFold - 80, '卡片折叠角标按钮不应拦截画布滚轮平移')
+
+  // 4b) 会话锁定：在同一屏幕坐标连续滚动画布时（<160ms），滑入指针下方的选中长卡片不半途截停画布
+  longCard.scroller.scrollTop = 0
+  const yPass = env.s.camera.y
+  env.fire('wheel', 300, 300, { target: longCard.target, deltaX: 0, deltaY: -80, deltaMode: 0, timeStamp: 1060 })
+  assert.equal(env.s.camera.y, yPass + 80, '连续画布滚轮会话路过选中长卡片时不应被半途截停')
+  // 停顿超过 200ms 后主动在长卡片顶边界上滚，则恢复卡片边界锁定
+  const yStopped = env.s.camera.y
+  const rAfterPause = env.fire('wheel', 300, 300, { target: longCard.target, deltaX: 0, deltaY: -80, deltaMode: 0, timeStamp: 1320 })
+  assert.equal(rAfterPause.prevented, true)
+  assert.equal(env.s.camera.y, yStopped, '停顿后在长卡片边界重新滚轮应恢复 contain 边界锁定')
+
+  // 4c) 高 DPI 整数中等增量（deltaY = -35）不误触 4.5 倍捏合断崖，且平移不腰斩未完成的缩放 target
+  for (let i = 0; i < 90; i++) env.s.camera.tick(1 / 60)
+  const zSmooth = env.s.camera.target
+  env.fire('wheel', 500, 500, { deltaX: 0, deltaY: -35, deltaMode: 0, ctrlKey: true, timeStamp: 1600 })
+  assert.ok(
+    env.s.camera.target > zSmooth * 1.04 && env.s.camera.target < zSmooth * 1.12,
+    `deltaY=-35 整数滚轮缩放应平滑约 7%，不应误触捏合暴冲（实得 ${(env.s.camera.target / zSmooth).toFixed(3)}x）`
+  )
+  const pendingZoomTarget = env.s.camera.target
+  env.fire('wheel', 500, 500, { deltaX: 0, deltaY: 50, deltaMode: 0, timeStamp: 1650 })
+  assert.equal(env.s.camera.target, pendingZoomTarget, '滚轮平移不应腰斩尚未完成的缩放目标')
+
+  // 4d) wheelSpeed 灵敏度倍率生效，且超大脉冲触发软阻尼防飞车
+  env.s.preferences.wheelSpeed = 150
+  const yFast = env.s.camera.y
+  env.fire('wheel', 500, 500, { deltaX: 0, deltaY: 100, deltaMode: 0, timeStamp: 1900 })
+  assert.equal(env.s.camera.y, yFast - 150, 'wheelSpeed=150% 时平移步长应按 1.5 倍生效')
+
+  env.s.preferences.wheelSpeed = 100
+  const yHuge = env.s.camera.y
+  env.fire('wheel', 500, 500, { deltaX: 0, deltaY: 600, deltaMode: 0, timeStamp: 2200 })
+  assert.equal(env.s.camera.y, yHuge - 460, '超过 320px 的巨量脉冲应触发温和软阻尼压缩防止飞出画布')
+
   env.destroy()
 })

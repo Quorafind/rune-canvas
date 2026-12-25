@@ -1546,39 +1546,59 @@ export function installGestures(s, view, api, signal) {
     if(n.type==='group')api.fold(n.id)
     else api.edit(n,e)
   })
+  let wheelSession={kind:'',scroller:null,at:-1e9,x:-1e9,y:-1e9}
+  const softWheelPan=v=>{
+    const a=Math.abs(v)
+    return a<=320?v:Math.sign(v)*(320+(a-320)*.5)
+  }
   on('wheel',e=>{
     blankTap=null
     if(s.gesture)s.gesture.blank=false
+    const zoomMod=Boolean(e.ctrlKey||e.metaKey)
     const interactiveEl=e.target.closest?.('[data-interactive]')
     const noteCard=e.target.closest?.('.rc-node:not(.rc-card-folded)')
+    const stageInlineEditor=Boolean(e.target.closest?.('.rc-edge-editor, .rc-shape-editor'))
     const isNoteEditor=Boolean(
       interactiveEl&&noteCard&&noteCard.contains?.(interactiveEl)&&
       interactiveEl.closest?.('.rc-note, .rc-native-note, .rc-native-editing')
     )
-    if(interactiveEl&&!isNoteEditor)return
-    const factor=e.deltaMode===1?16:e.deltaMode===2?s.h:1
+    const isBaseScroller=Boolean(interactiveEl?.classList?.contains?.('rc-base-content'))
+    // 仅放行画布外的 UI 浮层面板/菜单/弹窗，以及未按 Ctrl 时的 Bases 独立表格滚动区；
+    // 卡片角标小按钮（折叠、脑图折叠、子画布入口、媒体按钮等）不再半路吞掉滚轮。
+    if(interactiveEl&&!noteCard&&!stageInlineEditor)return
+    if(isBaseScroller&&!zoomMod)return
+    const factor=e.deltaMode===1?36:e.deltaMode===2?s.h:1
     const dx=e.deltaX*factor,dy=e.deltaY*factor
-    const zoomMod=Boolean(e.ctrlKey||e.metaKey)
-    if(!zoomMod&&!e.altKey&&noteCard&&(noteCard.classList?.contains?.('rc-selected')||isNoteEditor)){
+    const now=Number.isFinite(e.timeStamp)&&e.timeStamp>0?e.timeStamp:Date.now()
+    const dtMs=now-wheelSession.at
+    const cx=Number.isFinite(e.clientX)?e.clientX:0
+    const cy=Number.isFinite(e.clientY)?e.clientY:0
+    const sameSpot=dtMs>0&&dtMs<160&&Math.hypot(cx-wheelSession.x,cy-wheelSession.y)<8
+    const lockedToCanvas=sameSpot&&wheelSession.kind==='canvas'&&!zoomMod
+    if(!lockedToCanvas&&!zoomMod&&!e.altKey&&noteCard&&(noteCard.classList?.contains?.('rc-selected')||isNoteEditor)){
       const scroller=e.target.closest?.('.cm-scroller, .markdown-preview-view, .rc-note')||
         noteCard.querySelector?.('.cm-scroller, .markdown-preview-view, .rc-note')
       const horizontalIntent=Boolean(e.shiftKey||(Math.abs(dx)>Math.abs(dy)&&Math.abs(dx)>0))
       if(horizontalIntent){
         if(scroller&&scroller.scrollWidth>scroller.clientWidth+1){
+          wheelSession={kind:'card',scroller,at:now,x:cx,y:cy}
           const hDelta=dx||dy
           if((hDelta>0&&scroller.scrollLeft+scroller.clientWidth<scroller.scrollWidth-0.5)||(hDelta<0&&scroller.scrollLeft>0.5))return
           e.preventDefault()
           return
         }
       }else if(dy!==0&&scroller&&scroller.scrollHeight>scroller.clientHeight+1){
+        wheelSession={kind:'card',scroller,at:now,x:cx,y:cy}
         if((dy>0&&scroller.scrollTop+scroller.clientHeight<scroller.scrollHeight-0.5)||(dy<0&&scroller.scrollTop>0.5))return
         e.preventDefault()
         return
       }
     }
+    wheelSession={kind:'canvas',scroller:null,at:now,x:cx,y:cy}
     e.preventDefault()
     if(s.gesture)return
     const mode=s.preferences?.wheelMode||'pan'
+    const speedMul=clamp((s.preferences?.wheelSpeed??100)/100,.4,2.5)
     let doZoom=false
     if(zoomMod){
       doZoom=true
@@ -1590,11 +1610,15 @@ export function installGestures(s, view, api, signal) {
       doZoom=!e.shiftKey&&!e.altKey&&!dx&&(e.deltaMode!==0||Math.abs(dy)>=40)
     }
     if(!doZoom) {
-      cam.stop()
-      cam.x-=e.shiftKey&&!dx?dy:dx;cam.y-=e.shiftKey&&!dx?0:dy
+      cam.vx=cam.vy=0
+      const panX=(e.shiftKey&&!dx?dy:dx)*speedMul
+      const panY=(e.shiftKey&&!dx?0:dy)*speedMul
+      cam.x-=softWheelPan(panX)
+      cam.y-=softWheelPan(panY)
     } else {
-      const pinch=zoomMod&&e.deltaMode===0&&Math.abs(dy)<40
-      const scale=Math.exp(clamp(-dy*(pinch?.01:.0022),-.55,.55))
+      const isTrackpadPinch=zoomMod&&e.deltaMode===0&&((!Number.isInteger(e.deltaY)&&Math.abs(e.deltaY)<24)||Math.abs(e.deltaY)<12)
+      const rawLog=-dy*(isTrackpadPinch?.0085:.002)*speedMul
+      const scale=Math.exp(.45*Math.tanh(rawLog/.45))
       const point=screen(e)
       if(api.nestedWheel?.(point,scale))return
       cam.zoom(zoomAnchor(point),scale)

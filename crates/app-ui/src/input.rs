@@ -936,27 +936,33 @@ pub fn bind(view: El, state: &State) -> El {
             };
             if !do_zoom {
                 // 触控板原生滚动已包含系统的惯性增量，避免重复叠加摩擦；Shift+垂直滚轮映射为左右滚动。
+                let soft_pan = |v: f64| {
+                    let a = v.abs();
+                    if a <= 320.0 {
+                        v
+                    } else {
+                        v.signum() * (320.0 + (a - 320.0) * 0.5)
+                    }
+                };
                 let raw_dy = if e.dy.abs() < 1.0 {
                     e.ticks.map_or(f64::from(e.dy), |t| f64::from(t) * 56.0)
                 } else {
                     f64::from(e.dy)
                 };
                 let (dx, dy) = if e.mods.shift && e.dx == 0.0 {
-                    (raw_dy, 0.0)
+                    (soft_pan(raw_dy), 0.0)
                 } else {
-                    (f64::from(e.dx), raw_dy)
+                    (soft_pan(f64::from(e.dx)), soft_pan(raw_dy))
                 };
                 s.manual();
                 s.camera.pan_by(Point::new(dx, dy), 0.);
                 s.camera.end_pan();
             } else {
-                let delta = e
+                let raw = e
                     .ticks
                     .map_or(f64::from(e.dy) * 0.003, |t| f64::from(t) * 0.17);
-                s.wheel_zoom(
-                    Point::new(e.x.into(), e.y.into()),
-                    delta.clamp(-2., 2.).exp(),
-                );
+                let delta = 1.4 * (raw / 1.4).tanh();
+                s.wheel_zoom(Point::new(e.x.into(), e.y.into()), delta.exp());
             }
             true
         })

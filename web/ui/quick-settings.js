@@ -289,6 +289,7 @@ export function quickSettings(root, {change, boardTheme, reset, global, close, n
     ['zoom', '滚轮缩放（Shift 左右 / Alt 上下）'],
     ['auto', '自动识别（触控板平移 / 鼠标缩放）'],
   ])
+  stepper(view, 'wheelSpeed', '滚轮灵敏度', 40, 250, '百分比 (%)')
   toggle(view, 'highlightConnected', '高亮关联连线', '选中卡片时突出显示相连的边与邻居节点')
   toggle(view, 'autoResizeNodes', '输入时自动扩展卡片', '编辑文本卡片时自动按内容高度扩展并推开相邻卡片')
   toggle(view, 'compactEdgeLabels', '未选中时折叠长连线标签', '长连线标签仅在选中该连线时完整显示')

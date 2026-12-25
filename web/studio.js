@@ -998,7 +998,8 @@ export function mount(root,rawHost,core,navigation={}) {
   function draw(t) {
     frame=null
     if(signal.aborted)return
-    const dt=lastFrame?Math.max(.001,Math.min(.05,(t-lastFrame)/1000)):1/60
+    const rawDt=lastFrame?(t-lastFrame)/1000:0
+    const dt=!lastFrame||rawDt<=0||rawDt>.034?1/60:Math.max(.001,rawDt)
     lastFrame=t
     const moving=s.camera.tick(dt)
     syncConnected()
