@@ -168,7 +168,6 @@ export function defineMorzSettings(ctx) {
       options: [
         ["pan", t("settings.wheel.pan", "Scroll vertically (Ctrl/Cmd zoom · Shift horizontal)", "上下滚动平移（Ctrl/Cmd 缩放 · Shift 左右滚动）")],
         ["zoom", t("settings.wheel.zoom", "Zoom directly (Shift horizontal · Alt vertical)", "滚轮直接缩放（Shift 左右滚动 · Alt 上下滚动）")],
-        ["auto", t("settings.wheel.auto", "Auto device (trackpad pan / mouse wheel zoom)", "自动区分设备（触控板双指平移 / 鼠标滚轮缩放）")],
       ],
     },
     {

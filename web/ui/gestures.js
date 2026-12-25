@@ -1597,18 +1597,9 @@ export function installGestures(s, view, api, signal) {
     wheelSession={kind:'canvas',scroller:null,at:now,x:cx,y:cy}
     e.preventDefault()
     if(s.gesture)return
-    const mode=s.preferences?.wheelMode||'pan'
+    const mode=s.preferences?.wheelMode==='zoom'?'zoom':'pan'
     const speedMul=clamp((s.preferences?.wheelSpeed??100)/100,.4,2.5)
-    let doZoom=false
-    if(zoomMod){
-      doZoom=true
-    }else if(mode==='pan'){
-      doZoom=false
-    }else if(mode==='zoom'){
-      doZoom=!e.shiftKey&&!e.altKey
-    }else{
-      doZoom=!e.shiftKey&&!e.altKey&&!dx&&(e.deltaMode!==0||Math.abs(dy)>=40)
-    }
+    const doZoom=zoomMod||(mode==='zoom'&&!e.shiftKey&&!e.altKey)
     if(!doZoom) {
       cam.vx=cam.vy=0
       const panX=(e.shiftKey&&!dx?dy:dx)*speedMul

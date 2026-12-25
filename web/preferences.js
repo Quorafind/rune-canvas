@@ -34,7 +34,7 @@ export const PREFERENCE_RANGES=Object.freeze({
 
 export const PREFERENCE_CHOICES=Object.freeze({
   gridStyle:Object.freeze(['dots','lines','blueprint','cross','ruled']),
-  wheelMode:Object.freeze(['pan','zoom','auto']),
+  wheelMode:Object.freeze(['pan','zoom']),
   saveMode:Object.freeze(['manual','idle','blur']),
   newFormat:Object.freeze(['canvas','excalidraw.md','excalidraw']),
   newNoteLocation:Object.freeze(['obsidian-default','canvas-folder','canvas-subfolder','custom-folder']),

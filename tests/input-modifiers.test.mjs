@@ -411,15 +411,22 @@ test('滚轮默认上下平移、Ctrl 平稳缩放、Shift 左右滚动与卡片
   )
   for (let i = 0; i < 90; i++) env.s.camera.tick(1 / 60)
 
-  // 2) zoom 与 auto 模式：Alt+滚轮始终纵移、Shift+滚轮始终横移
-  env.s.preferences.wheelMode = 'auto'
-  const zAuto = env.s.camera.target
-  const yAuto = env.s.camera.y
-  env.fire('wheel', 400, 400, { deltaX: 0, deltaY: 100, deltaMode: 0, altKey: true })
-  assert.equal(env.s.camera.target, zAuto, 'auto 模式下 Alt+滚轮不应误触发缩放')
-  assert.equal(env.s.camera.y, yAuto - 100, 'auto 模式下 Alt+滚轮应支持垂直平移')
+  // 2) 旧配置 auto 自动迁移为确定性 pan，且快速笔直向上滚绝不误变放大；zoom 模式支持 Alt 纵移与直接缩放
+  assert.equal(normalizePreferences({ wheelMode: 'auto' }).wheelMode, 'pan', '历史配置中的 wheelMode=auto 应自动迁移为 pan')
+  env.s.preferences.wheelMode = 'pan'
+  const zFastUp = env.s.camera.target
+  const yFastUp = env.s.camera.y
+  env.fire('wheel', 400, 400, { deltaX: 0, deltaY: -120, deltaMode: 0, ctrlKey: false })
+  assert.equal(env.s.camera.target, zFastUp, 'pan 模式下笔直快速向上滚动绝不应误触发放大')
+  assert.equal(env.s.camera.y, yFastUp + 120, 'pan 模式下笔直快速向上滚动应平滑向上平移')
 
   env.s.preferences.wheelMode = 'zoom'
+  const zZoomAlt = env.s.camera.target
+  const yZoomAlt = env.s.camera.y
+  env.fire('wheel', 400, 400, { deltaX: 0, deltaY: 100, deltaMode: 0, altKey: true })
+  assert.equal(env.s.camera.target, zZoomAlt, 'zoom 模式下 Alt+滚轮不应误触发缩放')
+  assert.equal(env.s.camera.y, yZoomAlt - 100, 'zoom 模式下 Alt+滚轮应支持垂直平移')
+
   const zZoom = env.s.camera.target
   env.fire('wheel', 400, 400, { deltaX: 0, deltaY: -100, deltaMode: 0 })
   assert.ok(env.s.camera.target > zZoom, 'zoom 模式下直接滚轮应缩放')

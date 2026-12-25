@@ -287,7 +287,6 @@ export function quickSettings(root, {change, boardTheme, reset, global, close, n
   selectField(view, 'wheelMode', '鼠标滚轮行为', [
     ['pan', '上下滚动（Ctrl 缩放 / Shift 左右）'],
     ['zoom', '滚轮缩放（Shift 左右 / Alt 上下）'],
-    ['auto', '自动识别（触控板平移 / 鼠标缩放）'],
   ])
   stepper(view, 'wheelSpeed', '滚轮灵敏度', 40, 250, '百分比 (%)')
   toggle(view, 'highlightConnected', '高亮关联连线', '选中卡片时突出显示相连的边与邻居节点')
