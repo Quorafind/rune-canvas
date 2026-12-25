@@ -92,7 +92,7 @@ export function mountMorzNote(ctx, viewHost, parent, node, initial, hooks, optio
     editorHost = doc.createElement("div");
     editorHost.className = "rc-morz-note-editor rc-native-editing";
     editorHost.dataset.interactive = "";
-    for (const type of ["pointerdown", "pointermove", "pointerup", "mousedown", "mouseup", "click", "dblclick", "wheel", "contextmenu"]) {
+    for (const type of ["pointerdown", "pointermove", "pointerup", "mousedown", "mouseup", "click", "dblclick", "contextmenu"]) {
       editorHost.addEventListener(type, (ev) => ev.stopPropagation());
     }
     wrapper.append(editorHost);

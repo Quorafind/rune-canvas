@@ -556,8 +556,8 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   const helpGrid=append(tips,'rc-help-grid')
   for (const [groupTitle, rows] of [
     ['视图与导航', [
-      ['缩放与平移','滚轮(+/-/0/F) · 空格/中键/右键拖动'],
-      ['横移与定点缩放','Shift+滚轮横移 · Ctrl+滚轮缩放'],
+      ['上下与左右滚动','滚轮上下滚动 · Shift+滚轮左右滚动 · 空格/中键/右键拖动'],
+      ['定点缩放与复位','Ctrl+滚轮缩放(+/-/0/F) · 双指捏合缩放'],
       ['退出编辑 / 返回上层','Esc（子画布可按 Alt+← 返回）'],
     ]],
     ['选择、移动与缩放', [

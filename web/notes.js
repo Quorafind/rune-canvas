@@ -537,7 +537,7 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
     if (type === 'dragstart' || type === 'drop') event.preventDefault();
   }
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mouseup',
-    'click', 'dblclick', 'contextmenu', 'keydown', 'keyup', 'beforeinput', 'input', 'wheel',
+    'click', 'dblclick', 'contextmenu', 'keydown', 'keyup', 'beforeinput', 'input',
     'paste', 'copy', 'cut', 'dragstart', 'drop', 'compositionstart', 'compositionend']) {
     root.addEventListener(type, contain);
   }

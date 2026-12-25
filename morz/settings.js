@@ -166,9 +166,9 @@ export function defineMorzSettings(ctx) {
       label: t("settings.wheelMode", "Mouse wheel behavior", "鼠标滚轮行为"),
       type: "select",
       options: [
-        ["auto", t("settings.wheel.auto", "Auto (pan trackpad / zoom wheel)", "自动识别（触控板平移 / 滚轮缩放）")],
-        ["pan", t("settings.wheel.pan", "Pan canvas (Ctrl/Cmd to zoom)", "滚动平移画布（按 Ctrl/Cmd 缩放）")],
-        ["zoom", t("settings.wheel.zoom", "Zoom canvas (Shift horizontal / Alt vertical pan)", "滚动缩放画布（Shift 横移 / Alt 纵移）")],
+        ["pan", t("settings.wheel.pan", "Scroll vertically (Ctrl/Cmd zoom · Shift horizontal)", "上下滚动平移（Ctrl/Cmd 缩放 · Shift 左右滚动）")],
+        ["zoom", t("settings.wheel.zoom", "Zoom directly (Shift horizontal · Alt vertical)", "滚轮直接缩放（Shift 左右滚动 · Alt 上下滚动）")],
+        ["auto", t("settings.wheel.auto", "Auto device (trackpad pan / mouse wheel zoom)", "自动区分设备（触控板双指平移 / 鼠标滚轮缩放）")],
       ],
     },
 

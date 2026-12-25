@@ -285,9 +285,9 @@ export function quickSettings(root, {change, boardTheme, reset, global, close, n
   const view = section('zoom', '视图与交互')
   toggle(view, 'zoomToPointer', '以指针为中心缩放', '关闭后以画布视口中心缩放')
   selectField(view, 'wheelMode', '鼠标滚轮行为', [
-    ['auto', '自动识别（触控板平移 / 滚轮缩放）'],
-    ['pan', '滚动平移（按 Ctrl/Cmd 缩放）'],
-    ['zoom', '始终缩放（Shift 横移 / Alt 纵移）'],
+    ['pan', '上下滚动（Ctrl 缩放 / Shift 左右）'],
+    ['zoom', '滚轮缩放（Shift 左右 / Alt 上下）'],
+    ['auto', '自动识别（触控板平移 / 鼠标缩放）'],
   ])
   toggle(view, 'highlightConnected', '高亮关联连线', '选中卡片时突出显示相连的边与邻居节点')
   toggle(view, 'autoResizeNodes', '输入时自动扩展卡片', '编辑文本卡片时自动按内容高度扩展并推开相邻卡片')

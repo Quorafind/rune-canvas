@@ -25,10 +25,10 @@ pub(super) fn button(s: &State, ui: Layout) -> El {
         }))
 }
 
-fn section(title: &'static str, th: &ThemeColors) -> El {
+fn section(title: &'static str, tight: bool, th: &ThemeColors) -> El {
     row()
         .w_full()
-        .h(14.)
+        .h(if tight { 12.5 } else { 14. })
         .gap(9.)
         .items_center()
         .child(
@@ -347,6 +347,7 @@ fn reset(s: &mut State) {
     s.auto_save = false;
     s.auto_save_delay = 5;
     s.edit_enter_mode = crate::state::EditEnterMode::Newline;
+    s.wheel_mode = crate::state::WheelMode::Pan;
     s.mindmap = Default::default();
     s.cancel_auto_save();
     s.scene.snap = scene::SnapSettings::default();
@@ -412,13 +413,13 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
     let tight = room < 470.;
     let compact = room < 640.;
     let (pad, gap, line, heading): (f32, f32, f32, f32) = if tight {
-        (5., 1.0, 17.0, 19.)
+        (4., 0.8, 15.5, 18.)
     } else if compact {
         (8., 2., 20., 22.)
     } else {
         (12., 4., 26., 26.)
     };
-    let pill_h = (line - 2.).clamp(15., 20.);
+    let pill_h = (line - 2.).clamp(13.5, 20.);
     let snap = &s.scene.snap;
     col()
         .key("quick-settings")
@@ -434,9 +435,9 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
         .shadow(8., 26., th.ink().alpha(0.16))
         .modal(true, |s: &mut State| s.settings_open = false)
         .child(header(heading, th))
-        .child(section("配色主题", th))
+        .child(section("配色主题", tight, th))
         .child(theme_picker(s, WIDTH - pad * 2., tight, compact, th))
-        .child(section("视图", th))
+        .child(section("视图", tight, th))
         .child(toggle(
             "settings-grid-visible",
             "显示网格",
@@ -457,6 +458,43 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
             th,
             |s| s.zoom_to_pointer = !s.zoom_to_pointer,
         ))
+        .child(
+            row()
+                .key("settings-wheel-mode")
+                .role("button")
+                .focusable(true)
+                .label("滚轮行为")
+                .help("点击切换：滚动平移(Ctrl缩放/Shift左右) / 滚轮缩放(Shift左右/Alt上下) / 自动区分")
+                .w_full()
+                .h(line)
+                .px(5.)
+                .items_center()
+                .gap(10.)
+                .radius(7.)
+                .hover(th.paper())
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| s.cycle_wheel_mode())
+                .child(icon(&icons::HAND, 16.).color(th.accent()))
+                .child(
+                    text("滚轮行为")
+                        .font(TextStyle::new(13., 500.))
+                        .color(th.ink())
+                        .grow(1.),
+                )
+                .child(
+                    el().h(pill_h)
+                        .px(8.)
+                        .radius(6.)
+                        .fill(th.paper())
+                        .border(1., th.line())
+                        .center()
+                        .child(
+                            text(s.wheel_mode.label())
+                                .font(TextStyle::new(11.5, 560.))
+                                .color(th.accent()),
+                        ),
+                ),
+        )
         .child(toggle(
             "settings-mindmap-mode",
             "脑图模式",
@@ -543,7 +581,7 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
                         ),
                 ),
         )
-        .child(section("对齐与吸附", th))
+        .child(section("对齐与吸附", tight, th))
         .child(toggle(
             "settings-grid-snap",
             "吸附到网格",
@@ -586,7 +624,7 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
             th,
             |s| s.scene.snap.snap_ports = !s.scene.snap.snap_ports,
         ))
-        .child(section("保存", th))
+        .child(section("保存", tight, th))
         .child(toggle(
             "settings-auto-save",
             "自动保存",

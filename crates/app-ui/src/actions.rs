@@ -339,6 +339,10 @@ impl State {
         self.edit_enter_mode = self.edit_enter_mode.next();
     }
 
+    pub fn cycle_wheel_mode(&mut self) {
+        self.wheel_mode = self.wheel_mode.next();
+    }
+
     fn collect_mindmap_subtree(&self, roots: &[usize]) -> Vec<usize> {
         let forest = crate::mindmap::Forest::build(&self.scene.canvas);
         let edges = self.scene.canvas.edges();

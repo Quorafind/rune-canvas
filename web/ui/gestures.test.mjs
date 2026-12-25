@@ -270,7 +270,7 @@ test('滚轮、连续缩放与两指缩放锚点保持在屏幕原位置',()=>{
   const {s,fire}=scene()
   const anchor=point(320,180)
   const before=s.camera.world(anchor)
-  fire('wheel',320,180,{}, {deltaY:-110,deltaX:0,deltaMode:0})
+  fire('wheel',320,180,{}, {ctrlKey:true,deltaY:-110,deltaX:0,deltaMode:0})
   for(let t=0;t<90;t++){
     s.camera.tick(1/120)
     const p=s.camera.screen(before)
@@ -305,7 +305,7 @@ test('关闭指针缩放后，滚轮和两指捏合都固定视口中心',()=>{
     const pin=s.camera.screen(world)
     assert.ok(Math.hypot(pin.x-center.x,pin.y-center.y)<1e-6)
   }
-  fire('wheel',75,20,{},{deltaX:0,deltaY:-110,deltaMode:0})
+  fire('wheel',75,20,{},{ctrlKey:true,deltaX:0,deltaY:-110,deltaMode:0})
   for(let i=0;i<90;i++){s.camera.tick(1/120);check()}
   const before=s.camera.z
   assert.ok(before>1)

@@ -922,10 +922,32 @@ pub fn bind(view: El, state: &State) -> El {
                 return true;
             }
             s.input.last_click = None;
-            if e.touch || e.precise && !e.notch && !e.mods.ctrl || e.mods.shift {
-                // 触控板原生滚动已包含系统的惯性增量，避免重复叠加摩擦。
+            let zoom_mod = e.mods.ctrl || e.mods.cmd;
+            let do_zoom = if zoom_mod {
+                true
+            } else {
+                match s.wheel_mode {
+                    crate::state::WheelMode::Pan => false,
+                    crate::state::WheelMode::Zoom => !e.mods.shift && !e.mods.alt,
+                    crate::state::WheelMode::Auto => {
+                        !(e.touch || e.precise && !e.notch) && !e.mods.shift && !e.mods.alt
+                    }
+                }
+            };
+            if !do_zoom {
+                // 触控板原生滚动已包含系统的惯性增量，避免重复叠加摩擦；Shift+垂直滚轮映射为左右滚动。
+                let raw_dy = if e.dy.abs() < 1.0 {
+                    e.ticks.map_or(f64::from(e.dy), |t| f64::from(t) * 56.0)
+                } else {
+                    f64::from(e.dy)
+                };
+                let (dx, dy) = if e.mods.shift && e.dx == 0.0 {
+                    (raw_dy, 0.0)
+                } else {
+                    (f64::from(e.dx), raw_dy)
+                };
                 s.manual();
-                s.camera.pan_by(Point::new(e.dx.into(), e.dy.into()), 0.);
+                s.camera.pan_by(Point::new(dx, dy), 0.);
                 s.camera.end_pan();
             } else {
                 let delta = e

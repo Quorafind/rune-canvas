@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { installGestures } from '../web/ui/gestures.js'
 import { Camera } from '../web/ui/geometry.js'
-import { normalizePreferences } from '../web/preferences.js'
+import { defaults, normalizePreferences } from '../web/preferences.js'
 import { resolveCanvasKeydown, canTriggerShortcut } from '../web/input/keymap.js'
 import { detectMac, exactMods, formatShortcut, isMacContextClick, isMod } from '../web/input/modifiers.js'
 import { defineMorzSettings, loadMorzPreferences } from '../morz/settings.js'
@@ -381,4 +381,110 @@ test('Morz 设置键名对齐与旧键迁移、扩展字段 runeExpandedHeight �
   assert.equal(tip.children[0].textContent, '折叠子树')
   assert.equal(tip.children[1].textContent, '⌘+/')
   dispose()
+})
+
+test('滚轮默认上下平移、Ctrl 平稳缩放、Shift 左右滚动与卡片内边界锁定/短卡片透传', () => {
+  assert.equal(defaults.wheelMode, 'pan', '默认鼠标滚轮行为应为滚动平移（Ctrl 缩放 / Shift 左右）')
+
+  // 1) 默认 pan 模式：上下滚轮垂直平移、Shift 左右平移、Ctrl 平稳缩放不暴冲
+  const env = createGestureEnv({
+    nodes: [{ id: 'a', type: 'text', x: 100, y: 100, width: 220, height: 120, text: '卡片' }],
+  })
+  const y0 = env.s.camera.y
+  const x0 = env.s.camera.x
+  const z0 = env.s.camera.target
+  env.fire('wheel', 400, 400, { deltaX: 0, deltaY: 100, deltaMode: 0 })
+  assert.equal(env.s.camera.target, z0, '默认 pan 模式下上下滚轮不应缩放')
+  assert.equal(env.s.camera.y, y0 - 100, '默认上下滚轮应垂直平移画布')
+
+  env.fire('wheel', 400, 400, { deltaX: 0, deltaY: 80, deltaMode: 0, shiftKey: true })
+  assert.equal(env.s.camera.x, x0 - 80, 'Shift+垂直滚轮应左右平移画布')
+  assert.equal(env.s.camera.y, y0 - 100, 'Shift+滚轮不应改动垂直位置')
+
+  env.fire('wheel', 400, 400, { deltaX: 50, deltaY: 0, deltaMode: 0, shiftKey: true })
+  assert.equal(env.s.camera.x, x0 - 130, '浏览器已转换为 deltaX 的 Shift+滚轮也应平滑左右平移')
+
+  env.fire('wheel', 400, 400, { deltaX: 0, deltaY: -100, deltaMode: 0, ctrlKey: true })
+  assert.ok(
+    env.s.camera.target > z0 * 1.15 && env.s.camera.target < z0 * 1.35,
+    `Ctrl+鼠标滚轮一格缩放应平稳线性（实得 ${env.s.camera.target.toFixed(3)}），不应暴冲 2 倍以上`
+  )
+  for (let i = 0; i < 90; i++) env.s.camera.tick(1 / 60)
+
+  // 2) zoom 与 auto 模式：Alt+滚轮始终纵移、Shift+滚轮始终横移
+  env.s.preferences.wheelMode = 'auto'
+  const zAuto = env.s.camera.target
+  const yAuto = env.s.camera.y
+  env.fire('wheel', 400, 400, { deltaX: 0, deltaY: 100, deltaMode: 0, altKey: true })
+  assert.equal(env.s.camera.target, zAuto, 'auto 模式下 Alt+滚轮不应误触发缩放')
+  assert.equal(env.s.camera.y, yAuto - 100, 'auto 模式下 Alt+滚轮应支持垂直平移')
+
+  env.s.preferences.wheelMode = 'zoom'
+  const zZoom = env.s.camera.target
+  env.fire('wheel', 400, 400, { deltaX: 0, deltaY: -100, deltaMode: 0 })
+  assert.ok(env.s.camera.target > zZoom, 'zoom 模式下直接滚轮应缩放')
+
+  // 3) 卡片内部滚动边界锁定（contain）与无滚动条短卡片透传
+  const makeCardTarget = ({ selected = true, editing = false, scrollHeight = 120, clientHeight = 120, scrollTop = 0, scrollWidth = 200, clientWidth = 200, scrollLeft = 0 }) => {
+    const scroller = { scrollHeight, clientHeight, scrollTop, scrollWidth, clientWidth, scrollLeft }
+    const editorHost = {
+      dataset: editing ? { interactive: '' } : {},
+      closest: sel => (sel.includes('.rc-native-note') || sel.includes('.rc-note')) ? editorHost : (editing && sel.includes('[data-interactive]') ? editorHost : null),
+    }
+    const cardEl = {
+      classList: { contains: cls => cls === 'rc-selected' ? selected : false },
+      contains: el => el === editorHost || el === scroller || el === target,
+      querySelector: sel => sel.includes('.cm-scroller') ? scroller : null,
+    }
+    const target = {
+      dataset: {},
+      closest(sel) {
+        if (sel.includes('[data-interactive]')) return editing ? editorHost : null
+        if (sel.includes('.rc-node')) return cardEl
+        if (sel.includes('.cm-scroller') || sel.includes('.rc-note')) return scroller
+        return null
+      },
+    }
+    return { target, scroller }
+  }
+
+  // 3a) 编辑态短卡片（无滚动条）：上下滚轮和 Shift+滚轮直接透传给画布，不被吞掉
+  env.s.preferences.wheelMode = 'pan'
+  const shortCard = makeCardTarget({ selected: true, editing: true, scrollHeight: 120, clientHeight: 120 })
+  const yShort = env.s.camera.y
+  const xShort = env.s.camera.x
+  const rShortV = env.fire('wheel', 200, 150, { target: shortCard.target, deltaX: 0, deltaY: 90, deltaMode: 0 })
+  assert.equal(rShortV.prevented, true)
+  assert.equal(env.s.camera.y, yShort - 90, '编辑态无滚动条短卡片应允许滚轮上下平移画布')
+  env.fire('wheel', 200, 150, { target: shortCard.target, deltaX: 0, deltaY: 70, deltaMode: 0, shiftKey: true })
+  assert.equal(env.s.camera.x, xShort - 70, '编辑态无滚动条短卡片应允许 Shift+滚轮左右平移画布')
+
+  // 3b) 有纵向滚动条的长卡片：中间可原生滚，顶/底边界严格 contain 锁定不触发画布缩放或移动；Shift 横移与 Ctrl 缩放仍生效
+  env.s.preferences.wheelMode = 'zoom'
+  const longCard = makeCardTarget({ selected: true, editing: true, scrollHeight: 400, clientHeight: 120, scrollTop: 60 })
+  const zLong = env.s.camera.target
+  const yLong = env.s.camera.y
+  const xLong = env.s.camera.x
+  const rMid = env.fire('wheel', 200, 150, { target: longCard.target, deltaX: 0, deltaY: 80, deltaMode: 0 })
+  assert.equal(rMid.prevented, false, '长卡片中间位置滚轮应交给卡片自身原生滚动')
+  assert.equal(env.s.camera.target, zLong)
+
+  longCard.scroller.scrollTop = 0
+  const rTop = env.fire('wheel', 200, 150, { target: longCard.target, deltaX: 0, deltaY: -80, deltaMode: 0 })
+  assert.equal(rTop.prevented, true, '长卡片顶边界继续上滚应锁定边界')
+  assert.equal(env.s.camera.target, zLong, '长卡片顶边界继续上滚绝不能穿透误放大画布')
+  assert.equal(env.s.camera.y, yLong, '长卡片顶边界继续上滚绝不能穿透移动画布')
+
+  longCard.scroller.scrollTop = 280
+  const rBot = env.fire('wheel', 200, 150, { target: longCard.target, deltaX: 0, deltaY: 80, deltaMode: 0 })
+  assert.equal(rBot.prevented, true, '长卡片底边界继续下滚应锁定边界')
+  assert.equal(env.s.camera.target, zLong, '长卡片底边界继续下滚绝不能穿透误缩小画布')
+
+  env.fire('wheel', 200, 150, { target: longCard.target, deltaX: 0, deltaY: 60, deltaMode: 0, shiftKey: true })
+  assert.equal(env.s.camera.x, xLong - 60, '无横向滚动条的编辑态长卡片按 Shift+滚轮仍应左右平移画布')
+
+  env.fire('wheel', 200, 150, { target: longCard.target, deltaX: 0, deltaY: -100, deltaMode: 0, ctrlKey: true })
+  assert.ok(env.s.camera.target > zLong, '编辑态长卡片上方按 Ctrl+滚轮仍应优先缩放画布')
+
+  env.destroy()
 })

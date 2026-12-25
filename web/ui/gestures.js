@@ -1549,21 +1549,36 @@ export function installGestures(s, view, api, signal) {
   on('wheel',e=>{
     blankTap=null
     if(s.gesture)s.gesture.blank=false
-    if(e.target.closest('[data-interactive]'))return
-    if(!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey&&e.target.closest?.('.rc-node.rc-selected:not(.rc-card-folded)')){
-      const scroller=e.target.closest?.('.cm-scroller, .markdown-preview-view, .rc-note')
-      if(scroller&&scroller.scrollHeight>scroller.clientHeight+1){
-        const factor=e.deltaMode===1?16:e.deltaMode===2?s.h:1
-        const dy=e.deltaY*factor
+    const interactiveEl=e.target.closest?.('[data-interactive]')
+    const noteCard=e.target.closest?.('.rc-node:not(.rc-card-folded)')
+    const isNoteEditor=Boolean(
+      interactiveEl&&noteCard&&noteCard.contains?.(interactiveEl)&&
+      interactiveEl.closest?.('.rc-note, .rc-native-note, .rc-native-editing')
+    )
+    if(interactiveEl&&!isNoteEditor)return
+    const factor=e.deltaMode===1?16:e.deltaMode===2?s.h:1
+    const dx=e.deltaX*factor,dy=e.deltaY*factor
+    const zoomMod=Boolean(e.ctrlKey||e.metaKey)
+    if(!zoomMod&&!e.altKey&&noteCard&&(noteCard.classList?.contains?.('rc-selected')||isNoteEditor)){
+      const scroller=e.target.closest?.('.cm-scroller, .markdown-preview-view, .rc-note')||
+        noteCard.querySelector?.('.cm-scroller, .markdown-preview-view, .rc-note')
+      const horizontalIntent=Boolean(e.shiftKey||(Math.abs(dx)>Math.abs(dy)&&Math.abs(dx)>0))
+      if(horizontalIntent){
+        if(scroller&&scroller.scrollWidth>scroller.clientWidth+1){
+          const hDelta=dx||dy
+          if((hDelta>0&&scroller.scrollLeft+scroller.clientWidth<scroller.scrollWidth-0.5)||(hDelta<0&&scroller.scrollLeft>0.5))return
+          e.preventDefault()
+          return
+        }
+      }else if(dy!==0&&scroller&&scroller.scrollHeight>scroller.clientHeight+1){
         if((dy>0&&scroller.scrollTop+scroller.clientHeight<scroller.scrollHeight-0.5)||(dy<0&&scroller.scrollTop>0.5))return
+        e.preventDefault()
+        return
       }
     }
     e.preventDefault()
     if(s.gesture)return
-    const factor=e.deltaMode===1?16:e.deltaMode===2?s.h:1
-    const dx=e.deltaX*factor,dy=e.deltaY*factor
-    const mode=s.preferences?.wheelMode||'auto'
-    const zoomMod=Boolean(e.ctrlKey||e.metaKey)
+    const mode=s.preferences?.wheelMode||'pan'
     let doZoom=false
     if(zoomMod){
       doZoom=true
@@ -1572,13 +1587,14 @@ export function installGestures(s, view, api, signal) {
     }else if(mode==='zoom'){
       doZoom=!e.shiftKey&&!e.altKey
     }else{
-      doZoom=!e.shiftKey&&!dx&&Math.abs(dy)>=18
+      doZoom=!e.shiftKey&&!e.altKey&&!dx&&(e.deltaMode!==0||Math.abs(dy)>=40)
     }
     if(!doZoom) {
       cam.stop()
       cam.x-=e.shiftKey&&!dx?dy:dx;cam.y-=e.shiftKey&&!dx?0:dy
     } else {
-      const scale=Math.exp(clamp(-dy*(zoomMod?.012:.002),-.8,.8))
+      const pinch=zoomMod&&e.deltaMode===0&&Math.abs(dy)<40
+      const scale=Math.exp(clamp(-dy*(pinch?.01:.0022),-.55,.55))
       const point=screen(e)
       if(api.nestedWheel?.(point,scale))return
       cam.zoom(zoomAnchor(point),scale)

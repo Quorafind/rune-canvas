@@ -132,6 +132,32 @@ impl EditEnterMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WheelMode {
+    #[default]
+    Pan,
+    Zoom,
+    Auto,
+}
+
+impl WheelMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Pan => Self::Zoom,
+            Self::Zoom => Self::Auto,
+            Self::Auto => Self::Pan,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pan => "滚动平移",
+            Self::Zoom => "滚轮缩放",
+            Self::Auto => "自动区分",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DragAutoLink {
     pub target_idx: usize,
@@ -169,6 +195,7 @@ pub struct State {
     pub drag_duplicate: bool,
     pub marquee_ink_base: BTreeSet<usize>,
     pub edit_enter_mode: EditEnterMode,
+    pub wheel_mode: WheelMode,
     pub pending_wire: Option<PendingWire>,
     pub pending_region: Option<Rect>,
     pub embed_editor: Option<crate::embed_editor::Editor>,
@@ -336,6 +363,7 @@ impl State {
             drag_duplicate: false,
             marquee_ink_base: BTreeSet::new(),
             edit_enter_mode: EditEnterMode::Newline,
+            wheel_mode: WheelMode::Pan,
             pending_wire: None,
             pending_region: None,
             embed_editor: None,

@@ -162,12 +162,12 @@ fn child_document(file: &str) -> String {
 
 fn zoom_over(rt: &mut Runtime<State>, key: &str, dy: f32) {
     let (x, y) = rt.find(key).unwrap();
-    rt.wheel_event(
-        rune::WheelEvent::new(0., dy)
-            .at(x, y)
-            .precise(false)
-            .notch(true),
-    );
+    let mut ev = rune::WheelEvent::new(0., dy)
+        .at(x, y)
+        .precise(false)
+        .notch(true);
+    ev.mods = Mods::CTRL;
+    rt.wheel_event(ev);
     rt.frame(1. / 60.);
 }
 
@@ -1823,4 +1823,81 @@ fn desktop_modifiers_and_shortcuts_follow_unified_spec() {
         before_dup,
         "单次撤销应删除 Alt 拖拽复制出的副本"
     );
+}
+
+#[test]
+fn wheel_modes_pan_shift_horizontal_ctrl_zoom_and_quick_settings_toggle() {
+    let (_dir, mut rt) = ready();
+    rt.state.camera.stop();
+    assert_eq!(rt.state.wheel_mode, crate::state::WheelMode::Pan);
+
+    let o0 = rt.state.camera.offset();
+    let z0 = rt.state.camera.zoom();
+
+    // 1) 默认 Pan 模式：上下滚轮垂直平移，不缩放
+    rt.wheel_event(
+        rune::WheelEvent::new(0., -60.)
+            .at(400., 300.)
+            .precise(false)
+            .notch(true),
+    );
+    rt.frame(1. / 60.);
+    assert!((rt.state.camera.zoom() - z0).abs() < 1e-6);
+    assert!((rt.state.camera.offset().y - (o0.y - 60.)).abs() < 1e-4);
+
+    // 2) Shift + 垂直滚轮：左右水平平移，不改动 Y
+    let o1 = rt.state.camera.offset();
+    let mut shift_ev = rune::WheelEvent::new(0., -50.)
+        .at(400., 300.)
+        .precise(false)
+        .notch(true);
+    shift_ev.mods = Mods::SHIFT;
+    rt.wheel_event(shift_ev);
+    rt.frame(1. / 60.);
+    assert!((rt.state.camera.offset().x - (o1.x - 50.)).abs() < 1e-4);
+    assert!((rt.state.camera.offset().y - o1.y).abs() < 1e-4);
+
+    // 3) Ctrl + 滚轮：在 Pan 模式下缩放画布
+    let mut ctrl_ev = rune::WheelEvent::new(0., 120.)
+        .at(400., 300.)
+        .precise(false)
+        .notch(true);
+    ctrl_ev.mods = Mods::CTRL;
+    rt.wheel_event(ctrl_ev);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.state.camera.zoom() > z0 * 1.1);
+
+    // 4) 快捷设置切换为 Zoom 模式后：直接滚轮缩放，Alt+滚轮上下平移；恢复默认回到 Pan
+    click(&mut rt, "settings");
+    click(&mut rt, "settings-wheel-mode");
+    assert_eq!(rt.state.wheel_mode, crate::state::WheelMode::Zoom);
+    click(&mut rt, "settings-close");
+    let z1 = rt.state.camera.zoom();
+    let o2 = rt.state.camera.offset();
+    let mut alt_ev = rune::WheelEvent::new(0., 40.)
+        .at(400., 300.)
+        .precise(false)
+        .notch(true);
+    alt_ev.mods = Mods::ALT;
+    rt.wheel_event(alt_ev);
+    rt.frame(1. / 60.);
+    assert!((rt.state.camera.offset().y - (o2.y + 40.)).abs() < 1e-4);
+    assert!((rt.state.camera.zoom() - z1).abs() < 1e-6);
+
+    rt.wheel_event(
+        rune::WheelEvent::new(0., 120.)
+            .at(400., 300.)
+            .precise(false)
+            .notch(true),
+    );
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.state.camera.zoom() > z1 * 1.1);
+
+    click(&mut rt, "settings");
+    click(&mut rt, "settings-reset");
+    assert_eq!(rt.state.wheel_mode, crate::state::WheelMode::Pan);
 }

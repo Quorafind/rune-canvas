@@ -3,7 +3,7 @@ import { THEME_IDS } from './themes.js'
 
 export const defaults=Object.freeze({
   gridVisible:true,gridStyle:'dots',gridSnap:true,gridSize:20,smartGuides:true,snapObjects:true,
-  guideTolerance:6,snapPorts:true,zoomToPointer:true,wheelMode:'auto',
+  guideTolerance:6,snapPorts:true,zoomToPointer:true,wheelMode:'pan',
   saveMode:'manual',saveDelay:5,saveOnClose:true,newFormat:'canvas',openCanvasByDefault:false,
   newNoteLocation:'obsidian-default',newNoteFolder:'',newNoteSubfolder:'cards',
   gap:24,padding:24,columns:0,fit:true,order:'visual',deleteGroupContents:true,
@@ -33,7 +33,7 @@ export const PREFERENCE_RANGES=Object.freeze({
 
 export const PREFERENCE_CHOICES=Object.freeze({
   gridStyle:Object.freeze(['dots','lines','blueprint','cross','ruled']),
-  wheelMode:Object.freeze(['auto','zoom','pan']),
+  wheelMode:Object.freeze(['pan','zoom','auto']),
   saveMode:Object.freeze(['manual','idle','blur']),
   newFormat:Object.freeze(['canvas','excalidraw.md','excalidraw']),
   newNoteLocation:Object.freeze(['obsidian-default','canvas-folder','canvas-subfolder','custom-folder']),
