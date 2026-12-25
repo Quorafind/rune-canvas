@@ -505,12 +505,17 @@ pub fn note(s: &State, i: usize, w: f32, h: f32, z: f32) -> El {
     if let NodeKind::File { file, subpath } = &node.kind {
         top += 30.;
         let name = format!("{}{}", file, subpath.as_deref().unwrap_or_default());
+        let reserve_yaml = s.attachment(i).is_some_and(crate::storage::is_base) && w > 165. * z;
+        let mut header = row()
+            .h(30. * z)
+            .shrink_by(0.)
+            .gap(6. * z)
+            .items_center();
+        if reserve_yaml {
+            header = header.pr(54. * z);
+        }
         block = block.child(
-            row()
-                .h(30. * z)
-                .shrink_by(0.)
-                .gap(6. * z)
-                .items_center()
+            header
                 .child(icon(&icons::FILE, 14. * z).color(accent()))
                 .child(
                     text(name)

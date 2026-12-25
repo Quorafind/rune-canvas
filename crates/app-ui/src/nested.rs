@@ -29,6 +29,10 @@ use crate::{
 };
 
 const ENTER: f64 = 0.85;
+const ENTER_GAIN: f64 = 1.16;
+const PORTAL_HINT_COVER: f64 = 0.56;
+const PORTAL_HINT_GAIN: f64 = 1.03;
+const PORTAL_SESSION_TTL: f64 = 0.9;
 const RETURN: f64 = 0.70;
 const COOLDOWN: f64 = 0.28;
 const TRAVEL: f64 = 0.38;
@@ -126,11 +130,20 @@ impl Passage {
     }
 }
 
+#[derive(Clone, Debug)]
+struct PortalZoom {
+    node_id: String,
+    start_zoom: f64,
+    last_time: f64,
+    hint: bool,
+}
+
 #[derive(Default)]
 pub struct Nesting {
     passage: Option<Box<Passage>>,
     parents: Vec<Parent>,
     entry: Option<Entry>,
+    portal: Option<PortalZoom>,
     pub fit_zoom: f64,
     cooldown: f64,
     wake: Option<Waker>,
@@ -280,6 +293,25 @@ impl Nesting {
     pub fn cancel_entry(&mut self) {
         self.entry = None;
     }
+    pub fn portal_hint_for(&self, id: &str) -> bool {
+        self.portal
+            .as_ref()
+            .is_some_and(|p| p.hint && p.node_id == id)
+    }
+    pub fn clear_portal(&mut self) {
+        self.portal = None;
+    }
+    pub fn expire_portal(&mut self, now: f64) -> bool {
+        if self
+            .portal
+            .as_ref()
+            .is_some_and(|p| (now - p.last_time).abs() > PORTAL_SESSION_TTL)
+        {
+            self.portal = None;
+            return true;
+        }
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -357,6 +389,7 @@ impl Nesting {
     pub fn reset(&mut self) {
         self.parents.clear();
         self.entry = None;
+        self.portal = None;
         self.cooldown = 0.;
     }
 }
@@ -425,6 +458,7 @@ impl State {
         }
         self.finish_edit();
         self.camera.stop();
+        self.nesting.clear_portal();
         self.message = None;
         self.nesting.entry = Some(Entry {
             id: self.scene.canvas.nodes()[i].id.clone(),
@@ -585,6 +619,7 @@ impl State {
             slot.refresh();
         }
         self.nesting.cooldown = self.last_time + COOLDOWN;
+        self.nesting.clear_portal();
         if progress > 0. {
             self.nesting.passage = Some(Box::new(passage));
         }
@@ -611,13 +646,46 @@ impl State {
                 .scene
                 .hit_at(self.camera.screen_to_world(at), self.camera.zoom())
             && self.nested_file(i).is_some()
+            && !canvas_kit::fold::is_card_folded(&self.scene.canvas.nodes()[i])
         {
-            let r = self.scene.rect(i);
-            if (r.width / self.viewport.x).max(r.height / self.viewport.y) * target >= ENTER {
-                self.enter_nested(i);
+            let sr = self.screen_rect(i);
+            let (title_h, _, _) = content(
+                sr.width as f32,
+                sr.height as f32,
+                self.camera.zoom() as f32,
+            );
+            if at.y >= sr.y + f64::from(title_h) {
+                let node_id = self.scene.canvas.nodes()[i].id.clone();
+                let now = self.last_time;
+                let start_zoom = match self.nesting.portal.as_ref() {
+                    Some(prev)
+                        if prev.node_id == node_id
+                            && (now - prev.last_time).abs() <= PORTAL_SESSION_TTL =>
+                    {
+                        prev.start_zoom
+                    }
+                    _ => self.camera.zoom(),
+                };
+                let r = self.scene.rect(i);
+                let cover = (r.width / self.viewport.x).max(r.height / self.viewport.y) * target;
+                let gain = target / start_zoom.max(1e-6);
+                if cover >= ENTER && gain >= ENTER_GAIN {
+                    self.nesting.clear_portal();
+                    self.enter_nested(i);
+                    return;
+                }
+                self.nesting.portal = Some(PortalZoom {
+                    node_id,
+                    start_zoom,
+                    last_time: now,
+                    hint: cover >= PORTAL_HINT_COVER && gain >= PORTAL_HINT_GAIN,
+                });
+                self.zoom(at, factor);
                 return;
             }
-        } else if factor < 1.
+        }
+        self.nesting.clear_portal();
+        if factor < 1.
             && self.nesting.depth() > 0
             && target <= (self.nesting.fit_zoom * RETURN).max(Camera::MIN_ZOOM)
         {
@@ -2001,14 +2069,37 @@ pub fn card(s: &State, i: usize, file: &str, w: f32, h: f32, z: f32) -> El {
                 .color(muted()),
         );
     }
-    el().size(w, h)
+    let mut card_el = el()
+        .size(w, h)
         .fill(paper())
         .clip_soft(0.)
         .child(header.absolute(0., 0.))
         .child(
             body.absolute((w - pw) * 0.5, title + (h - title - ph) * 0.5)
                 .inert(),
-        )
+        );
+    if s.nesting.portal_hint_for(&s.scene.canvas.nodes()[i].id)
+        && w >= 140. * z
+        && h >= 80. * z
+    {
+        let pill_w = 128.0_f32.min((w - 16.).max(88.));
+        let pill_h = 26.0_f32;
+        card_el = card_el.child(
+            el().key(format!("nested-portal-hint-{i}"))
+                .absolute((w - pill_w) * 0.5, (h - pill_h - 10.).max(title + 4.))
+                .size(pill_w, pill_h)
+                .radius(9.)
+                .fill(accent())
+                .center()
+                .inert()
+                .child(
+                    text("继续放大进入 ↗")
+                        .font(TextStyle::new(12., 600.))
+                        .color(Color::WHITE),
+                ),
+        );
+    }
+    card_el
 }
 
 #[cfg(test)]

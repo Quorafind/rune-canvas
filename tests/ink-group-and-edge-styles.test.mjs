@@ -341,16 +341,16 @@ test('连线上直接双击原地编辑标签，并可切换曲线/直线/折线
   const stage = all().find(el => String(el.className || '').includes('rc-stage'))
   const findEdgeHit = () => all().find(el => el.dataset?.edge === 'e1' && el.className === 'rc-link-hit')
 
-  // 第 1 次点击选中连线（触发 wires 重建，销毁旧 path）
+  // 第 1 次点击选中连线（连线 SVG 池化原地更新样式，不销毁重建旧 path）
   const hit1 = findEdgeHit()
   assert.ok(hit1)
   stage.dispatch('pointerdown', { clientX: 280, clientY: 160, target: hit1, timeStamp: 1000 })
   stage.dispatch('pointerup', { clientX: 280, clientY: 160, target: hit1, timeStamp: 1020 })
   win.flush()
 
-  // 第 2 次快速点击新重建的 <path>（不派发原生 dblclick），直接打开原地标签编辑器
+  // 第 2 次快速点击同一复用 <path>（即使不派发原生 dblclick），也直接打开原地标签编辑器
   const hit2 = findEdgeHit()
-  assert.ok(hit2 && hit2 !== hit1, '重绘后应为新 <path> 元素')
+  assert.ok(hit2 && hit2 === hit1, '重绘后应持久复用同一 <path> 元素')
   stage.dispatch('pointerdown', { clientX: 280, clientY: 160, target: hit2, timeStamp: 1180 })
   stage.dispatch('pointerup', { clientX: 280, clientY: 160, target: hit2, timeStamp: 1200 })
   win.flush()

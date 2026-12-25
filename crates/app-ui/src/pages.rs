@@ -18,7 +18,7 @@ use rune::{Color, El, Image, ImageCache, SurfaceFit, TextStyle, Waker, el, text}
 const WORKERS: usize = 2;
 const CACHE_BYTES: usize = 192 * 1024 * 1024;
 const CACHE_PAGES: usize = 96;
-const SETTLE: Duration = Duration::from_millis(120);
+const SETTLE: Duration = Duration::from_millis(75);
 
 #[derive(Clone, Debug)]
 pub struct Request {

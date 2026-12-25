@@ -1,6 +1,8 @@
 import {append,svg,icon} from './chrome.js'
 import {detectMac,formatShortcut} from '../input/modifiers.js'
 import {anchor,curve,arrow,sides,contains,bounds,clamp,colorOf,gridStep,visualBounds,isDarkSurface} from './geometry.js'
+import {createSpatialIndex} from './spatial-index.js'
+import {delayCall,stopDelay} from '../timers.js'
 import {arrowPointsFromDir,buildEdgeGeometry,edgeDashArray,edgeWidthMultiplier,hasCustomEdgeStyle} from './edge-path.js'
 import {edgeStyleClasses} from '../edge-style-menu.js'
 import {createNote} from '../notes.js'
@@ -43,12 +45,60 @@ export function createView(root,s,host,core,actions) {
   const entries=new Map(), sourceRequests=new Map()
   const byId = new Map(), mediaEntries=new Map()
   const baseVersions=new Map(), dynamicRendered=new Map()
+  const wireEntries=new Map()
+  const nodeSpatial=createSpatialIndex(512)
   const surface=runeSurface(stage,s,{getCurve,resolve},actions.repaint)
   const lodHelpers={isShape,isMarkdown:markdown,specOf}
   let atlas,disabled=false,batch=null,layout,layoutNodes,layoutFolds,indexedNodes
   let syncCam=null,syncRune=false,syncPending=false
   let wireCam=null,wiresStale=false
+  let spatialNodes=null,spatialFolds=-1,spatialDrag=null,spatialValid=false
+  let portalHintId=null,portalHintTimer=null
   const videoPool=createVideoPool(doc)
+  const safeRemove=el=>{
+    if(!el)return
+    if(typeof el.remove==='function'){el.remove();return}
+    const list=el.parentNode?.children
+    if(list){
+      const idx=list.indexOf(el)
+      if(idx>=0)list.splice(idx,1)
+    }
+    el.parentNode=null
+  }
+  const safeInsertBefore=(parent,child,ref)=>{
+    if(!parent||!child||child===ref)return
+    if(typeof parent.insertBefore==='function'){parent.insertBefore(child,ref);return}
+    safeRemove(child)
+    parent.appendChild(child)
+  }
+  const safeRemoveAttr=(el,name)=>{
+    if(!el)return
+    if(typeof el.removeAttribute==='function')el.removeAttribute(name)
+    else if(el.attrs)delete el.attrs[name]
+  }
+  function clearWireEntries(){
+    for(const rec of wireEntries.values())safeRemove(rec.group)
+    wireEntries.clear()
+  }
+  function setNestedPortalHint(nodeId){
+    stopDelay(doc,portalHintTimer)
+    portalHintTimer=null
+    const nextId=nodeId&&entries.has(nodeId)?nodeId:null
+    if(portalHintId&&portalHintId!==nextId){
+      const prev=entries.get(portalHintId)
+      prev?.el?.classList?.remove?.('rc-sub-portal-arm')
+      prev?.embed?.setPortalHint?.(false)
+    }
+    portalHintId=nextId
+    if(!nextId)return
+    const cur=entries.get(nextId)
+    cur?.el?.classList?.add?.('rc-sub-portal-arm')
+    cur?.embed?.setPortalHint?.(true)
+    portalHintTimer=delayCall(doc,()=>{
+      portalHintTimer=null
+      setNestedPortalHint(null)
+    },650)
+  }
   function syncById(){
     if(indexedNodes===s.nodes)return
     indexedNodes=s.nodes
@@ -338,9 +388,13 @@ export function createView(root,s,host,core,actions) {
     return true
   }
   function reset() {
+    setNestedPortalHint(null)
     closeEdgeEditor(false)
     closeShapeEditor(false)
     clearBatch()
+    clearWireEntries()
+    nodeSpatial.clear()
+    spatialValid=false;spatialNodes=null;spatialDrag=null
     layout=layoutNodes=indexedNodes=undefined
     syncCam=wireCam=null;syncPending=wiresStale=false
     disabled=false
@@ -608,6 +662,9 @@ export function createView(root,s,host,core,actions) {
     el.hidden=s.hidden.has(node.id)
     placeNode(el,r)
     entry.el.classList.toggle('rc-selected',s.selected.has(node.id))
+    const editableCard=!group&&!isDrawing(node)&&!spec&&!isCanvas(node)&&!isBase(node)&&
+      !isShape(node)&&(node.type==='text'||(markdown(node)&&!node.subpath&&!host.readOnly))
+    el.classList.toggle('rc-editable-card',editableCard)
     el.classList.toggle('rc-node-neighbor',Boolean(s.connected?.neighbors?.has(node.id)))
     el.classList.toggle('rc-search-hit',Boolean(s.searchHits?.has(node.id)))
     el.classList.toggle('rc-search-current',s.searchCurrent?.kind==='node'&&s.searchCurrent.id===node.id)
@@ -786,6 +843,7 @@ export function createView(root,s,host,core,actions) {
     syncCam={x:s.camera.x,y:s.camera.y,z:s.camera.z,w:s.w,h:s.h}
     syncRune=runeActive
     syncPending=mountBudgetExceeded
+    if(!viewportOnly)spatialValid=false
     if(mountBudgetExceeded)actions.repaint?.(true)
   }
   function resolve(id) {
@@ -800,6 +858,190 @@ export function createView(root,s,host,core,actions) {
     const a=resolve(edge.fromNode), b=resolve(edge.toNode)
     if(!a||!b||a.id===b.id)return null
     return curve(s.display(a),s.display(b),a.id===edge.fromNode?edge.fromSide:null,b.id===edge.toNode?edge.toSide:null)
+  }
+  function resolveEdgeGeometry(edge,rec) {
+    const a=resolve(edge.fromNode), b=resolve(edge.toNode)
+    if(!a||!b||a.id===b.id)return null
+    const ra=s.display(a), rb=s.display(b)
+    const fromSide=a.id===edge.fromNode?edge.fromSide:null
+    const toSide=b.id===edge.toNode?edge.toSide:null
+    if(rec&&rec.edgeRef===edge&&rec.fromId===a.id&&rec.toId===b.id&&
+      rec.fromX===ra.x&&rec.fromY===ra.y&&rec.fromW===ra.width&&rec.fromH===ra.height&&
+      rec.toX===rb.x&&rec.toY===rb.y&&rec.toW===rb.width&&rec.toH===rb.height&&
+      rec.fromSide===fromSide&&rec.toSide===toSide&&rec.curve&&rec.geo){
+      return {curve:rec.curve,geo:rec.geo}
+    }
+    const c=curve(ra,rb,fromSide,toSide)
+    if(!c)return null
+    const geo=buildEdgeGeometry(c,edge)
+    if(rec){
+      rec.edgeRef=edge;rec.fromId=a.id;rec.toId=b.id
+      rec.fromX=ra.x;rec.fromY=ra.y;rec.fromW=ra.width;rec.fromH=ra.height
+      rec.toX=rb.x;rec.toY=rb.y;rec.toW=rb.width;rec.toH=rb.height
+      rec.fromSide=fromSide;rec.toSide=toSide
+      rec.curve=c;rec.geo=geo
+    }
+    return {curve:c,geo}
+  }
+  function syncPooledWire(rec,b,geo,edge,active=false,visual=true) {
+    const raw=edge.excalidraw
+    const native=hasCustomEdgeStyle(edge)
+    const d=geo.d
+    const mid=geo.mid
+    const connEdges=s.connected?.edges
+    const hasFocus=Boolean(connEdges&&connEdges.size>0)
+    const searchHitEdge=edge.id!=null&&s.searchCurrent?.kind==='edge'&&s.searchCurrent.id===edge.id
+    const focused=searchHitEdge||(hasFocus&&edge.id!=null&&connEdges.has(edge.id))
+    const dimmed=hasFocus&&!active&&!focused
+    const tint=(active||focused)?'var(--rc-accent, #22675e)':colorOf(edge.color,'var(--rc-dim, #899d99)',s.palette)
+    const scale=clamp(Math.sqrt(s.camera.z),.55,2)/s.camera.z
+    const width=raw&&Number.isFinite(raw.strokeWidth)?clamp(raw.strokeWidth,.5,24):null
+    const mult=edgeWidthMultiplier(geo.thickness)
+    const dash=edgeDashArray(geo.dash,scale)
+    const wireClass=focused?'rc-wire-focus':dimmed?'rc-wire-dim':''
+    const csmClasses=edgeStyleClasses(edge,s.edgeMenuConfig)
+    const groupCls=['rc-edge-group',...csmClasses,wireClass].filter(Boolean).join(' ')
+    const group=rec.group
+    if(rec.groupCls!==groupCls){
+      group.setAttribute('class',groupCls)
+      rec.groupCls=groupCls
+    }
+    if(rec.tint!==tint){
+      group.style?.setProperty?.('--canvas-color',tint)
+    }
+    const wantHit=edge.id!=null
+    const hitW=(s.touchMode?26:14)/s.camera.z
+    if(wantHit){
+      if(!rec.hit){
+        const hit=svg(doc,'path',{d,class:'rc-link-hit',fill:'none',stroke:'transparent','stroke-width':hitW})
+        hit.dataset.edge=edge.id
+        safeInsertBefore(group,hit,group.firstElementChild||null)
+        rec.hit=hit
+        rec.hitD=d;rec.hitW=hitW;rec.hitEdgeId=edge.id
+      }else{
+        if(rec.hitD!==d){rec.hit.setAttribute('d',d);rec.hitD=d}
+        if(rec.hitW!==hitW){rec.hit.setAttribute('stroke-width',String(hitW));rec.hitW=hitW}
+        if(rec.hitEdgeId!==edge.id){rec.hit.dataset.edge=edge.id;rec.hitEdgeId=edge.id}
+      }
+    }else if(rec.hit){
+      safeRemove(rec.hit)
+      rec.hit=null;rec.hitD=null;rec.hitW=null;rec.hitEdgeId=null
+    }
+    const showVisual=Boolean(visual||native||focused||csmClasses.length)
+    if(showVisual){
+      const strokeW=width?Math.max(width,scale*(active||focused?2.5:1.6)):scale*(active?2.8:focused?2.5:1.85)*mult
+      const linecap=geo.dash==='dashed'?'butt':'round'
+      const displayCls=['canvas-display-path',native?'rc-native-wire':'',focused?'rc-wire-focus':''].filter(Boolean).join(' ')
+      if(!rec.display){
+        const attrs={
+          d,stroke:tint,'stroke-width':strokeW,
+          fill:'none','stroke-linecap':linecap,'stroke-linejoin':'round',class:displayCls
+        }
+        if(dash)attrs['stroke-dasharray']=dash
+        const displayPath=svg(doc,'path',attrs)
+        displayPath.style?.setProperty?.('--rc-wire-stroke',tint)
+        displayPath.style?.setProperty?.('--rc-wire-width',strokeW+'px')
+        safeInsertBefore(group,displayPath,rec.startArrow||rec.endArrow||rec.labelGroup||null)
+        rec.display=displayPath
+        rec.dispD=d;rec.dispCls=displayCls;rec.dispStroke=tint;rec.dispW=strokeW;rec.dispCap=linecap;rec.dispDash=dash
+      }else{
+        const dp=rec.display
+        if(rec.dispD!==d){dp.setAttribute('d',d);rec.dispD=d}
+        if(rec.dispCls!==displayCls){dp.setAttribute('class',displayCls);rec.dispCls=displayCls}
+        if(rec.dispStroke!==tint){
+          dp.setAttribute('stroke',tint)
+          dp.style?.setProperty?.('--rc-wire-stroke',tint)
+          rec.dispStroke=tint
+        }
+        if(rec.dispW!==strokeW){
+          dp.setAttribute('stroke-width',String(strokeW))
+          dp.style?.setProperty?.('--rc-wire-width',strokeW+'px')
+          rec.dispW=strokeW
+        }
+        if(rec.dispCap!==linecap){dp.setAttribute('stroke-linecap',linecap);rec.dispCap=linecap}
+        if(rec.dispDash!==dash){
+          if(dash)dp.setAttribute('stroke-dasharray',dash)
+          else safeRemoveAttr(dp,'stroke-dasharray')
+          rec.dispDash=dash
+        }
+      }
+      const arrowSize=10*scale*Math.min(1.6,1+(mult-1)*0.28)
+      const wantStart=edge.fromEnd==='arrow'
+      if(wantStart){
+        const pts=arrowPointsFromDir(b.p,geo.startDir[0],geo.startDir[1],arrowSize)
+        if(!rec.startArrow){
+          const poly=svg(doc,'polygon',{points:pts,fill:tint})
+          safeInsertBefore(group,poly,rec.endArrow||rec.labelGroup||null)
+          rec.startArrow=poly;rec.startPts=pts;rec.startFill=tint
+        }else{
+          if(rec.startPts!==pts){rec.startArrow.setAttribute('points',pts);rec.startPts=pts}
+          if(rec.startFill!==tint){rec.startArrow.setAttribute('fill',tint);rec.startFill=tint}
+        }
+      }else if(rec.startArrow){
+        safeRemove(rec.startArrow);rec.startArrow=null;rec.startPts=null;rec.startFill=null
+      }
+      const wantEnd=edge.toEnd!=='none'
+      if(wantEnd){
+        const pts=arrowPointsFromDir(b.q,geo.endDir[0],geo.endDir[1],arrowSize)
+        if(!rec.endArrow){
+          const poly=svg(doc,'polygon',{points:pts,fill:tint})
+          safeInsertBefore(group,poly,rec.labelGroup||null)
+          rec.endArrow=poly;rec.endPts=pts;rec.endFill=tint
+        }else{
+          if(rec.endPts!==pts){rec.endArrow.setAttribute('points',pts);rec.endPts=pts}
+          if(rec.endFill!==tint){rec.endArrow.setAttribute('fill',tint);rec.endFill=tint}
+        }
+      }else if(rec.endArrow){
+        safeRemove(rec.endArrow);rec.endArrow=null;rec.endPts=null;rec.endFill=null
+      }
+    }else{
+      if(rec.display){safeRemove(rec.display);rec.display=null;rec.dispD=null;rec.dispCls=null;rec.dispStroke=null;rec.dispW=null;rec.dispCap=null;rec.dispDash=null}
+      if(rec.startArrow){safeRemove(rec.startArrow);rec.startArrow=null;rec.startPts=null;rec.startFill=null}
+      if(rec.endArrow){safeRemove(rec.endArrow);rec.endArrow=null;rec.endPts=null;rec.endFill=null}
+    }
+    const wantLabel=Boolean(edge.label&&s.editingEdge!==edge.id)
+    if(wantLabel){
+      const compact=s.preferences?.compactEdgeLabels&&!active&&!focused&&edge.label.length>14
+      const displayLabel=compact?edge.label.slice(0,12)+'…':edge.label
+      const w=18+Array.from(displayLabel).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)
+      const tf='translate('+mid.x+' '+mid.y+')'
+      const op=focused?.85:.45
+      if(!rec.labelGroup){
+        const g=svg(doc,'g',{transform:tf,'pointer-events':'all',cursor:'pointer'})
+        if(edge.id!=null)g.dataset.edge=edge.id
+        const rectEl=svg(doc,'rect',{x:-w/2,y:-11,width:w,height:22,rx:8,fill:'var(--rc-paper, #f6f7f4)',stroke:tint,'stroke-opacity':op})
+        const labelEl=svg(doc,'text',{'text-anchor':'middle',y:4,fill:tint,'font-size':12,'font-weight':600})
+        labelEl.textContent=displayLabel
+        g.append(rectEl,labelEl)
+        group.append(g)
+        rec.labelGroup=g;rec.labelRect=rectEl;rec.labelText=labelEl
+        rec.labelTf=tf;rec.labelStr=displayLabel;rec.labelW=w;rec.labelStroke=tint;rec.labelOp=op;rec.labelEdgeId=edge.id
+      }else{
+        if(rec.labelTf!==tf){rec.labelGroup.setAttribute('transform',tf);rec.labelTf=tf}
+        if(rec.labelEdgeId!==edge.id){
+          if(edge.id!=null)rec.labelGroup.dataset.edge=edge.id
+          else delete rec.labelGroup.dataset.edge
+          rec.labelEdgeId=edge.id
+        }
+        if(rec.labelW!==w){
+          rec.labelRect.setAttribute('x',String(-w/2))
+          rec.labelRect.setAttribute('width',String(w))
+          rec.labelW=w
+        }
+        if(rec.labelStroke!==tint){
+          rec.labelRect.setAttribute('stroke',tint)
+          rec.labelText.setAttribute('fill',tint)
+          rec.labelStroke=tint
+        }
+        if(rec.labelOp!==op){rec.labelRect.setAttribute('stroke-opacity',String(op));rec.labelOp=op}
+        if(rec.labelStr!==displayLabel){rec.labelText.textContent=displayLabel;rec.labelStr=displayLabel}
+      }
+    }else if(rec.labelGroup){
+      safeRemove(rec.labelGroup)
+      rec.labelGroup=rec.labelRect=rec.labelText=null
+      rec.labelTf=rec.labelStr=rec.labelW=rec.labelStroke=rec.labelOp=rec.labelEdgeId=null
+    }
+    rec.tint=tint
   }
   function drawWire(layer,b,edge,active=false,visual=true) {
     const raw=edge.excalidraw
@@ -984,7 +1226,7 @@ export function createView(root,s,host,core,actions) {
     layer.append(group)
   }
   function drawEdges(full=true,moving=false) {
-    const lines=doc.createDocumentFragment(), controls=doc.createDocumentFragment()
+    const controls=doc.createDocumentFragment()
     const unit=1/s.camera.z
     const g=s.gesture
     const runeActive=Boolean(surface?.active?.())
@@ -994,10 +1236,18 @@ export function createView(root,s,host,core,actions) {
     const detaching=g?.kind==='move'&&g.moved?g.detachEdges:null
     const replacing=g?.kind==='move'&&g.moved&&g.autoLink?.replaceEdgeIds?.size?g.autoLink.replaceEdgeIds:null
     if(!skipWires){
-      for(const edge of s.edges){
+      const allKeys=new Set()
+      const visibleKeys=new Set()
+      const ordered=[]
+      for(let idx=0;idx<s.edges.length;idx++){
+        const edge=s.edges[idx]
+        const key=edge.id??('__idx_'+idx)
+        allKeys.add(key)
         if(edge===g?.edge&&g.moved)continue
-        const b=getCurve(edge)
-        if(!b)continue
+        const existing=wireEntries.get(key)
+        const resolved=resolveEdgeGeometry(edge,existing)
+        if(!resolved)continue
+        const {curve:b,geo}=resolved
         const selected=edge.id===s.edge
         if(!selected&&!edgeInViewport(b,s.camera,s.w,s.h))continue
         const willCut=Boolean(detaching?.has(edge.id)||replacing?.has(edge.id))
@@ -1008,11 +1258,28 @@ export function createView(root,s,host,core,actions) {
           }))
           continue
         }
-        drawWire(lines,b,edge,selected,!runeActive)
+        let rec=existing
+        if(!rec){
+          rec={key,group:svg(doc,'g',{})}
+          wireEntries.set(key,rec)
+          resolveEdgeGeometry(edge,rec)
+        }
+        syncPooledWire(rec,b,geo,edge,selected,!runeActive)
+        visibleKeys.add(key)
+        ordered.push(rec.group)
         if(selected){
           knob(controls,b.p,edge.fromNode,b.start,false,edge,'from')
           knob(controls,b.q,edge.toNode,b.end,false,edge,'to')
         }
+      }
+      for(const [key,rec] of wireEntries){
+        if(!visibleKeys.has(key))safeRemove(rec.group)
+        if(!allKeys.has(key))wireEntries.delete(key)
+      }
+      let cursor=wires.firstElementChild
+      for(const group of ordered){
+        if(group!==cursor)safeInsertBefore(wires,group,cursor)
+        else cursor=cursor.nextElementSibling
       }
       wireCam={x:s.camera.x,y:s.camera.y,z:s.camera.z,w:s.w,h:s.h}
       wiresStale=false
@@ -1298,11 +1565,11 @@ export function createView(root,s,host,core,actions) {
       }
     }
     if(g?.guides&&s.preferences?.smartGuides!==false)drawGuides(controls,g.guides,unit)
-    if(!skipWires)wires.replaceChildren(lines)
     if(g?.kind==='wire'&&g.moved)g.wiresDrawn=true
     floating.replaceChildren(controls)
   }
   let previousX,previousY,previousGrid,previousGridStyle,gridOn,hadOverlay=false,lastHovered=null
+  let previousBgApplied=false,lastBgSize='',lastBgPos=''
   const mediaUpdates=[]
   function camera(moving) {
     const {x,y,z}=s.camera
@@ -1313,37 +1580,54 @@ export function createView(root,s,host,core,actions) {
       stage.classList.toggle('rc-zoom-far',z<.45)
       if(s.active!=null)entries.get(s.active)?.note?.onZoom?.(z)
     }
-    const step=gridStep(s.preferences,z)
     const enabled=s.preferences?.gridVisible!==false
     const gridStyle=s.preferences?.gridStyle||'dots'
     const styleChanged=gridStyle!==previousGridStyle
     if(styleChanged)stage.dataset.gridStyle=gridStyle
     if(gridOn!==enabled)stage.style.backgroundImage=enabled?'':'none'
-    if(step!==previousGrid||styleChanged){
-      if(gridStyle==='blueprint'){
-        const major=step*5
-        stage.style.backgroundSize=`${major}px ${major}px, ${major}px ${major}px, ${step}px ${step}px, ${step}px ${step}px`
-      }else{
-        stage.style.backgroundSize=step+'px '+step+'px'
+    if(!enabled){
+      previousBgApplied=false
+    }else{
+      const step=gridStep(s.preferences,z)
+      if(!previousBgApplied||step!==previousGrid||styleChanged){
+        const sizeStr=gridStyle==='blueprint'
+          ? `${step*5}px ${step*5}px, ${step*5}px ${step*5}px, ${step}px ${step}px, ${step}px ${step}px`
+          : step+'px '+step+'px'
+        if(sizeStr!==lastBgSize){
+          stage.style.backgroundSize=sizeStr
+          lastBgSize=sizeStr
+        }
       }
-    }
-    if(moved||step!==previousGrid||styleChanged){
-      const centered=gridStyle==='dots'||gridStyle==='cross'
-      const ox=centered?(x-step*.5):x
-      const oy=centered?(y-step*.5):y
-      stage.style.backgroundPosition=ox+'px '+oy+'px'
+      if(!previousBgApplied||moved||step!==previousGrid||styleChanged){
+        const centered=gridStyle==='dots'||gridStyle==='cross'
+        const ox=centered?(x-step*.5):x
+        const oy=centered?(y-step*.5):y
+        const posStr=ox+'px '+oy+'px'
+        if(posStr!==lastBgPos){
+          stage.style.backgroundPosition=posStr
+          lastBgPos=posStr
+        }
+      }
+      previousGrid=step
+      previousBgApplied=true
     }
     if(edgeEditor)placeEdgeEditor()
     if(shapeEditor)placeShapeEditor()
-    previousX=x;previousY=y;previousGrid=step;previousGridStyle=gridStyle;gridOn=enabled
+    previousX=x;previousY=y;previousGridStyle=gridStyle;gridOn=enabled
     mediaUpdates.length=0
     let videoCount=0
+    const targetZ=Math.max(z,Number.isFinite(s.camera.target)?s.camera.target:z)
+    const hostZ=Number.isFinite(s.hostZoom)&&s.hostZoom>0?s.hostZoom:1
     for(const [id,e] of mediaEntries){
       const n=s.display(byId.get(id))
       const r=visualBounds(n)
       const visible=!e.el.hidden && r.x*z+x<s.w && r.y*z+y<s.h &&
         (r.x+r.width)*z+x>=0 && (r.y+r.height)*z+y>=0
-      if(e.embed){e.embed.update(visible,Math.max(n.width,n.height)*z);continue}
+      if(e.embed){
+        const maxDim=Math.max(n.width,n.height)
+        e.embed.update(visible,maxDim*z*hostZ,maxDim*targetZ*hostZ,z*hostZ,moving)
+        continue
+      }
       if(visible && e.kind==='video')videoCount++
       const update=e.update??={}
       if(e.kind!=='video'&&update.visible===visible)continue
@@ -1357,25 +1641,51 @@ export function createView(root,s,host,core,actions) {
     }
     mediaUpdates.length=0
   }
+  function syncSpatial() {
+    const drag=s.gesture?.geometry??null
+    if(spatialValid&&!drag&&spatialNodes===s.nodes&&spatialFolds===s.foldVersion&&spatialDrag===null)return
+    nodeSpatial.build(s.nodes,n=>(s.hidden.has(n.id)?null:visualBounds(s.display(n))))
+    spatialNodes=s.nodes
+    spatialFolds=s.foldVersion
+    spatialDrag=drag
+    spatialValid=!drag
+  }
   function hit(p,preferNodes=false) {
+    syncSpatial()
+    const shapePad=(s.touchMode?14:6)/Math.max(1e-4,s.camera.z)
+    let found=null
     let group
-    for(let i=s.nodes.length-1;i>=0;i--){
-      const n=s.nodes[i]
-      if(s.hidden.has(n.id))continue
-      if(!specOf(n)&&isShape(n)?hitShape(n,p,(s.touchMode?14:6)/s.camera.z):contains(s.display(n),p)){
-        if(preferNodes&&n.type==='group')group??=n
-        else return n
+    nodeSpatial.queryPoint(p.x,p.y,shapePad,idx=>{
+      const n=s.nodes[idx]
+      if(!n||s.hidden.has(n.id))return false
+      const matched=!specOf(n)&&isShape(n)?hitShape(n,p,shapePad):contains(s.display(n),p)
+      if(!matched)return false
+      if(preferNodes&&n.type==='group'){
+        group??=n
+        return false
       }
-    }
-    return group
+      found=n
+      return true
+    })
+    return found||group
   }
   function cursor() {
+    const totalSelected=(s.selected?.size||0)+(s.selectedInk?.size||0)+(s.edge!=null?1:0)
+    const movingObj=(s.gesture?.kind==='move'||s.gesture?.kind==='touch-node')&&Boolean(s.gesture.moved)
+    const copyingObj=movingObj&&Boolean(s.gesture.duplicating)
+    const soleEditable=totalSelected===1&&s.selected.size===1&&
+      s.tool==='select'&&!s.space&&!s.locked&&!s.colorBrush&&
+      s.active==null&&s.editingShape==null&&!movingObj&&!s.modHeld
     stage.classList.toggle('rc-hand',s.space||s.tool==='hand')
     stage.classList.toggle('rc-panning',s.gesture?.kind==='pan')
     stage.classList.toggle('rc-drawing',!['select','hand'].includes(s.tool))
     stage.classList.toggle('rc-extracting',s.gesture?.kind==='extract')
     stage.classList.toggle('rc-alt-extract',Boolean(s.altHover&&!s.altHover.copy&&s.gesture?.kind!=='extract'))
     stage.classList.toggle('rc-alt-copy',Boolean(s.altHover?.copy&&s.gesture?.kind!=='extract'))
+    stage.classList.toggle('rc-multi-selected',totalSelected>1)
+    stage.classList.toggle('rc-sole-select',soleEditable)
+    stage.classList.toggle('rc-dragging',movingObj&&!copyingObj)
+    stage.classList.toggle('rc-copy-dragging',copyingObj)
   }
   function draw(full=true,animating=false) {
     const shifted=previousX!==undefined&&(s.camera.x!==previousX||s.camera.y!==previousY||lastScale!==s.camera.z)
@@ -1393,7 +1703,6 @@ export function createView(root,s,host,core,actions) {
         arrange(true)
       }
     }
-    if(shifted&&!animating&&!s.gesture)actions.repaint?.(false)
     stage.classList.toggle('rc-navigating',moving)
     camera(moving)
     surface?.draw(full)
@@ -1402,25 +1711,47 @@ export function createView(root,s,host,core,actions) {
       cameraNeedsSync(wireCam,s.camera,s.w,s.h,viewportMargins(s.w,s.h))
     const hasOverlay=Boolean(s.polyline||s.pendingWire||s.pendingRegion||s.altHover||s.gesture?.dropTarget||s.gesture?.autoLink||s.gesture?.detachEdges?.size||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract'||s.gesture?.kind==='region-box')
     const hoverChanged=s.hovered!==lastHovered
-    // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏、连线端点或叠加层显隐变化时重建 SVG。
+    // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏、连线端点或叠加层显隐变化时增量同步 SVG。
     if(full||hasOverlay||hadOverlay||hoverChanged||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
        (s.edges.length||s.selected.size||s.selectedInk.size||s.hovered!=null||s.gesture?.guides))){
       drawEdges(full,moving)
       hadOverlay=hasOverlay
       lastHovered=s.hovered??null
     }
+    if(shifted&&!animating&&!s.gesture&&(wiresStale||syncPending||Boolean(atlas)||mediaEntries.size>0)){
+      actions.repaint?.(false)
+    }
     lastScale=s.camera.z
     cursor()
   }
   return {stage,world,ink,reset,draw,edit,editEdgeLabel,editShapeText,blur,resolve,hit,getCurve,cursor,
-    upstreamBasesOf,notifyBaseData,refreshNotes,
+    upstreamBasesOf,notifyBaseData,refreshNotes,setNestedPortalHint,
+    hasDirtyNested(){
+      for(const entry of entries.values()){
+        if(entry.embed?.studio?.isDirty?.())return true
+      }
+      return false
+    },
+    async saveDirtyNested(){
+      for(const entry of entries.values()){
+        const childStudio=entry.embed?.studio
+        if(!childStudio?.isDirty?.())continue
+        childStudio.flushEdit?.()
+        const ok=typeof childStudio.saveAll==='function'
+          ? await childStudio.saveAll()
+          : await childStudio.save?.()
+        entry.embed?.syncDirtyBadge?.()
+        if(!ok)return false
+      }
+      return true
+    },
     getDynamicText:id=>dynamicRendered.get(id)??null,
     refreshDynamicCard(id){
       syncById()
       const entry=entries.get(id), node=byId.get(id)
       if(entry?.note&&node)syncDynamicNote(entry,node,true)
     },
-    destroy(){surface?.destroy();reset();videoPool.destroy()},
+    destroy(){setNestedPortalHint(null);surface?.destroy();reset();videoPool.destroy()},
     enter(id){
       let entry=entries.get(id)
       if(!entry){

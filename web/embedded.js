@@ -70,7 +70,7 @@ export function createEmbed(parent,host) {
         status.title=status.textContent
       }
     }
-    timer=delayCall(doc, render, immediate?0:140)
+    timer=delayCall(doc, render, immediate?0:75)
   }
   return {
     set(next){
@@ -82,9 +82,10 @@ export function createEmbed(parent,host) {
       requested=0
       ++token;controller?.abort();stopDelay(doc, timer)
     },
-    update(visible,side){
+    update(visible,side,targetSide=side){
       if(!visible||dead||!spec)return
-      const px=side*(doc.defaultView.devicePixelRatio||1)
+      const effectiveSide=Math.max(side,Number.isFinite(targetSide)?targetSide:side)
+      const px=effectiveSide*(doc.defaultView.devicePixelRatio||1)
       const size=spec.type==='pdf'?[384,768,1280,1920,2560,4096].find(n=>n>=px)||4096:1
       if(!requested)queue(size,true)
       else if(size!==requested&&(size>requested||px<requested*.44))queue(size,false)

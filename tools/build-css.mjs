@@ -15,6 +15,7 @@ const CSS_MODULES = [
   'layers',
   'backlinks',
   'nested',
+  'minimap',
   'context-menu',
   'tooltips',
   'rune',

@@ -731,9 +731,14 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
     }
   });
 
-  // 非编辑态允许点击任务复选框、链接、折叠箭头、复制按钮与原生滚动条；其余点击交由画布处理选择、拖动与单击进入编辑。
+  const inMultiSelectedCard = () => Boolean(
+    hostEl.closest?.(".rc-stage.rc-multi-selected") &&
+    hostEl.closest?.(".rc-node.rc-selected")
+  );
+
+  // 非编辑态允许点击任务复选框、链接、折叠箭头、复制按钮与原生滚动条；多选态下优先交由画布整组拖动。
   hostEl.addEventListener("pointerdown", (event) => {
-    if (editing || disposed) return;
+    if (editing || disposed || inMultiSelectedCard()) return;
     if ((!readOnly && event.target?.closest?.(INTERACTIVE_SELECTOR)) || isScrollbarHit(event)) {
       event.stopPropagation();
     }
@@ -742,7 +747,7 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
   // 非编辑态拦截落入 CM6 正文的 mousedown，避免拖动卡片时触发 CM6 内部鼠标拉选文本或抢焦（画布手势均基于 pointer 事件）。
   hostEl.addEventListener("mousedown", (event) => {
     if (editing || disposed) return;
-    if ((!readOnly && event.target?.closest?.(INTERACTIVE_SELECTOR)) || isScrollbarHit(event)) return;
+    if (!inMultiSelectedCard() && ((!readOnly && event.target?.closest?.(INTERACTIVE_SELECTOR)) || isScrollbarHit(event))) return;
     if (widget?.editMode?.cm?.contentDOM?.contains?.(event.target) || widget?.editorEl?.contains?.(event.target)) {
       event.preventDefault();
       event.stopPropagation();

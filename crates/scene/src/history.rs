@@ -391,6 +391,7 @@ impl Scene {
             return false;
         }
         edit.flip(self);
+        self.invalidate_spatial();
         self.record(edit);
         true
     }
@@ -441,6 +442,7 @@ impl Scene {
             return false;
         };
         change.flip(self);
+        self.invalidate_spatial();
         self.future.push_back(change);
         true
     }
@@ -453,6 +455,7 @@ impl Scene {
             return false;
         };
         change.flip(self);
+        self.invalidate_spatial();
         self.history.push_back(change);
         true
     }

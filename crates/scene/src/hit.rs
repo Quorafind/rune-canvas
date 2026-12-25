@@ -16,8 +16,20 @@ impl Scene {
         if !at.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
             return None;
         }
-        self.canvas
-            .nodes()
+        let nodes = self.canvas.nodes();
+        if nodes.len() >= 24 && !matches!(self.action(), Some(crate::Action::Transform(_))) {
+            self.ensure_spatial();
+            let mut cache = self.spatial.borrow_mut();
+            let pad = 5.0 / zoom + cache.max_extra_pad;
+            let mut scratch = std::mem::take(&mut cache.scratch);
+            cache.grid.query_point(at.x, at.y, pad, &mut scratch);
+            let found = scratch.iter().copied().find(|&i| {
+                !self.hidden(i) && contains(&nodes[i], self.rect(i), at, zoom)
+            });
+            cache.scratch = scratch;
+            return found;
+        }
+        nodes
             .iter()
             .enumerate()
             .rev()
@@ -40,6 +52,19 @@ fn kind(node: &Node) -> Option<&str> {
 
 pub(super) fn linear(node: &Node) -> bool {
     matches!(kind(node), Some("line" | "arrow"))
+}
+
+pub(crate) fn extra_hit_pad(node: &Node) -> f64 {
+    if !linear(node) {
+        return 0.0;
+    }
+    node.extra
+        .get("excalidraw")
+        .and_then(|raw| raw["strokeWidth"].as_f64())
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0)
+        .clamp(0.0, 512.0)
+        * 0.5
 }
 
 fn angle(node: &Node) -> f64 {

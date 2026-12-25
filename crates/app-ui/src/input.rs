@@ -872,7 +872,11 @@ impl State {
 }
 
 pub fn bind(view: El, state: &State) -> El {
-    let cursor = if state.input.pan.is_some() || state.scene.dragging() || state.extracting.is_some() {
+    let cursor = if state.input.pan.is_some()
+        || state.scene.dragging()
+        || state.ink.moving_strokes()
+        || state.extracting.is_some()
+    {
         Cursor::Grabbing
     } else if state.alt_hover.is_some() {
         Cursor::Pointer

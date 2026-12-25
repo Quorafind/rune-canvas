@@ -372,6 +372,10 @@
 .rc-studio.rc-studio .rc-native-note:not(.rc-native-editing) :is(.task-list-item-checkbox,.task-list-label,.cm-hmd-internal-link,.cm-link,.cm-url,a.internal-link,a.external-link,.cm-fold-indicator,.collapse-indicator,.copy-code-button) {
   cursor:pointer;
 }
+.rc-studio.rc-studio .rc-stage.rc-multi-selected .rc-node.rc-selected .rc-native-note:not(.rc-native-editing) :is(.task-list-item-checkbox,.task-list-label,.cm-hmd-internal-link,.cm-link,.cm-url,a.internal-link,a.external-link,.cm-fold-indicator,.collapse-indicator,.copy-code-button),
+.rc-studio .rc-stage.rc-multi-selected .rc-node.rc-selected .rc-note:not([contenteditable]) .rc-md-box {
+  cursor:inherit;
+}
 .rc-studio.rc-studio .rc-native-note .markdown-preview-view.is-readable-line-width .markdown-preview-sizer,
 .rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6.is-readable-line-width .cm-sizer,
 .rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-sizer,

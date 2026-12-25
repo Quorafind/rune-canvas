@@ -1,0 +1,73 @@
+.rc-studio .rc-minimap {
+  bottom:80px;
+  right:22px;
+  z-index:5;
+  display:block;
+  width:184px;
+  height:124px;
+  padding:6px;
+  border-radius:14px;
+  overflow:hidden;
+  user-select:none;
+  -webkit-user-select:none;
+  touch-action:none;
+}
+.rc-studio .rc-minimap-stage {
+  position:relative;
+  width:100%;
+  height:100%;
+  border-radius:9px;
+  overflow:hidden;
+  background:color-mix(in srgb,var(--rc-paper,#f6f7f4) 76%,var(--rc-card,white));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--rc-line,#dadfdb) 65%,transparent);
+  cursor:pointer;
+}
+.rc-studio .rc-minimap.rc-minimap-dragging .rc-minimap-stage {
+  cursor:grabbing;
+}
+.rc-studio .rc-minimap-canvas {
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  display:block;
+  pointer-events:none;
+}
+.rc-studio .rc-minimap-viewport {
+  position:absolute;
+  left:0;
+  top:0;
+  transform-origin:0 0;
+  border-radius:4px;
+  border:1.5px solid var(--rc-accent,#22675e);
+  background:color-mix(in srgb,var(--rc-accent,#22675e) 14%,transparent);
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--rc-card,white) 55%,transparent);
+  pointer-events:none;
+}
+.theme-dark .rc-studio .rc-minimap-stage,
+.rc-studio.theme-dark .rc-minimap-stage,
+.rc-studio[data-theme=dark] .rc-minimap-stage {
+  background:color-mix(in srgb,var(--rc-paper,#1a1f1e) 82%,var(--rc-card,#232928));
+}
+@container (max-width:960px) {
+  .rc-studio .rc-minimap {
+    bottom:132px;
+    right:14px;
+    width:156px;
+    height:106px;
+  }
+}
+@container (max-width:590px) {
+  .rc-studio .rc-minimap {
+    bottom:calc(116px + env(safe-area-inset-bottom, 0px));
+    right:10px;
+    width:138px;
+    height:94px;
+    padding:5px;
+  }
+}
+@container (max-width:380px) {
+  .rc-studio .rc-minimap {
+    display:none;
+  }
+}

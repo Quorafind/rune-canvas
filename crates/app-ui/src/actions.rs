@@ -54,6 +54,7 @@ pub enum Action {
     GroupSelection,
     GroupFrame,
     Fit,
+    Minimap,
     Copy,
     Cut,
     Paste,
@@ -1058,7 +1059,7 @@ impl State {
         if self.dragging() {
             self.cancel_drag();
         }
-        if !matches!(action, Save | SaveQuit | Fit | Pin) {
+        if !matches!(action, Save | SaveQuit | Fit | Pin | Minimap) {
             self.finish_edit();
         }
         let (a, b) = match action {
@@ -1146,6 +1147,11 @@ impl State {
             }
             Palette => {
                 self.palette_open = !self.palette_open;
+                return;
+            }
+            Minimap => {
+                self.minimap_visible = !self.minimap_visible;
+                self.minimap_drag = None;
                 return;
             }
             Link => {

@@ -531,6 +531,11 @@ export function createNote(parent, initial, { core, onChange, onBlur, shouldEnte
     const { type } = event;
     const box = event.target.closest?.('.rc-md-box');
     if (!editing && !box) return;
+    if (!editing && box &&
+      root.closest?.('.rc-stage.rc-multi-selected') &&
+      root.closest?.('.rc-node.rc-selected')) {
+      return;
+    }
     event.stopPropagation();
     if (box && type === 'mousedown') event.preventDefault();
     if (box && type === 'click') void toggle(box);

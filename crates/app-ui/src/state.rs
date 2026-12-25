@@ -175,6 +175,14 @@ pub struct DragLinkState {
     pub auto_link: Option<DragAutoLink>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct MinimapDrag {
+    pub offset: Point,
+    pub scale: f64,
+    pub ox: f64,
+    pub oy: f64,
+}
+
 #[derive(Clone)]
 pub struct PendingWire {
     pub from_id: String,
@@ -233,6 +241,8 @@ pub struct State {
     pub(crate) history_store: HistoryStore,
     pub grid_visible: bool,
     pub zoom_to_pointer: bool,
+    pub minimap_visible: bool,
+    pub minimap_drag: Option<MinimapDrag>,
     pub default_theme: crate::themes::ThemeId,
     grid_theme_dot: u32,
     pub auto_save: bool,
@@ -401,10 +411,12 @@ impl State {
             history_store: HistoryStore::default(),
             grid_visible: true,
             zoom_to_pointer: true,
+            minimap_visible: true,
+            minimap_drag: None,
             default_theme: crate::themes::ThemeId::Default,
             grid_theme_dot: crate::themes::ThemeId::Default.colors().dot,
-            auto_save: false,
-            auto_save_delay: 5,
+            auto_save: true,
+            auto_save_delay: 2,
             auto_save_mark: AutoSaveMark::Idle,
             auto_save_paused: false,
             auto_saving: false,
@@ -1693,6 +1705,7 @@ impl State {
         let mut update = self.poll_io(tx);
         update |= self.poll_entry(now, tx);
         update |= self.poll_backlinks();
+        update |= self.nesting.expire_portal(now);
         if self.auto_save
             && self.dirty
             && self.path.is_some()
@@ -1704,7 +1717,8 @@ impl State {
             && !self.audio.active()
             && self.imports.is_empty()
             && self.landing.is_none()
-            && self.editing.index.is_none()
+            && self.editing_edge.is_none()
+            && self.editing_shape.is_none()
         {
             let delay = self.auto_save_delay.clamp(2, 120) as f64;
             match self.auto_save_mark {

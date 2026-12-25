@@ -54,7 +54,9 @@ impl State {
             }
             if let Some(spec) = exchange::embed(node) {
                 let r = self.screen_rect(i);
-                let target = (r.width.max(r.height) * scale as f64).ceil() as u32;
+                let zoom_ratio =
+                    (self.camera.target_zoom() / self.camera.zoom().max(1e-6)).max(1.0);
+                let target = (r.width.max(r.height) * zoom_ratio * scale as f64).ceil() as u32;
                 submit(
                     key(&node.id),
                     spec,

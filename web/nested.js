@@ -20,27 +20,44 @@ export function nestingFrames(card,root,width,height){
 }
 
 // 保持同一套编辑器实例。退出时把它放回卡片，父画布没有重新装载或重新 fit。
-export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,deactivate,error}) {
+export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,deactivate,error,onDirtyChange}) {
   const doc=body.ownerDocument
   const title=append(body,'rc-sub-title')
   title.append(icon(doc,'group',16))
   append(title,'',node.file.split('/').pop(),'span')
+  const dirtyDot=append(title,'rc-sub-dirty',null,'i')
+  dirtyDot.hidden=true
+  dirtyDot.title='子画布有未保存更改'
+  dirtyDot.setAttribute('aria-label','子画布有未保存更改')
   const go=append(title,'rc-sub-enter','进入 ↗','button')
   go.type='button'
   go.setAttribute('aria-label','进入子画布')
   go.dataset.interactive=''
   const preview=append(body,'rc-sub-preview')
   const status=append(preview,'rc-file-message','正在读取画布…')
+  const portalHint=append(preview,'rc-sub-portal-hint','继续放大进入 ↗')
+  portalHint.hidden=true
   const ctl=new doc.defaultView.AbortController()
   const {signal}=ctl
-  let loading,child,session,mount,expanded=false,problem,transition
+  let loading,child,session,mount,expanded=false,problem,transition,lastDirty=false
+  function syncDirtyBadge(){
+    const next=Boolean(child?.isDirty?.())
+    dirtyDot.hidden=!next
+    if(next!==lastDirty){
+      lastDirty=next
+      onDirtyChange?.(next)
+    }
+  }
+  function setPortalHint(armed){
+    const on=Boolean(armed&&!expanded&&!problem&&child)
+    portalHint.hidden=!on
+    portalHint.dataset.armed=String(on)
+  }
   function scale(){
-    if(!mount||expanded||!preview.clientWidth||!preview.clientHeight)return
-    const {clientWidth:w,clientHeight:h}=preview
-    const z=Math.min(1,w/880,h/560)
-    mount.style.width=w/z+'px'
-    mount.style.height=h/z+'px'
-    mount.style.transform='scale('+z+')'
+    if(!mount||expanded)return
+    mount.style.removeProperty?.('width')
+    mount.style.removeProperty?.('height')
+    mount.style.removeProperty?.('transform')
   }
   const observer=new doc.defaultView.ResizeObserver(scale)
   observer.observe(preview)
@@ -54,9 +71,11 @@ export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,d
     body.classList.remove('rc-sub-away')
     mount.inert=true
     mount.classList.remove('rc-sub-open')
+    child.setPreviewMode?.(true)
     moveTo(preview)
     scale()
-    child.refit()
+    child.refit(false)
+    syncDirtyBadge()
     deactivate(card)
   }
   function stop(){
@@ -128,10 +147,12 @@ export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,d
   }
   function leave(){
     if(!expanded)return false
-    if(child.isDirty()||child.isRecording()||child.isBusy()){
-      child.notify('请先结束操作并保存子画布，再返回上一级')
+    child.flushEdit?.()
+    if(child.isRecording()||child.isBusy()){
+      child.notify('请先结束当前操作，再返回上一级')
       return false
     }
+    syncDirtyBadge()
     if(transition){
       if(transition.open){
         transition.open=false
@@ -153,6 +174,7 @@ export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,d
       scale()
       child=build(mount,session,leave,[...ancestors,session.identity])
       status.remove()
+      syncDirtyBadge()
     }catch(e){
       if(signal.aborted)return
       mount?.remove()
@@ -170,6 +192,7 @@ export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,d
     if(signal.aborted||expanded)return
     if(!child){if(problem)error(problem);return}
     if(!activate(card))return
+    setPortalHint(false)
     const frames=geometry()
     expanded=true
     body.classList.add('rc-sub-away')
@@ -178,6 +201,8 @@ export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,d
     mount.style.removeProperty?.('height')
     mount.style.removeProperty?.('transform')
     mount.inert=false
+    child.setPreviewMode?.(false)
+    child.setHostZoom?.(1)
     moveTo(root)
     child.refit(true)
     animate(true,frames)
@@ -235,11 +260,19 @@ export function nestedCard(body,node,{host,depth,root,ancestors,build,activate,d
   }
   const card={
     enter,leave,hitAtClient,projectDrop,acceptInjected,removeExtracted,restoreExtracted,
+    setPortalHint,syncDirtyBadge,
     get studio(){return child},
-    update(visible){if(visible&&!loading)loading=load()},
+    update(visible,_side,_targetSide,hostZoom){
+      if(visible&&!loading)loading=load()
+      if(visible&&!expanded&&child){
+        if(Number.isFinite(hostZoom)&&hostZoom>0)child.setHostZoom?.(hostZoom)
+        syncDirtyBadge()
+      }
+    },
     updatePreferences(values){child?.updatePreferences(values)},
     refreshTheme(){child?.refreshTheme?.()},
     destroy(){
+      setPortalHint(false)
       stop()
       ctl.abort()
       observer.disconnect()

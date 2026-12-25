@@ -330,13 +330,13 @@ export class Camera {
   tick(dt) {
     const active = this.vx || this.vy || this.speed || this.target !== this.z
     if (!active) return false
-    const rate = 28, p = Math.log(this.z/this.target)
+    const rate = 32, p = Math.log(this.z/this.target)
     const decay = Math.exp(-rate*dt)
     const impulse = this.speed+rate*p
     if (this.speed || p) {
       this.speed = (this.speed - rate*impulse*dt)*decay
       const y = (p + impulse*dt)*decay
-      if (Math.abs(y) < 1e-5 && Math.abs(this.speed) < .001) {
+      if (Math.abs(y) < 4e-4 && Math.abs(this.speed) < .012) {
         this.speed = 0; this.snap(this.target)
       } else this.snap(clamp(this.target*Math.exp(y), .015625,64))
     }

@@ -344,8 +344,9 @@ impl Distance {
 fn reset(s: &mut State) {
     s.grid_visible = true;
     s.zoom_to_pointer = true;
-    s.auto_save = false;
-    s.auto_save_delay = 5;
+    s.minimap_visible = true;
+    s.auto_save = true;
+    s.auto_save_delay = 2;
     s.edit_enter_mode = crate::state::EditEnterMode::Newline;
     s.wheel_mode = crate::state::WheelMode::Pan;
     s.mindmap = Default::default();

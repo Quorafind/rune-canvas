@@ -62,6 +62,7 @@ export function mount(root,rawHost,core,navigation={}) {
   root.tabIndex=-1
   root.replaceChildren()
   const s=createStudioState(root,host)
+  s.hostZoom=1
   const past=[],future=[]
   let dirty=false,revision=0,savedRevision=0,sequence=0,docGeneration=0,clipboard=null
   let clipboardCopyId=null,copiedText=''
@@ -71,8 +72,8 @@ export function mount(root,rawHost,core,navigation={}) {
   let restored=false,composing=false
   let saveError=null,activeSavePromise=null,assetVersion=0
   let closeQuickLink=null,autoResizeTimer=null,connKey='',pendingLink=null,importWire=null,pendingRegionBox=null,importRegion=null
-  const {depth=0,ancestors=[],leave,inline=false}=navigation
-  let expanded=null,returnScale=0,enteredAt=0,assetDirty=false
+  const {depth=0,ancestors=[],leave,inline=false,preview=false}=navigation
+  let expanded=null,returnScale=0,enteredAt=0,assetDirty=false,previewMode=Boolean(preview),nestedZoomSession=null
   if(inline)root.classList.add('rc-inline-view')
   if(host.openNested)host.onNestedAssetChanged(()=>{assetDirty=dirty=true;assetVersion++;notify()})
   function syncTheme() {
@@ -118,9 +119,13 @@ export function mount(root,rawHost,core,navigation={}) {
   }
   function child(body,node){
     return nestedCard(body,node,{host,root,depth,ancestors,error,
+      onDirtyChange(){
+        chromeUpdate()
+        if(view.hasDirtyNested?.())host.onChange?.(serialize(),drafts())
+      },
       build(el,session,back,chain){
         session.host.preferences={...s.preferences,saveMode:'manual'}
-        const instance=mount(el,session.host,core,{depth:depth+1,ancestors:chain,leave:back,inline})
+        const instance=mount(el,session.host,core,{depth:depth+1,ancestors:chain,leave:back,inline,preview:true})
         instance.load(session.board,session.title,session.format)
         return instance
       },
@@ -133,23 +138,58 @@ export function mount(root,rawHost,core,navigation={}) {
         expanded=null
         host.onNestedChange?.(false)
         enteredAt=win.performance.now()
-        view.stage.focus({preventScroll:true});repaint()
+        view.stage.focus({preventScroll:true});chromeUpdate();repaint()
       }
     })
   }
   function nestedWheel(point,factor){
     if(inline||expanded||s.locked||!factor)return false
-    if(enteredAt&&win.performance.now()-enteredAt<280)return true
-    if(factor<1&&leave&&s.camera.target*factor<returnScale*.70){
-      leave();return true
+    const now=win.performance?.now?.()??Date.now()
+    if(enteredAt&&now-enteredAt<280)return true
+    if(factor<1){
+      nestedZoomSession=null
+      view.setNestedPortalHint?.(null)
+      if(leave&&s.camera.target*factor<returnScale*.72){
+        return Boolean(leave())
+      }
+      return false
     }
     if(factor<=1)return false
-    const node=view.hit(s.camera.world(point))
-    if(!isCanvas(node))return false
-    const ratio=Math.max(node.width/s.w,node.height/s.h)
-    if(s.camera.target*factor*ratio<.85)return false
-    void view.enter(node.id)
-    return true
+    const worldPt=s.camera.world(point)
+    const node=view.hit(worldPt,true)
+    if(!isCanvas(node)||node.runeFolded){
+      nestedZoomSession=null
+      view.setNestedPortalHint?.(null)
+      return false
+    }
+    const r=s.display(node)
+    const headerWorldH=Math.min(38/Math.max(1e-4,s.camera.z),r.height*.25)
+    if(worldPt.y-r.y<headerWorldH){
+      nestedZoomSession=null
+      view.setNestedPortalHint?.(null)
+      return false
+    }
+    if(!nestedZoomSession||nestedZoomSession.id!==node.id||now-nestedZoomSession.time>900){
+      nestedZoomSession={id:node.id,baseZ:s.camera.z,time:now}
+    }else{
+      nestedZoomSession.time=now
+    }
+    const nextZ=s.camera.target*factor
+    const ratio=Math.max(r.width/Math.max(1,s.w),r.height/Math.max(1,s.h))
+    const cover=nextZ*ratio
+    const gain=nextZ/Math.max(1e-6,nestedZoomSession.baseZ)
+    if(cover>=.88&&gain>=1.16){
+      nestedZoomSession=null
+      view.setNestedPortalHint?.(null)
+      void view.enter(node.id)
+      return true
+    }
+    if(cover>=.56){
+      view.setNestedPortalHint?.(node.id)
+    }else{
+      view.setNestedPortalHint?.(null)
+    }
+    return false
   }
   const historyHooks = host.history ? {
     onOpen(){ void refreshHistory(true) },
@@ -1006,7 +1046,7 @@ export function mount(root,rawHost,core,navigation={}) {
     view.draw(full,moving)
     if(full)chromeUpdate()
     else ui.zoom(s.camera.z)
-    ui.place(s,view)
+    ui.place(s,view,full)
     full=false
     if(moving)repaint(false)
   }
@@ -1071,7 +1111,7 @@ export function mount(root,rawHost,core,navigation={}) {
       ...s.strokes.filter(st=>!st.hidden&&!s.hiddenInk.has(st.id)).map(view.ink.bounds),
     ])
     s.camera.fit(box,s.w,s.h)
-    if(inline&&box){
+    if((inline||previewMode)&&box){
       const scale=Math.max(.015625,Math.min((s.w-28)/Math.max(1,box.width),(s.h-24)/Math.max(1,box.height),1))
       s.camera.zoom(viewportCenter(),scale/s.camera.target,true)
     }
@@ -1723,16 +1763,22 @@ export function mount(root,rawHost,core,navigation={}) {
       }
     }
     view.blur()
+    if(view.hasDirtyNested?.()){
+      const nestedOk=await view.saveDirtyNested?.()
+      if(!nestedOk)return false
+    }
     if(dirty){
       const ok=await save()
       if(!ok)return false
     }
-    return !dirty && !expanded?.studio?.isDirty?.()
+    return !dirty && !expanded?.studio?.isDirty?.() && !view.hasDirtyNested?.()
   }
   function load(board,title=host.title||'未命名',format='canvas',draft={},unsaved=false){
     host.ai?.cancel?.()
     clearPendingWire()
     clearPendingRegion()
+    nestedZoomSession=null
+    view.setNestedPortalHint?.(null)
     s.altHover=null
     s.hovered=null
     hideContextMenu()
@@ -1761,12 +1807,14 @@ export function mount(root,rawHost,core,navigation={}) {
     fit()
     view.draw()
     chromeUpdate()
+    ui.place(s,view,true)
   }
   function canAutoSave(){return !restored&&!expanded&&!composing&&!s.locked&&!loading&&!s.saving&&!s.gesture&&!s.polyline&&!recorder&&!signal.aborted}
   async function save(format=s.format,as=format!==s.format,automatic=false,options={}){
     if(signal.aborted)return false
+    const hasNestedDirty=Boolean(!as&&view.hasDirtyNested?.())
     if(automatic){
-      if(!dirty||!canAutoSave())return false
+      if((!dirty&&!hasNestedDirty)||!canAutoSave())return false
     } else {
       gestures.finishPolyline?.()
       if(s.saving){ui.notice('正在保存中，请稍候…');return false}
@@ -1776,6 +1824,14 @@ export function mount(root,rawHost,core,navigation={}) {
       if(s.gesture)gestures.cancel()
     }
     if(!automatic)view.blur()
+    if(hasNestedDirty){
+      const nestedOk=await view.saveDirtyNested?.()
+      if(!nestedOk||signal.aborted)return false
+      if(!dirty){
+        chromeUpdate()
+        return true
+      }
+    }
     editGroup=null
     const mark=revision,markAsset=assetVersion,token=docGeneration
     const files=drafts(), board=serialize()
@@ -1912,7 +1968,32 @@ export function mount(root,rawHost,core,navigation={}) {
     try{
       if(name==='save-status'){
         if(saveError)await showSaveErrorDialog()
-        else if(dirty)await save()
+        else if(dirty||view.hasDirtyNested?.())await saveAll()
+        return
+      }
+      if(name==='minimap'){
+        const next=s.preferences?.minimapVisible===false
+        overrides.minimapVisible=next
+        updatePreferences({...defaults,minimapVisible:next})
+        chromeUpdate()
+        return
+      }
+      if(name==='minimap-pan'){
+        if(value&&Number.isFinite(value.x)&&Number.isFinite(value.y)){
+          shouldFit=false
+          s.camera.stop()
+          s.camera.x=s.w/2-value.x*s.camera.z
+          s.camera.y=s.h/2-value.y*s.camera.z
+          repaint(false)
+        }
+        return
+      }
+      if(name==='minimap-zoom'){
+        if(Number.isFinite(value)&&value>0){
+          shouldFit=false
+          s.camera.zoom(viewportCenter(),value)
+          repaint(false)
+        }
         return
       }
       if(name==='layers'){
@@ -2055,6 +2136,10 @@ export function mount(root,rawHost,core,navigation={}) {
         case 'package':
           if(s.saving){ui.notice('正在保存中，请稍候…');break}
           if(recorder){reportSaveError('当前正在录音，请先停止录音后再导出 ZIP');break}
+          if(view.hasDirtyNested?.()){
+            if(!(await view.saveDirtyNested?.())||signal.aborted)break
+            chromeUpdate()
+          }
           if(host.package){
             ui.notice('正在打包 ZIP…')
             await host.package(serialize(),s.format,drafts())
@@ -2824,8 +2909,18 @@ export function mount(root,rawHost,core,navigation={}) {
       },180)
     },
     leaveChild:()=>Boolean(expanded?.leave?.()),
-    isDirty:()=>dirty||!!expanded?.studio.isDirty(),isRecording:()=>!!recorder||!!expanded?.studio.isRecording(),
+    isDirty:()=>dirty||!!expanded?.studio.isDirty()||Boolean(view.hasDirtyNested?.()),isRecording:()=>!!recorder||!!expanded?.studio.isRecording(),
     activeChild:()=>!!expanded,isBusy:()=>s.saving||s.locked||!!s.gesture||!!s.polyline||!!expanded,notify:error,
+    setPreviewMode(on){previewMode=Boolean(on)},
+    setHostZoom(z){
+      const next=Number.isFinite(z)&&z>0?z:1
+      const prev=Number.isFinite(s.hostZoom)&&s.hostZoom>0?s.hostZoom:1
+      const ratio=next/prev
+      if(ratio>1.15||ratio<.85){
+        s.hostZoom=next
+        repaint(false)
+      }
+    },
     refit(active=false){
       resize();fit()
       // 调整视口和重绘在同一次布局内完成，避免浏览器先展示重置尺寸后的空帧。

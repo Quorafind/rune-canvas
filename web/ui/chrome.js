@@ -5,6 +5,7 @@ import { attachPlacement } from './placement.js'
 import { canArrange, createArrangement } from './arrange.js'
 import { quickSettings } from './quick-settings.js'
 import { historyPanel } from './history-panel.js'
+import { createMinimap } from './minimap.js'
 import { DEFAULT_CSM_EDGE_CONFIG, edgeAttrValue } from '../edge-style-menu.js'
 
 const glyphs = {
@@ -81,6 +82,7 @@ const glyphs = {
   backlinks:'M10 14L14 10 M8 12L6 14A4 4 0 0 0 12 18L14 16 M16 12L18 10A4 4 0 0 0 10 6L8 8',
   'eye-off':'M3 3L21 21 M10.6 10.6A2.5 2.5 0 0 0 13.4 13.4 M9.4 6.3A10.7 10.7 0 0 1 12 6C18.5 6 22 12 22 12A18 18 0 0 1 18.7 15.8 M6.6 8.3A17.7 17.7 0 0 0 2 12S5.5 18 12 18A10.4 10.4 0 0 0 15.3 17.4',
   sparkles:'M12 3L13.9 8.1L19 10L13.9 11.9L12 17L10.1 11.9L5 10L10.1 8.1Z M19 15L19.8 17.2L22 18L19.8 18.8L19 21L18.2 18.8L16 18L18.2 17.2Z M5 3L5.6 4.4L7 5L5.6 5.6L5 7L4.4 5.6L3 5L4.4 4.4Z',
+  minimap:'M3 6.5L8.8 4L15.2 6.5L21 4V17.5L15.2 20L8.8 17.5L3 20Z M8.8 4V17.5 M15.2 6.5V20',
   more:'M5 12h.5 M12 12h.5 M19 12h.5',
 }
 
@@ -117,7 +119,7 @@ const labels = {
   search:'搜索画布 · Ctrl+F','color-brush':'连续刷色模式（单击或框选统一着色）',
   'card-fold':'折叠 / 展开卡片','fit-content':'贴合内容尺寸',
   undo:'撤销 · Ctrl+Z',redo:'重做 · Ctrl+Shift+Z',help:'操作指南 · ?',save:'保存 · Ctrl+S',palette:'颜色和笔触 · C',
-  plus:'放大 · +',minus:'缩小 · -',fit:'适合窗口 · F',one:'回到 100% · 0',import:'插入附件 · Ctrl+I',pin:'切换置顶',record:'录音',
+  plus:'放大 · +',minus:'缩小 · -',fit:'适合窗口 · F',one:'回到 100% · 0',minimap:'收起小地图',import:'插入附件 · Ctrl+I',pin:'切换置顶',record:'录音',
   new:'新建画布 · Ctrl+N',open:'打开画布 · Ctrl+O',link:'添加链接 · Ctrl+K',menu:'文档菜单',history:'历史记录',settings:'画布设置',duplicate:'复制所选 · Ctrl+D',delete:'删除所选 · Delete',
   edit:'编辑 · F2','drag-out':'拖出到编辑器或文件树（按住拖动，Shift 移动）',front:'置于顶层',back:'置于底层',start:'切换起点箭头',end:'切换终点箭头',
   'edge-shape-curve':'连线形状：曲线','edge-shape-straight':'连线形状：直线','edge-shape-elbow':'连线形状：折线','edge-shape-wavy':'连线形状：波浪线',
@@ -282,7 +284,14 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   strip(tools, dockKeys)
 
   const zoom = panel('zoom','rc-glass')
-  strip(zoom,['minus','one','plus','|','fit'])
+  strip(zoom,['minimap','|','minus','one','plus','|','fit'])
+  const minimapBtn = refs.get('minimap')
+  minimapBtn?.setAttribute('aria-pressed','true')
+  minimapBtn?.setAttribute('aria-expanded','true')
+  const minimap = createMinimap(root, {
+    onNavigate: pt => dispatch('minimap-pan', pt),
+    onZoom: factor => dispatch('minimap-zoom', factor),
+  })
   const count = panel('count')
 
   // 5) 选中对象悬浮操作栏（按功能大类以竖线分区，同类次级操作悬浮在上方弹出独立小横条）
@@ -614,7 +623,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     close(){toggle('');historyBtn?.focus?.({preventScroll:true})},
   }) : null
   const obstacles = [
-    docbar,modeSwitch,mmBar,brushBanner,admin,historyIsland,count,tools,zoom,
+    docbar,modeSwitch,mmBar,brushBanner,admin,historyIsland,count,tools,zoom,minimap.element,
     colors,shapesPanel,connectorsPanel,brushPop,csmPop,tips,notice,quick.element,
     ...extraObstacles,
   ]
@@ -888,6 +897,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
         if (key === 'color-brush') dispatch('color-brush')
         else dispatch('color',key==='color-reset'?null:key.slice(6))
       }
+      else if(key==='minimap') dispatch('minimap')
       else if(key==='drag-out') { /* 按住拖动通过 pointerdown 发起宿主拖拽 */ }
       else if(key==='choice-color'){ paletteAnchor=b; dispatch('palette') }
       else if(key==='ai-menu'){ dispatch('ai-menu', b) }
@@ -923,11 +933,12 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       aiBannerDetail.textContent = state.detail || ''
       aiBannerDetail.hidden = !state.detail
     },
-    place(s,view){
+    place(s,view,full=false){
       current=s
       arrangement.track(s)
       positionOpenFlyout()
       placement.place(s,view)
+      minimap.place(s,view,full)
     },
     get opened(){return open},
     update(s) {
@@ -968,6 +979,20 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       pressed('search', Boolean(s.searchOpen))
       pressed('layers', Boolean(s.layersOpen))
       layersBtn.setAttribute('aria-expanded', String(Boolean(s.layersOpen)))
+      const minimapOn = s.preferences?.minimapVisible !== false
+      if (minimap.isOpen() !== minimapOn) {
+        minimap.setOpen(minimapOn)
+        placement.invalidate()
+      }
+      pressed('minimap', minimapOn)
+      if (minimapBtn) {
+        minimapBtn.setAttribute('aria-expanded', String(minimapOn))
+        const mmTip = minimapOn ? '收起小地图' : '展开小地图'
+        if (minimapBtn.title !== mmTip) {
+          minimapBtn.title = mmTip
+          minimapBtn.setAttribute('aria-label', mmTip)
+        }
+      }
       pressed('backlinks', Boolean(s.backlinksOpen))
       backlinksBtn.setAttribute('aria-expanded', String(Boolean(s.backlinksOpen)))
       const layersTip = s.hiddenCount > 0
@@ -1123,7 +1148,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
         notice.classList.remove('rc-notice-error')
       }, isError ? 9000 : 3800)
     },
-    destroy(){stopDelay(doc, timer);placement.destroy();quick.destroy();historyUi?.destroy();current=null}
+    destroy(){stopDelay(doc, timer);minimap.destroy();placement.destroy();quick.destroy();historyUi?.destroy();current=null}
   }
 }
 

@@ -202,6 +202,7 @@ pub(super) fn position(s: &State, w: f32, h: f32, ui: Layout, count: usize) -> O
                 90.,
             )
         }),
+        super::minimap::bounds(s, w, h, ui),
         target.ports[0],
         target.ports[1],
     ];

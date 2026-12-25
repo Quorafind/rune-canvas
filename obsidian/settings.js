@@ -18,7 +18,7 @@ const sections = [
       "excalidraw.md": "Excalidraw Markdown (.excalidraw.md)",
       excalidraw: "Excalidraw JSON (.excalidraw)",
     }],
-    ["saveMode", "保存方式", "默认手动保存。未命名的画布、恢复的草稿、存在冲突或正在录音的画布不会自动写入。", {
+    ["saveMode", "保存方式", "默认停止编辑 2 秒后自动保存。未命名的画布、恢复的草稿、存在冲突或正在录音的画布不会自动写入。", {
       manual: "手动保存", idle: "停止编辑后自动保存", blur: "离开画布时自动保存",
     }],
     ["saveDelay", "自动保存等待时间", "停止编辑后等待 2 至 120 秒再保存。", [2, 120]],

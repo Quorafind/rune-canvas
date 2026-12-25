@@ -129,7 +129,9 @@ test("现代设置搜索与旧版渲染提供同样的控件，显示时不写�
 test("只有空闲保存启用等待时间，切换选项只写入变动字段", async () => {
   const { control, writes } = create();
   const mode = control("保存方式"), delay = control("自动保存等待时间");
-  assert.equal(mode.value, "manual");
+  assert.equal(mode.value, "idle");
+  assert.equal(delay.disabled, false);
+  await mode.change("manual");
   assert.equal(delay.disabled, true);
   await mode.change("idle");
   assert.equal(delay.disabled, false);
@@ -143,6 +145,7 @@ test("只有空闲保存启用等待时间，切换选项只写入变动字段",
   await control("关闭画布时自动保存").change(false);
   await control("默认用 Rune Canvas 打开 .canvas 文件").change(true);
   assert.deepEqual(writes, [
+    { saveMode: "manual" },
     { saveMode: "idle" },
     { saveMode: "blur" },
     { gridVisible: false },
@@ -176,7 +179,7 @@ test("数字字段按共享边界取整，清空或无效输入不会改动已�
 
 test("快速调整后恢复默认值按顺序执行，保留草稿保护与非设置字段", async () => {
   const { control, writes, plugin } = create({ gridSnap: false, gap: 300, confirmDiscard: true, other: "keep" });
-  const first = control("保存方式").change("idle");
+  const first = control("保存方式").change("manual");
   const second = control("自动调整组框").change(false);
   const reset = control("画布默认设置").click();
   await Promise.all([first, second, reset]);
@@ -184,16 +187,18 @@ test("快速调整后恢复默认值按顺序执行，保留草稿保护与非�
   assert.equal(Object.hasOwn(writes[2], "confirmDiscard"), false);
   assert.deepEqual(plugin.preferences, { ...defaults, confirmDiscard: true, other: "keep" });
   assert.equal(control("对象间距").value, "24");
-  assert.equal(control("自动保存等待时间").disabled, true);
+  assert.equal(control("保存方式").value, "idle");
+  assert.equal(control("自动保存等待时间").value, "2");
+  assert.equal(control("自动保存等待时间").disabled, false);
 });
 
 test("保存失败给出反馈并恢复原值，后续操作仍可保存", async () => {
   const { control, plugin, writes } = create();
   const save = plugin.updatePreferences;
   plugin.updatePreferences = async () => { throw new Error("拒绝写入"); };
-  await control("保存方式").change("idle");
+  await control("保存方式").change("manual");
   assert.match(notices.at(-1), /拒绝写入/);
-  assert.equal(control("保存方式").value, "manual");
+  assert.equal(control("保存方式").value, "idle");
   plugin.updatePreferences = save;
   await control("显示网格").change(false);
   assert.deepEqual(writes, [{ gridVisible: false }]);

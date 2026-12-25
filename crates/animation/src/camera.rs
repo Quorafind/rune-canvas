@@ -39,7 +39,7 @@ impl Camera {
                 Point::ZERO
             },
             zoom,
-            log_zoom: Spring::new(zoom.ln()),
+            log_zoom: Spring::with_rate(zoom.ln(), 32.0),
             anchor: Point::ZERO,
             velocity: Point::ZERO,
             panning: false,
@@ -53,6 +53,22 @@ impl Camera {
 
     pub fn zoom(&self) -> f64 {
         self.zoom
+    }
+
+    pub fn target_zoom(&self) -> f64 {
+        self.log_zoom
+            .target()
+            .exp()
+            .clamp(Self::MIN_ZOOM, Self::MAX_ZOOM)
+    }
+
+    /// 停止惯性并将指定世界坐标立即居中到视口中心。
+    pub fn center_on(&mut self, world: Point, viewport: Point) {
+        if !world.is_finite() || !viewport.is_finite() {
+            return;
+        }
+        self.stop();
+        self.offset = viewport * 0.5 - world * self.zoom;
     }
 
     pub fn world_to_screen(&self, world: Point) -> Point {
@@ -150,6 +166,11 @@ impl Camera {
         }
         if self.log_zoom.is_animating() {
             self.log_zoom.tick(dt);
+            if (self.log_zoom.value() - self.log_zoom.target()).abs() < 4e-4
+                && self.log_zoom.velocity().abs() < 0.012
+            {
+                self.log_zoom.snap(self.log_zoom.target());
+            }
             let scale = self
                 .log_zoom
                 .value()

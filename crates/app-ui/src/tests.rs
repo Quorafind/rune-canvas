@@ -518,7 +518,8 @@ fn context_menu_inserts_at_requested_world_point_after_edge_avoidance() {
         rt.frame(1. / 60.);
     }
     rt.state.scene.select_all();
-    let p = Point::new(1272., 713.);
+    // 避开右下角常驻小地图（y: 638..762），仍在靠右靠下会触发边缘避让的空白区域右击。
+    let p = Point::new(1272., 590.);
     let at = rt.state.camera.screen_to_world(p);
     context_at(&mut rt, p.x as f32, p.y as f32);
     assert_eq!(rt.state.context_menu, Some(p));
@@ -804,26 +805,13 @@ fn auto_save_writes_canvas_and_notes_after_idle_delay_without_retroactively_savi
     let note_path = dir.path().join("手记.md");
     let original_note = fs::read_to_string(&note_path).unwrap();
 
-    // 默认关闭自动保存：旧编辑经过超时仍不会自动写盘。
-    rt.state.write_source(0, "# 旧改".into());
-    rt.state.write_source(1, "旧笔记".into());
-    rt.frame(6.0);
-    assert!(rt.state.dirty && !rt.state.saving);
-    assert_eq!(fs::read_to_string(&note_path).unwrap(), original_note);
-
-    // 开启自动保存不追溯旧编辑。
-    rt.state.auto_save_delay = 2;
-    rt.state.toggle_auto_save();
-    assert!(rt.state.auto_save);
-    rt.frame(5.0);
-    assert!(rt.state.dirty && !rt.state.saving);
-    assert_eq!(fs::read_to_string(&note_path).unwrap(), original_note);
-
-    // 新编辑在未满等待间隔时不写盘，满间隔后自动原子保存画布与笔记。
+    // 默认开启 2 秒自动保存：新编辑在未满等待间隔时不写盘，满间隔后自动原子保存画布与笔记。
+    assert!(rt.state.auto_save && rt.state.auto_save_delay == 2);
     rt.state.write_source(0, "# 自动保存标题".into());
     rt.state.write_source(1, "- [x] 已自动保存".into());
     rt.frame(1.5);
     assert!(rt.state.dirty && !rt.state.saving);
+    assert_eq!(fs::read_to_string(&note_path).unwrap(), original_note);
     rt.frame(0.6);
     wait_for(&mut rt, |s| !s.saving && !s.dirty);
     assert!(rt.state.message.is_none(), "{:?}", rt.state.message);
@@ -834,7 +822,24 @@ fn auto_save_writes_canvas_and_notes_after_idle_delay_without_retroactively_savi
     );
     assert_eq!(fs::read_to_string(&note_path).unwrap(), "- [x] 已自动保存");
 
-    // 未命名画布不会触发自动保存。
+    // 关闭自动保存后，旧编辑经过超时仍不会自动写盘；重新开启也不追溯关闭期间的旧编辑。
+    rt.state.toggle_auto_save();
+    assert!(!rt.state.auto_save);
+    rt.state.write_source(0, "# 旧改".into());
+    rt.state.write_source(1, "旧笔记".into());
+    rt.frame(6.0);
+    assert!(rt.state.dirty && !rt.state.saving);
+    assert_eq!(fs::read_to_string(&note_path).unwrap(), "- [x] 已自动保存");
+
+    rt.state.toggle_auto_save();
+    assert!(rt.state.auto_save);
+    rt.frame(5.0);
+    assert!(rt.state.dirty && !rt.state.saving);
+    assert_eq!(fs::read_to_string(&note_path).unwrap(), "- [x] 已自动保存");
+
+    // 清理未保存状态后再验证未命名画布不会触发自动保存。
+    rt.state.save(false);
+    wait_for(&mut rt, |s| !s.saving && !s.dirty);
     rt.state.new_file();
     wait_for(&mut rt, |s| s.path.is_none() && !s.dirty);
     rt.state.scene.add(canvas_schema::Node::new(
@@ -870,8 +875,8 @@ fn history_records_saves_restores_with_backup_and_preserves_markdown_notes() {
     let first_id = rt.state.history_entries[0].id.clone();
 
     // 2. 自动保存记录 Auto 版本。
+    rt.state.auto_save = true;
     rt.state.auto_save_delay = 2;
-    rt.state.toggle_auto_save();
     rt.state.write_source(0, "# 第二版".into());
     rt.state.write_source(1, "笔记第二版".into());
     rt.frame(2.2);

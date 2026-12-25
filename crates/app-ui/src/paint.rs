@@ -236,6 +236,37 @@ fn edges(s: &State) -> El {
     let wire_default = th.dim().mix(th.line(), 0.25);
     for (i, edge) in s.scene.canvas.edges().iter().enumerate() {
         let Some(b) = s.scene.edge(i) else { continue };
+        let route = s.scene.native_route(edge, b);
+        let pad = 28.0;
+        let visible_edge = if let Some(ref pts) = route {
+            let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for &pt in pts {
+                let sp = s.camera.world_to_screen(pt);
+                min_x = min_x.min(sp.x);
+                min_y = min_y.min(sp.y);
+                max_x = max_x.max(sp.x);
+                max_y = max_y.max(sp.y);
+            }
+            max_x >= -pad
+                && min_x <= s.viewport.x + pad
+                && max_y >= -pad
+                && min_y <= s.viewport.y + pad
+        } else {
+            let hull = [
+                s.camera.world_to_screen(b.start),
+                s.camera.world_to_screen(b.end),
+                s.camera.world_to_screen(b.control1),
+                s.camera.world_to_screen(b.control2),
+            ];
+            !(hull.iter().all(|p| p.x < -pad)
+                || hull.iter().all(|p| p.x > s.viewport.x + pad)
+                || hull.iter().all(|p| p.y < -pad)
+                || hull.iter().all(|p| p.y > s.viewport.y + pad))
+        };
+        if !visible_edge {
+            continue;
+        }
         let selected = s.scene.selected_edge() == Some(i);
         let focused = search_edge_id == Some(edge.id.as_str())
             || (has_focus
@@ -374,7 +405,8 @@ fn node(s: &State, i: usize) -> El {
         && s.search_hits
             .iter()
             .any(|h| h.kind == "node" && h.id == n.id);
-    let border_color = if search_current || s.scene.mindmap_collapsed(i) {
+    let portal_hint = s.nesting.portal_hint_for(&n.id);
+    let border_color = if search_current || portal_hint || s.scene.mindmap_collapsed(i) {
         th.accent()
     } else if search_hit {
         Color::srgb(0xbf713d)
@@ -384,7 +416,7 @@ fn node(s: &State, i: usize) -> El {
     let border = el().absolute(0., 0.).size(w, h).radius(radius).border(
         1. + active
             + edit * 0.5
-            + if search_current {
+            + if search_current || portal_hint {
                 1.6
             } else if search_hit || s.scene.mindmap_collapsed(i) {
                 0.8

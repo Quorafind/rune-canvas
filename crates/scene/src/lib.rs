@@ -7,8 +7,10 @@ mod hit;
 mod link;
 mod route;
 mod snap;
+mod spatial;
 mod transform;
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 
@@ -116,6 +118,14 @@ enum Handle {
 }
 
 #[derive(Default)]
+struct SpatialCache {
+    grid: spatial::SpatialGrid,
+    valid: bool,
+    max_extra_pad: f64,
+    scratch: Vec<usize>,
+}
+
+#[derive(Default)]
 pub struct Scene {
     /// 可直接修改文字、颜色等内容。新增节点用 add；替换文档时重新构造 Scene。
     pub canvas: Canvas,
@@ -139,6 +149,7 @@ pub struct Scene {
     history: VecDeque<Change>,
     future: VecDeque<Change>,
     animating: bool,
+    spatial: RefCell<SpatialCache>,
 }
 
 impl Scene {
@@ -479,6 +490,7 @@ impl Scene {
 
     // 线性计算最外层代理组，复用已走过的父链，连线每帧只需两次索引查找。
     fn update_owners(&mut self) {
+        self.invalidate_spatial();
         self.sync_explicit_hidden();
         self.sync_mindmap_folds();
         self.owners.clear();
@@ -613,6 +625,29 @@ impl Scene {
 
     fn action(&self) -> Option<&Action> {
         self.gesture.as_ref().map(|g| &g.action)
+    }
+
+    pub(crate) fn invalidate_spatial(&self) {
+        self.spatial.borrow_mut().valid = false;
+    }
+
+    pub(crate) fn ensure_spatial(&self) {
+        let mut cache = self.spatial.borrow_mut();
+        if cache.valid {
+            return;
+        }
+        let nodes = self.canvas.nodes();
+        let mut max_extra_pad = 0.0_f64;
+        for (i, node) in nodes.iter().enumerate() {
+            if !self.hidden(i) {
+                max_extra_pad = max_extra_pad.max(hit::extra_hit_pad(node));
+            }
+        }
+        cache.grid.rebuild(nodes.len(), |i| {
+            (!self.hidden(i)).then(|| self.visual_bounds(i))
+        });
+        cache.max_extra_pad = max_extra_pad;
+        cache.valid = true;
     }
 
     pub fn dragging(&self) -> bool {
@@ -758,6 +793,7 @@ impl Scene {
                     drag.axis_lock,
                     drag.keep_aspect,
                 );
+                self.invalidate_spatial();
             }
             Action::Marquee {
                 area,
@@ -775,17 +811,43 @@ impl Scene {
                 };
                 if let Some(rect) = area {
                     let hit_intersect = *intersect;
-                    next.extend((0..self.canvas.nodes().len()).filter(|&i| {
-                        if self.hidden(i) {
-                            return false;
+                    let norm = Rect::new(
+                        rect.x.min(rect.x + rect.width),
+                        rect.y.min(rect.y + rect.height),
+                        rect.width.abs(),
+                        rect.height.abs(),
+                    );
+                    if self.canvas.nodes().len() >= 24 {
+                        self.ensure_spatial();
+                        let mut candidates = Vec::new();
+                        {
+                            let mut cache = self.spatial.borrow_mut();
+                            cache.grid.query_rect(norm, &mut candidates);
                         }
-                        let b = self.visual_bounds(i);
-                        if hit_intersect {
-                            rect.intersects(b)
-                        } else {
-                            rect.contains_rect(b)
-                        }
-                    }));
+                        next.extend(candidates.into_iter().filter(|&i| {
+                            if self.hidden(i) {
+                                return false;
+                            }
+                            let b = self.visual_bounds(i);
+                            if hit_intersect {
+                                norm.intersects(b)
+                            } else {
+                                norm.contains_rect(b)
+                            }
+                        }));
+                    } else {
+                        next.extend((0..self.canvas.nodes().len()).filter(|&i| {
+                            if self.hidden(i) {
+                                return false;
+                            }
+                            let b = self.visual_bounds(i);
+                            if hit_intersect {
+                                norm.intersects(b)
+                            } else {
+                                norm.contains_rect(b)
+                            }
+                        }));
+                    }
                 }
                 self.set_selection(next);
             }
@@ -870,7 +932,10 @@ impl Scene {
             return;
         };
         match drag.action {
-            Action::Transform(mut t) => transform::Pose::swap(&mut self.canvas, &mut t.initial),
+            Action::Transform(mut t) => {
+                transform::Pose::swap(&mut self.canvas, &mut t.initial);
+                self.invalidate_spatial();
+            }
             Action::Wire(w) => self.release_magnet(w.target),
             _ => {}
         }
@@ -887,14 +952,22 @@ impl Scene {
             return false;
         }
         let mut active = step(&mut self.emphasis, dt_secs);
-        active |= step(&mut self.folds, dt_secs);
+        let folds_active = step(&mut self.folds, dt_secs);
+        active |= folds_active;
         active |= step(&mut self.magnets, dt_secs);
+        let mut transform_active = false;
         if let Some(drag) = &mut self.gesture {
             match &mut drag.action {
-                Action::Transform(t) => active |= t.tick(dt_secs),
+                Action::Transform(t) => {
+                    transform_active = t.tick(dt_secs);
+                    active |= transform_active;
+                }
                 Action::Wire(w) => active |= w.tick(dt_secs),
                 _ => {}
             }
+        }
+        if folds_active || transform_active {
+            self.invalidate_spatial();
         }
         self.animating = active;
         active

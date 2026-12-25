@@ -16,6 +16,8 @@ mod backlinks_panel;
 mod history_panel;
 #[path = "layers_panel.rs"]
 mod layers_panel;
+#[path = "minimap.rs"]
+mod minimap;
 #[path = "quick_settings.rs"]
 mod quick_settings;
 #[path = "selection_placement.rs"]
@@ -31,7 +33,7 @@ struct Layout {
 
 impl Layout {
     fn new(w: f32) -> Self {
-        let (side, gap, margin) = if w < 715. {
+        let (side, gap, margin) = if w < 760. {
             (26., 2., 10.)
         } else if w < 1080. {
             (30., 2., 14.)
@@ -129,8 +131,12 @@ impl Layout {
             )
     }
 
+    fn one_to_one_width(self) -> f32 {
+        if self.side <= 26. { 38. } else { 48. }
+    }
+
     fn zoom_width(self) -> f32 {
-        self.width(4, 1) - self.side + 48.
+        self.width(5, 2) - self.side + self.one_to_one_width()
     }
 
     fn title_limit(self, w: f32) -> f32 {
@@ -149,8 +155,8 @@ impl Layout {
 
 fn dock_x(w: f32, ui: Layout) -> f32 {
     let width = ui.width(9, 3);
-    let left_limit = ui.margin + ui.width(4, 1) + 8.;
-    let right_limit = w - ui.margin - ui.zoom_width() - 8. - width;
+    let left_limit = ui.margin + ui.width(5, 1) + 5.;
+    let right_limit = w - ui.margin - ui.zoom_width() - 5. - width;
     ((w - width) * 0.5).clamp(left_limit, right_limit.max(left_limit))
 }
 
@@ -592,6 +598,18 @@ fn search_bar(s: &State, w: f32, ui: Layout) -> Option<El> {
 fn zoom(s: &State, w: f32, h: f32, ui: Layout) -> El {
     ui.rail("zoom", "缩放")
         .absolute(w - ui.zoom_width() - ui.margin, h - ui.height() - ui.margin)
+        .child(ui.button(
+            "minimap",
+            if s.minimap_visible {
+                "收起小地图"
+            } else {
+                "展开小地图"
+            },
+            &icons::MINIMAP,
+            Some(s.minimap_visible),
+            Action::Minimap,
+        ))
+        .child(divider())
         .child(
             ui.cell("zoom-out", "缩小  -", None)
                 .on_press(|s: &mut State| s.zoom(s.viewport * 0.5, 0.8))
@@ -599,14 +617,14 @@ fn zoom(s: &State, w: f32, h: f32, ui: Layout) -> El {
         )
         .child(
             ui.cell("one-to-one", "回到 100%  0", None)
-                .w(48.)
+                .w(ui.one_to_one_width())
                 .on_press(|s: &mut State| {
                     s.camera.stop();
                     s.zoom(s.viewport * 0.5, 1. / s.camera.zoom());
                 })
                 .child(
                     text(format!("{:.0}%", s.camera.zoom() * 100.))
-                        .font(TextStyle::new(13., 550.))
+                        .font(TextStyle::new(if ui.side <= 26. { 11.5 } else { 13. }, 550.))
                         .color(ink()),
                 ),
         )
@@ -1607,6 +1625,9 @@ pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
         if let Some(bar) = selection(s, w, h, ui) {
             root = root.child(bar);
         }
+        if let Some(map) = minimap::view(s, (w, h), ui) {
+            root = root.child(map);
+        }
     }
     if let Some(msg) = &s.message {
         let y = if s.audio.active() { 151. } else { 77. };
@@ -1804,13 +1825,13 @@ mod tests {
         }
         let snap = rt.state.scene.snap;
         assert!(!rt.state.grid_visible && !rt.state.zoom_to_pointer);
-        assert!(rt.state.auto_save && rt.state.auto_save_delay == 6);
+        assert!(!rt.state.auto_save && rt.state.auto_save_delay == 3);
         assert!(!snap.grid_snap && !snap.smart_guides && !snap.snap_objects && !snap.snap_ports);
         assert_eq!((snap.grid_size, snap.guide_tolerance), (24, 5));
         tap(&mut rt, "settings-reset");
         let snap = rt.state.scene.snap;
         assert!(rt.state.grid_visible && rt.state.zoom_to_pointer);
-        assert!(!rt.state.auto_save && rt.state.auto_save_delay == 5);
+        assert!(rt.state.auto_save && rt.state.auto_save_delay == 2);
         assert!(snap.grid_snap && snap.smart_guides && snap.snap_objects && snap.snap_ports);
         assert_eq!((snap.grid_size, snap.guide_tolerance), (20, 6));
         tap(&mut rt, "settings-close");
@@ -1877,11 +1898,12 @@ mod tests {
 
     #[test]
     fn rails_fit_without_covering_one_another() {
-        for width in [640., 714., 715., 770., 900., 1079., 1080., 1320.] {
+        for width in [640., 714., 715., 759., 760., 770., 900., 1079., 1080., 1320.] {
             let ui = Layout::new(width);
-            // 底部三段式悬浮岛：左下历史岛 + 居中 9 槽 Dock + 右下缩放岛互不覆盖
+            // 底部三段式悬浮岛：左下历史岛 + 居中 9 槽 Dock + 右下缩放岛（含小地图按钮）互不覆盖
             assert!(
-                ui.width(4, 1) + ui.width(9, 3) + ui.zoom_width() + 16. + 2. * ui.margin <= width
+                ui.width(5, 1) + ui.width(9, 3) + ui.zoom_width() + 10. + 2. * ui.margin <= width,
+                "width={width}"
             );
             assert!(
                 ui.title_limit(width) + 180. + 2. * ui.margin + ui.actions_width(width) < width
@@ -1913,5 +1935,77 @@ mod tests {
         rt.frame(0.);
         assert!(rt.find("selection-edit").is_some());
         assert!(rt.presented("selection-tools").unwrap().0[1] < 170.);
+    }
+
+    #[test]
+    fn minimap_is_visible_by_default_toggles_cleanly_and_navigates_camera() {
+        let mut s = State::open(crate::state::DEMO.into());
+        s.scene.add(canvas_schema::Node::new(
+            "left",
+            -600,
+            -400,
+            240,
+            150,
+            NodeKind::Text {
+                text: "左上卡片".into(),
+            },
+        ));
+        s.scene.add(canvas_schema::Node::new(
+            "right",
+            1400,
+            900,
+            240,
+            150,
+            NodeKind::Text {
+                text: "右下卡片".into(),
+            },
+        ));
+        let mut rt = window(s, (1200., 760.));
+
+        // 默认常驻开启，minimap 按钮位于 zoom 栏最左侧
+        assert!(rt.state.minimap_visible);
+        assert!(rt.find("minimap").is_some());
+        assert!(rt.find("minimap-stage").is_some());
+        let zoom_rect = rt.presented("zoom").unwrap().0;
+        let btn_rect = rt.presented("minimap").unwrap().0;
+        let out_rect = rt.presented("zoom-out").unwrap().0;
+        assert!(btn_rect[0] >= zoom_rect[0] && btn_rect[0] < out_rect[0]);
+
+        // 切工具或 close_popovers 均不会收起常驻小地图
+        rt.state.change_tool(Tool::Hand);
+        rt.state.change_tool(Tool::Select);
+        rt.state.close_popovers();
+        rt.frame(1. / 60.);
+        assert!(rt.state.minimap_visible && rt.find("minimap-stage").is_some());
+
+        // 点击小地图按钮直接收起，再点重新展开
+        tap(&mut rt, "minimap");
+        assert!(!rt.state.minimap_visible && rt.find("minimap-stage").is_none());
+        tap(&mut rt, "minimap");
+        assert!(rt.state.minimap_visible && rt.find("minimap-stage").is_some());
+
+        // 在小地图上点击拖动应平移主画布相机，滚轮应缩放且不标脏文档
+        let before_offset = rt.state.camera.offset();
+        let stage_rect = rt.presented("minimap-stage").unwrap().0;
+        rt.pointer_down(stage_rect[0] + stage_rect[2] * 0.85, stage_rect[1] + stage_rect[3] * 0.85);
+        rt.frame(1. / 60.);
+        let after_down = rt.state.camera.offset();
+        assert_ne!(after_down, before_offset);
+        rt.pointer_move(stage_rect[0] + stage_rect[2] * 0.2, stage_rect[1] + stage_rect[3] * 0.2);
+        rt.pointer_up(stage_rect[0] + stage_rect[2] * 0.2, stage_rect[1] + stage_rect[3] * 0.2);
+        rt.frame(1. / 60.);
+        let after_drag = rt.state.camera.offset();
+        assert!(after_drag.x > after_down.x && after_drag.y > after_down.y);
+
+        let before_target = rt.state.camera.target_zoom();
+        let mut ev = rune::WheelEvent::new(0., 120.)
+            .at(stage_rect[0] + stage_rect[2] * 0.5, stage_rect[1] + stage_rect[3] * 0.5)
+            .precise(false)
+            .notch(true);
+        ev.ticks = Some(1.0);
+        rt.wheel_event(ev);
+        rt.frame(1. / 60.);
+        assert!(rt.state.camera.target_zoom() > before_target);
+        assert!(!rt.state.dirty);
     }
 }

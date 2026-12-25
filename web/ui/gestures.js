@@ -1,4 +1,5 @@
 import {anchor,bounds,clamp,dist,contains,gridTarget,guideIndex,marqueeHits,objectGuide,objectGuideSet,ports,rect,rectDistance,sides,uid,visualBounds} from './geometry.js'
+import {createSpatialIndex} from './spatial-index.js'
 import {transform} from '../ink.js'
 import {delayCall,stopDelay} from '../timers.js'
 import {detectMac,isMacContextClick,isMod} from '../input/modifiers.js'
@@ -117,6 +118,13 @@ export function installGestures(s, view, api, signal) {
       selectedStrokeIds: selectedStrokeIds.length ? selectedStrokeIds : [...strokeIdMap.values()],
     }
   }
+  function buildMarqueeSpatial() {
+    const nodeIndex = createSpatialIndex(512)
+    const strokeIndex = createSpatialIndex(512)
+    nodeIndex.build(s.nodes, n => (s.hidden.has(n.id) ? null : s.display(n)))
+    strokeIndex.build(s.strokes, st => (st.hidden || s.hiddenInk?.has(st.id) ? null : ink.bounds(st)))
+    return { nodeIndex, strokeIndex }
+  }
   function updateMarquee(g, p, altKey) {
     g.marquee = rect(g.start, p)
     const mode = s.preferences?.marqueeMode || 'contain'
@@ -127,19 +135,21 @@ export function installGestures(s, view, api, signal) {
     g.marqueeIntersect = hitIntersect
     s.selected = new Set(g.old)
     s.selectedInk = new Set(g.oldInk)
-    for (const n of s.nodes) {
-      if (!s.hidden.has(n.id) && marqueeHits(g.marquee, s.display(n), mode, leftward, invert)) {
+    const spatial = g.marqueeSpatial ??= buildMarqueeSpatial()
+    spatial.nodeIndex.queryRect(g.marquee, (idx, box) => {
+      const n = s.nodes[idx]
+      if (n && !s.hidden.has(n.id) && marqueeHits(g.marquee, box, mode, leftward, invert)) {
         s.selected.add(n.id)
       }
-    }
+    })
     const hitGroups = new Set()
-    for (const stroke of s.strokes) {
-      if (stroke.hidden || s.hiddenInk?.has(stroke.id)) continue
-      if (marqueeHits(g.marquee, ink.bounds(stroke), mode, leftward, invert)) {
+    spatial.strokeIndex.queryRect(g.marquee, (idx, box) => {
+      const stroke = s.strokes[idx]
+      if (stroke && !stroke.hidden && !s.hiddenInk?.has(stroke.id) && marqueeHits(g.marquee, box, mode, leftward, invert)) {
         s.selectedInk.add(stroke.id)
         if (stroke.groupId) hitGroups.add(stroke.groupId)
       }
-    }
+    })
     if (hitGroups.size) {
       for (const stroke of s.strokes) {
         if (!stroke.hidden && !s.hiddenInk?.has(stroke.id) && stroke.groupId && hitGroups.has(stroke.groupId)) {
@@ -322,6 +332,11 @@ export function installGestures(s, view, api, signal) {
       ctrlKey: Boolean(mods?.ctrlKey),
       metaKey: Boolean(mods?.metaKey),
     }
+    const nextModHeld = Boolean(lastMods.altKey || lastMods.shiftKey || lastMods.ctrlKey || lastMods.metaKey)
+    if (Boolean(s.modHeld) !== nextModHeld) {
+      s.modHeld = nextModHeld
+      if (!s.gesture) view.cursor?.()
+    }
     const nestedMod = isMod(lastMods, isMac) && lastMods.altKey
     if (fromKeyboard && s.gesture?.kind === 'move' && s.gesture.moved && (s.gesture.members?.size || s.gesture.dragInk?.size) && lastClient) {
       const p = cam.world(screen(lastClient))
@@ -409,7 +424,16 @@ export function installGestures(s, view, api, signal) {
   const plain=e=>s.tool==='select'&&!s.locked&&!s.space&&e.isPrimary!==false&&
     (e.button??0)===0&&!e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey
   const atRest=()=>!cam.vx&&!cam.vy&&!cam.speed&&(!cam.anchor||cam.target===cam.z)
-  const interactive=el=>el?.isContentEditable||el?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"]),[data-interactive]')
+  const interactive=el=>{
+    if(el?.isContentEditable)return true
+    const match=el?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"]),[data-interactive]')
+    if(!match)return false
+    if(match.classList?.contains?.('rc-md-box')&&!match.closest?.('.rc-note[contenteditable]')&&
+      stage.classList?.contains?.('rc-multi-selected')&&match.closest?.('.rc-node')?.classList?.contains?.('rc-selected')){
+      return false
+    }
+    return true
+  }
   const control=el=>interactive(el)||el?.closest?.('[data-fold],[data-card-fold],[data-mm-collapse],[data-port],[data-resize],[data-ink-resize],[data-vertex-index],[data-midpoint-index]')
   const nearby=(tap,here,time)=>tap&&time>=tap.time&&time-tap.time<=tapLimit&&
     dist(tap.here,here)<=(tap.type==='touch'?18:6)
@@ -1289,6 +1313,7 @@ export function installGestures(s, view, api, signal) {
     let changed=false
     if(s.altHover){s.altHover=null;changed=true}
     if(s.hovered){s.hovered=null;changed=true}
+    if(!s.gesture&&s.modHeld){s.modHeld=false;view.cursor?.()}
     if(changed)api.repaint(false)
     ink.cursor(null)
   })

@@ -77,9 +77,9 @@ test('末次编辑开始计算空闲时间，切页不抢跑，撤销至干净�
   assert.deepEqual(saved, [2]);
 });
 
-test('等待时间按 2 至 120 秒限制，异常值回到 5 秒', async t => {
+test('等待时间按 2 至 120 秒限制，异常值回到 2 秒', async t => {
   const { view, edit, saved, tick } = setup(t);
-  for (const [delay, wait] of [[0, 2000], [1000, 120_000], [NaN, 5000]]) {
+  for (const [delay, wait] of [[0, 2000], [1000, 120_000], [NaN, 2000]]) {
     view.plugin.preferences.saveDelay = delay;
     const before = saved.length;
     edit();

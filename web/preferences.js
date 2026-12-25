@@ -3,8 +3,8 @@ import { THEME_IDS } from './themes.js'
 
 export const defaults=Object.freeze({
   gridVisible:true,gridStyle:'dots',gridSnap:true,gridSize:20,smartGuides:true,snapObjects:true,
-  guideTolerance:6,snapPorts:true,zoomToPointer:true,wheelMode:'pan',wheelSpeed:100,
-  saveMode:'manual',saveDelay:5,saveOnClose:true,newFormat:'canvas',openCanvasByDefault:false,
+  guideTolerance:6,snapPorts:true,zoomToPointer:true,wheelMode:'pan',wheelSpeed:100,minimapVisible:true,
+  saveMode:'idle',saveDelay:2,saveOnClose:true,newFormat:'canvas',openCanvasByDefault:false,
   newNoteLocation:'obsidian-default',newNoteFolder:'',newNoteSubfolder:'cards',
   gap:24,padding:24,columns:0,fit:true,order:'visual',deleteGroupContents:true,
   dropArrangeMode:'grid',dropGroupMode:'folder',dropAutoLink:true,

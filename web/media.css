@@ -120,6 +120,10 @@
   color: white;
   background: #121b20a3;
 }
+.rc-studio .rc-stage:not(.rc-zoom-far) .rc-node:has(>.rc-card-fold:not([hidden])) .rc-media-image .rc-media-btn {
+  top: 7px;
+  right: 36px;
+}
 @media (hover: hover) {
   .rc-studio .rc-media-image:not(:hover, :focus-within) .rc-media-btn:not([aria-pressed="true"]) {
     opacity: 0;

@@ -79,3 +79,64 @@ fn shape_interiors_and_unpainted_corners_are_distinct() {
     }
     assert_eq!(s.hit_at(Point::ZERO, f64::NAN), None);
 }
+
+#[test]
+fn spatial_grid_matches_linear_hit_and_marquee_for_large_boards() {
+    use canvas_schema::{Node, NodeKind};
+
+    let mut nodes = Vec::new();
+    for i in 0..36 {
+        let col = (i % 6) as i64;
+        let row = (i / 6) as i64;
+        nodes.push(Node::new(
+            format!("n{i}"),
+            col * 320,
+            row * 220,
+            240,
+            150,
+            NodeKind::Text {
+                text: format!("卡片 {i}"),
+            },
+        ));
+    }
+    // 叠加一张顶层卡片覆盖 n0 的右下角，测试倒序顶层优先。
+    nodes.push(Node::new(
+        "top-overlap",
+        120,
+        75,
+        200,
+        120,
+        NodeKind::Text {
+            text: "顶层".into(),
+        },
+    ));
+    let mut s = Scene::new(Canvas {
+        nodes: Some(nodes),
+        edges: None,
+        extra: Default::default(),
+    });
+    assert_eq!(s.hit_at(Point::new(50., 50.), 1.0), Some(0));
+    assert_eq!(s.hit_at(Point::new(180., 120.), 1.0), Some(36));
+    assert_eq!(s.hit_at(Point::new(5. * 320. + 100., 5. * 220. + 60.), 1.0), Some(35));
+    assert_eq!(s.hit_at(Point::new(-50., -50.), 1.0), None);
+
+    // 拖动顶层卡片移走后，空间索引必须即时失效，原位置重新命中下层 n0。
+    s.select(36);
+    s.down(Point::new(200., 120.), 1.0, false);
+    assert!(s.up(Point::new(200., 120. + 600.), 1.0));
+    assert_eq!(s.hit_at(Point::new(180., 120.), 1.0), Some(0));
+    assert_eq!(s.hit_at(Point::new(200., 720.), 1.0), Some(36));
+
+    // 撤销后空间索引同样同步恢复。
+    assert!(s.undo());
+    assert_eq!(s.hit_at(Point::new(180., 120.), 1.0), Some(36));
+
+    // 框选右上角 2x2 区域（n4, n5, n10, n11），验证大画布走网格索引选区准确。
+    s.clear_selection();
+    s.down(Point::new(4. * 320. - 10., -10.), 1.0, false);
+    s.up(Point::new(6. * 320. + 10., 2. * 220. + 10.), 1.0);
+    assert_eq!(
+        s.selected_indices().collect::<Vec<_>>(),
+        vec![4, 5, 10, 11]
+    );
+}
