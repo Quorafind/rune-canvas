@@ -234,8 +234,51 @@ fn edges(s: &State) -> El {
         .filter(|h| s.search_open && h.kind == "edge")
         .map(|h| h.id.as_str());
     let wire_default = th.dim().mix(th.line(), 0.25);
+    let edge_count = s.scene.canvas.edges().len();
+    let z_f64 = s.camera.zoom();
+    let fast_far_edges = edge_count > 1500 && z_f64 < 0.12;
+    let show_labels = z_f64 >= 0.28;
+    let zoom_unit = z_f64.sqrt().clamp(0.55, 2.) as f32;
     for (i, edge) in s.scene.canvas.edges().iter().enumerate() {
         let Some(b) = s.scene.edge(i) else { continue };
+        let selected = s.scene.selected_edge() == Some(i);
+        let focused = search_edge_id == Some(edge.id.as_str())
+            || (has_focus
+                && (conn.outgoing_edges.iter().any(|id| id == &edge.id)
+                    || conn.incoming_edges.iter().any(|id| id == &edge.id)));
+        if fast_far_edges && !selected && !focused && scene::EdgeStyle::of(edge).is_default() {
+            let sp = s.camera.world_to_screen(b.start);
+            let sq = s.camera.world_to_screen(b.end);
+            let pad = 28.0;
+            if sp.x.max(sq.x) < -pad
+                || sp.x.min(sq.x) > s.viewport.x + pad
+                || sp.y.max(sq.y) < -pad
+                || sp.y.min(sq.y) > s.viewport.y + pad
+            {
+                continue;
+            }
+            let span = (sq.x - sp.x).hypot(sq.y - sp.y);
+            if span < 2.0 {
+                continue;
+            }
+            if span < 36.0 {
+                let dimmed = has_focus;
+                let base_color = tint_with(edge.color.as_ref(), &th.palette, wire_default);
+                let color = if dimmed {
+                    base_color.alpha(0.22)
+                } else {
+                    base_color
+                };
+                wires = wires.line(
+                    xy(sp),
+                    xy(sq),
+                    (zoom_unit * 1.35).max(0.75),
+                    LineCap::Round,
+                    color,
+                );
+                continue;
+            }
+        }
         let route = s.scene.native_route(edge, b);
         let pad = 28.0;
         let visible_edge = if let Some(ref pts) = route {
@@ -267,11 +310,6 @@ fn edges(s: &State) -> El {
         if !visible_edge {
             continue;
         }
-        let selected = s.scene.selected_edge() == Some(i);
-        let focused = search_edge_id == Some(edge.id.as_str())
-            || (has_focus
-                && (conn.outgoing_edges.iter().any(|id| id == &edge.id)
-                    || conn.incoming_edges.iter().any(|id| id == &edge.id)));
         let dimmed = has_focus && !selected && !focused;
         let base_color = if selected || focused {
             th.accent()
@@ -309,7 +347,8 @@ fn edges(s: &State) -> El {
         let (next, pt) = styled_edge(s, wires, b, edge, color);
         wires = next;
         let editing_this_edge = s.editing_edge.as_ref().is_some_and(|e| e.index == i);
-        if let Some(label) = &edge.label
+        if show_labels
+            && let Some(label) = &edge.label
             && !editing_this_edge
         {
             let z = s.camera.zoom() as f32;
@@ -661,7 +700,7 @@ pub(crate) fn drawing_card(
     content.clip_soft(0.).inert()
 }
 
-fn overlay(s: &State) -> El {
+fn overlay(s: &State, visible_indices: &[usize]) -> El {
     let mut layer = Shape::new();
     let zoom = s.camera.zoom();
     let active = s.theme().accent();
@@ -911,8 +950,8 @@ fn overlay(s: &State) -> El {
         && !s.input.space
         && !s.scene.dragging()
         && draft.is_none();
-    for i in 0..s.scene.canvas.nodes().len() {
-        if !s.visible(i) || s.editing.index == Some(i) {
+    for &i in visible_indices {
+        if s.editing.index == Some(i) {
             continue;
         }
         let highlight = s.scene.emphasis(i) as f32;
@@ -986,6 +1025,109 @@ fn overlay(s: &State) -> El {
     overlay_el
 }
 
+fn rect_border_shape(
+    shape: Shape,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    bw: f32,
+    color: Color,
+) -> Shape {
+    let t = bw.min(w * 0.5).min(h * 0.5).max(0.5);
+    let inner_h = (h - t * 2.).max(0.);
+    let mut s = shape
+        .rect([x, y, w, t], color)
+        .rect([x, y + h - t, w, t], color);
+    if inner_h > 0. {
+        s = s
+            .rect([x, y + t, t, inner_h], color)
+            .rect([x + w - t, y + t, t, inner_h], color);
+    }
+    s
+}
+
+/// 远景缩略卡片是否可合批绘制到单一矢量 Shape（免去构建数万棵富文本/阴影/圆角裁剪 El 子树）。
+fn can_far_lod(s: &State, i: usize, rect: animation::Rect, z: f64, large_board: bool) -> bool {
+    if !large_board && z >= 0.18 {
+        return false;
+    }
+    if z >= 0.22 && rect.width >= 48.0 && rect.height >= 28.0 {
+        return false;
+    }
+    if s.editing.index == Some(i) {
+        return false;
+    }
+    let n = &s.scene.canvas.nodes()[i];
+    if crate::embeds::special(n) || s.nested_file(i).is_some() || n.extra.contains_key("excalidraw")
+    {
+        return false;
+    }
+    match &n.kind {
+        NodeKind::Group { background, .. } => background.is_none(),
+        NodeKind::Text { .. } | NodeKind::Link { .. } => true,
+        NodeKind::File { .. } => s.source(i).is_some(),
+    }
+}
+
+fn push_far_lod(s: &State, shape: Shape, i: usize, rect: animation::Rect, z: f32) -> Shape {
+    let th = s.theme();
+    let n = &s.scene.canvas.nodes()[i];
+    let group = matches!(n.kind, NodeKind::Group { .. });
+    let x = rect.x as f32;
+    let y = rect.y as f32;
+    let w = (rect.width as f32).max(1.0);
+    let h = (rect.height as f32).max(1.0);
+    let color = tint_with(
+        n.color.as_ref(),
+        &th.palette,
+        if group { th.accent() } else { th.line() },
+    );
+    let selected = s.scene.selected(i);
+    let fill = if group {
+        color.alpha(0.08)
+    } else if n.color.is_some() {
+        th.card().mix(color, 0.08)
+    } else {
+        th.card()
+    };
+    let border = if selected || s.scene.mindmap_collapsed(i) {
+        th.accent()
+    } else if group {
+        color.alpha(0.45)
+    } else {
+        color.mix(th.line(), 0.55)
+    };
+    if w < 6.0 || h < 5.0 {
+        let flat = if selected {
+            th.accent()
+        } else if group {
+            border.alpha(0.22)
+        } else {
+            fill
+        };
+        return shape.rect([x, y, w.max(1.2), h.max(1.0)], flat);
+    }
+    let bw = if selected { 1.6 } else { z.clamp(0.6, 1.1) };
+    let mut out = if group {
+        let filled = shape.rect([x, y, w, h], fill);
+        rect_border_shape(filled, x, y, w, h, bw, border)
+    } else {
+        let mut s = shape.rect([x, y, w, h], border);
+        if w > bw * 2. && h > bw * 2. {
+            s = s.rect([x + bw, y + bw, w - bw * 2., h - bw * 2.], fill);
+        }
+        s
+    };
+    if !group && !matches!(n.kind, NodeKind::File { .. }) && n.color.is_some() && h > 12.0 && w > 8.0
+    {
+        let sw = (3.5 * z).clamp(1.2, 3.0).min(w * 0.25);
+        let sh = (28.0 * z).min((h - 3.0).max(1.0));
+        out = out.rect([x + bw, y + (4.0 * z).max(1.5), sw, sh], color);
+    }
+    out
+}
+
 pub fn viewport(s: &State, active: bool) -> El {
     let th = s.theme();
     let mut stage = el()
@@ -996,11 +1138,44 @@ pub fn viewport(s: &State, active: bool) -> El {
         .fill(th.paper())
         .child(grid(s))
         .child(edges(s));
-    // 遵循文档原始 z 顺序。媒体和普通节点只按视口相交性判断，不因投影尺寸小而剔除。
-    for i in 0..s.scene.canvas.nodes().len() {
-        if s.visible(i) {
-            stage = stage.child(node(s, i));
+    let mut vis = Vec::new();
+    s.scene
+        .query_visible_indices(s.world_viewport(), &mut vis);
+    let large_board = s.scene.canvas.nodes().len() > 128;
+    let z = s.camera.zoom();
+    let z_f32 = z as f32;
+    let mut far_batch = Shape::new();
+    let mut far_batch_idx = 0usize;
+    // 遵循文档原始 z 顺序。远景超大规模卡片合批绘制到单一 Shape，近景和媒体/嵌套卡保持完整 El。
+    for &i in &vis {
+        let rect = s.screen_rect(i);
+        if can_far_lod(s, i, rect, z, large_board) {
+            far_batch = push_far_lod(s, far_batch, i, rect, z_f32);
+            continue;
         }
+        if !far_batch.is_empty() {
+            let flushed = std::mem::replace(&mut far_batch, Shape::new());
+            stage = stage.child(
+                canvas(flushed)
+                    .key(format!("far-cards-{far_batch_idx}"))
+                    .absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .inert(),
+            );
+            far_batch_idx += 1;
+        }
+        stage = stage.child(node(s, i));
+    }
+    if !far_batch.is_empty() {
+        stage = stage.child(
+            canvas(far_batch)
+                .key(format!("far-cards-{far_batch_idx}"))
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .inert(),
+        );
     }
     if let Some(node) = s.draft_node() {
         let p = s
@@ -1019,8 +1194,8 @@ pub fn viewport(s: &State, active: bool) -> El {
     }
     let mut stage = stage
         .child(crate::drawing::layer(s))
-        .child(overlay(s))
-        .child(mindmap_toggles(s));
+        .child(overlay(s, &vis))
+        .child(mindmap_toggles(s, &vis));
     if let Some(hl) = alt_hover_overlay(s) {
         stage = stage.child(hl);
     }
@@ -1197,17 +1372,22 @@ fn extract_ghost(s: &State) -> Option<El> {
     )
 }
 
-fn mindmap_toggles(s: &State) -> El {
+fn mindmap_toggles(s: &State, visible_indices: &[usize]) -> El {
     let mut layer = el()
         .key("mindmap-toggles")
         .absolute(0., 0.)
         .w_full()
         .h_full();
+    if s.camera.zoom() < 0.22 {
+        return layer;
+    }
     let mm_on = s.mindmap_config().enabled;
-    for (i, node) in s.scene.canvas.nodes().iter().enumerate() {
-        if !s.visible(i) || s.editing.index == Some(i) {
+    let nodes = s.scene.canvas.nodes();
+    for &i in visible_indices {
+        if s.editing.index == Some(i) {
             continue;
         }
+        let node = &nodes[i];
         let sides = s.scene.mindmap_parent_sides(i);
         if sides.is_empty() {
             continue;

@@ -335,79 +335,83 @@ fn paint_rows(
     query: &str,
     filter: LayerFilter,
     th: &ThemeColors,
+    limit: usize,
+    matched_total: &mut usize,
     out: &mut Vec<El>,
 ) {
     for item in items {
         if !matches_filter(item, query, filter) {
             continue;
         }
-        let selected = match &item.kind {
-            LayerKind::Node(ni) => s.scene.selected(*ni),
-            LayerKind::Ink(ids) => !ids.is_empty() && ids.iter().all(|&si| s.ink.selected(si)),
-        };
-        let indent = (item.depth as f32 * 13.).min(52.);
-        let mut line = row()
-            .key(format!("layer-row-{}", item.key_id))
-            .w_full()
-            .h(28.)
-            .pl(4. + indent)
-            .pr(4.)
-            .gap(3.)
-            .items_center()
-            .radius(7.)
-            .fill(if selected {
-                th.accent().alpha(0.14)
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover(if selected {
-                th.accent().alpha(0.18)
-            } else {
-                th.paper()
-            });
+        *matched_total += 1;
+        if out.len() < limit {
+            let selected = match &item.kind {
+                LayerKind::Node(ni) => s.scene.selected(*ni),
+                LayerKind::Ink(ids) => !ids.is_empty() && ids.iter().all(|&si| s.ink.selected(si)),
+            };
+            let indent = (item.depth as f32 * 13.).min(52.);
+            let mut line = row()
+                .key(format!("layer-row-{}", item.key_id))
+                .w_full()
+                .h(28.)
+                .pl(4. + indent)
+                .pr(4.)
+                .gap(3.)
+                .items_center()
+                .radius(7.)
+                .fill(if selected {
+                    th.accent().alpha(0.14)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(if selected {
+                    th.accent().alpha(0.18)
+                } else {
+                    th.paper()
+                });
 
-        // 折叠三角（仅群组）或等宽占位
-        if let LayerKind::Node(ni) = item.kind
-            && item.is_group
-        {
-            line = line.child(
-                el().key(format!("layer-fold-{}", item.key_id))
-                    .role("button")
-                    .focusable(true)
-                    .label(if item.folded { "展开群组" } else { "折叠群组" })
-                    .help(if item.folded {
-                        "展开群组并显示内部卡片"
-                    } else {
-                        "折叠群组并隐藏内部卡片"
-                    })
-                    .size(20., 20.)
-                    .radius(5.)
-                    .center()
-                    .hover(th.hover())
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut State| s.toggle_group_fold(ni))
-                    .child(
-                        icon(
-                            if item.folded {
-                                &icons::RIGHT
-                            } else {
-                                &icons::DOWN
-                            },
-                            13.,
-                        )
-                        .color(if item.folded { th.accent() } else { th.dim() }),
-                    ),
-            );
-        } else {
-            line = line.child(el().size(18., 20.));
-        }
+            // 折叠三角（仅群组）或等宽占位
+            if let LayerKind::Node(ni) = item.kind
+                && item.is_group
+            {
+                line = line.child(
+                    el().key(format!("layer-fold-{}", item.key_id))
+                        .role("button")
+                        .focusable(true)
+                        .label(if item.folded { "展开群组" } else { "折叠群组" })
+                        .help(if item.folded {
+                            "展开群组并显示内部卡片"
+                        } else {
+                            "折叠群组并隐藏内部卡片"
+                        })
+                        .size(20., 20.)
+                        .radius(5.)
+                        .center()
+                        .hover(th.hover())
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |s: &mut State| s.toggle_group_fold(ni))
+                        .child(
+                            icon(
+                                if item.folded {
+                                    &icons::RIGHT
+                                } else {
+                                    &icons::DOWN
+                                },
+                                13.,
+                            )
+                            .color(if item.folded { th.accent() } else { th.dim() }),
+                        ),
+                );
+            } else {
+                line = line.child(el().size(18., 20.));
+            }
 
-        // 标题点击区（选中/居中定位）
-        let kind_for_click = item.kind.clone();
-        let mut main_btn = row()
-            .key(format!("layer-select-{}", item.key_id))
-            .role("button")
-            .focusable(true)
+            // 标题点击区（选中/居中定位）
+            let kind_for_click = item.kind.clone();
+            let mut main_btn = row()
+                .key(format!("layer-select-{}", item.key_id))
+                .role("button")
+                .focusable(true)
             .label(item.title.clone())
             .help("点击选中图层（Alt+点击居中定位）")
             .grow(1.)
@@ -587,11 +591,12 @@ fn paint_rows(
                 ),
         );
         out.push(line);
+        }
 
         let show_kids = !item.children.is_empty()
             && (!item.folded || !query.is_empty() || filter == LayerFilter::Hidden);
         if show_kids {
-            paint_rows(s, &item.children, query, filter, th, out);
+            paint_rows(s, &item.children, query, filter, th, limit, matched_total, out);
         }
     }
 }
@@ -603,7 +608,18 @@ pub(super) fn view(s: &State, (_w, h): (f32, f32), ui: Layout) -> El {
     let (roots, total, hidden_count) = build_tree(s, th);
     let query = s.layers_query.text.trim().to_lowercase();
     let mut rows = Vec::new();
-    paint_rows(s, &roots, &query, s.layers_filter, th, &mut rows);
+    let mut matched_total = 0usize;
+    let limit = s.layers_limit.max(50);
+    paint_rows(
+        s,
+        &roots,
+        &query,
+        s.layers_filter,
+        th,
+        limit,
+        &mut matched_total,
+        &mut rows,
+    );
 
     let mut head = row()
         .w_full()
@@ -720,8 +736,32 @@ pub(super) fn view(s: &State, (_w, h): (f32, f32), ui: Layout) -> El {
                 .child(text(empty).font(TextStyle::new(12., 450.)).color(th.dim())),
         );
     } else {
+        let shown = rows.len();
         for r in rows {
             list = list.child(r);
+        }
+        if matched_total > shown {
+            list = list.child(
+                el().key("layers-load-more")
+                    .role("button")
+                    .focusable(true)
+                    .w_full()
+                    .h(28.)
+                    .radius(7.)
+                    .center()
+                    .fill(th.paper())
+                    .hover(th.hover())
+                    .border(1., th.line())
+                    .cursor(Cursor::Pointer)
+                    .on_press(|s: &mut State| {
+                        s.layers_limit = s.layers_limit.saturating_add(250);
+                    })
+                    .child(
+                        text(format!("加载更多（已显示 {shown} / {matched_total} 项）"))
+                            .font(TextStyle::new(11.5, 550.))
+                            .color(th.accent()),
+                    ),
+            );
         }
     }
 

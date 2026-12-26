@@ -1,12 +1,13 @@
-//! 右下角常驻画布小地图：矢量渲染内容缩略图与视口准星框，支持点击跳转、拖拽漫游与滚轮缩放。
+//! 右下角常驻画布小地图：双层渲染（离屏 Pixels 静态缩略图缓存 + 轻量视口准星框），
+//! 常规漫游平移与缩放零节点遍历、零重绘，支持点击跳转、拖拽漫游与滚轮缩放。
 use animation::{Point, Rect};
-use canvas_schema::NodeKind;
-use rune::{Cursor, Drag, El, LineCap, Phase, Shape, canvas, el};
+use canvas_schema::{Color as CanvasColor, NodeKind};
+use rune::{Cursor, Drag, El, Phase, Pixels, Shape, SurfaceFit, canvas, el};
 
 use super::Layout;
 use crate::{
-    paint::tint_with,
     state::{MinimapDrag, State},
+    themes::ThemeColors,
 };
 
 const DEFAULT_WORLD_BOX: Rect = Rect {
@@ -18,9 +19,45 @@ const DEFAULT_WORLD_BOX: Rect = Rect {
 const MAX_MINIMAP_EDGES: usize = 600;
 const OUTER_PAD: f32 = 6.0;
 const INNER_PAD: f64 = 6.0;
+const RASTER_SCALE: f64 = 2.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RasterKey {
+    revision: u64,
+    fold_gen: u64,
+    stroke_count: usize,
+    theme: ThemeColors,
+    pw: u32,
+    ph: u32,
+    sel_hash: u64,
+    world_bits: [u64; 4],
+}
+
+#[derive(Default)]
+pub(crate) struct MinimapCache {
+    base_key: Option<(u64, u64, usize)>,
+    base_box: Option<Rect>,
+    raster_key: Option<RasterKey>,
+    pixels: Option<Pixels>,
+    buf: Vec<u8>,
+}
+
+impl MinimapCache {
+    pub fn clear(&mut self) {
+        self.base_key = None;
+        self.base_box = None;
+        self.raster_key = None;
+        self.pixels = None;
+    }
+}
 
 fn expand_box(b: Rect, pad: f64) -> Rect {
-    Rect::new(b.x - pad, b.y - pad, b.width + pad * 2.0, b.height + pad * 2.0)
+    Rect::new(
+        b.x - pad,
+        b.y - pad,
+        b.width + pad * 2.0,
+        b.height + pad * 2.0,
+    )
 }
 
 fn union_box(a: Rect, b: Rect) -> Rect {
@@ -38,9 +75,150 @@ fn contains_box(outer: Rect, inner: Rect) -> bool {
         && inner.y + inner.height <= outer.y + outer.height
 }
 
-fn stroke_color_from_hex(hex: &str, fallback: rune::Color) -> rune::Color {
+fn rgb_of(hex: u32) -> [u8; 3] {
+    [
+        ((hex >> 16) & 0xff) as u8,
+        ((hex >> 8) & 0xff) as u8,
+        (hex & 0xff) as u8,
+    ]
+}
+
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let inv = 1.0 - t;
+    [
+        (a[0] as f32 * inv + b[0] as f32 * t).round() as u8,
+        (a[1] as f32 * inv + b[1] as f32 * t).round() as u8,
+        (a[2] as f32 * inv + b[2] as f32 * t).round() as u8,
+    ]
+}
+
+fn canvas_color_rgb(c: Option<&CanvasColor>, palette: &[u32; 6], fallback: [u8; 3]) -> [u8; 3] {
+    match c {
+        Some(c) if let Some(i) = c.preset() => rgb_of(palette[(i - 1) as usize]),
+        Some(c) if let Some([r, g, b, _]) = c.rgba8() => [r, g, b],
+        _ => fallback,
+    }
+}
+
+fn stroke_rgb_from_hex(hex: &str, fallback: [u8; 3]) -> [u8; 3] {
     let raw = hex.trim_start_matches('#');
-    u32::from_str_radix(raw, 16).map_or(fallback, rune::Color::srgb)
+    u32::from_str_radix(raw, 16).map_or(fallback, rgb_of)
+}
+
+#[inline]
+fn blend_px(buf: &mut [u8], idx: usize, rgb: [u8; 3], alpha: u8) {
+    if alpha == 0 {
+        return;
+    }
+    if alpha == 255 {
+        buf[idx] = rgb[0];
+        buf[idx + 1] = rgb[1];
+        buf[idx + 2] = rgb[2];
+        buf[idx + 3] = 255;
+        return;
+    }
+    let sa = u32::from(alpha);
+    let da = u32::from(buf[idx + 3]);
+    let inv = 255 - sa;
+    let out_a = sa + ((da * inv + 127) / 255);
+    if out_a == 0 {
+        return;
+    }
+    for c in 0..3 {
+        let num = u32::from(rgb[c]) * sa + ((u32::from(buf[idx + c]) * da * inv + 127) / 255);
+        buf[idx + c] = ((num + out_a / 2) / out_a).min(255) as u8;
+    }
+    buf[idx + 3] = out_a.min(255) as u8;
+}
+
+fn fill_rect_px(
+    buf: &mut [u8],
+    pw: i32,
+    ph: i32,
+    x0: f64,
+    y0: f64,
+    w: f64,
+    h: f64,
+    rgb: [u8; 3],
+    alpha: u8,
+) {
+    let min_x = (x0.floor() as i32).clamp(0, pw);
+    let min_y = (y0.floor() as i32).clamp(0, ph);
+    let max_x = ((x0 + w).ceil() as i32).clamp(0, pw);
+    let max_y = ((y0 + h).ceil() as i32).clamp(0, ph);
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+    let stride = (pw as usize) * 4;
+    for y in min_y..max_y {
+        let row_off = (y as usize) * stride;
+        for x in min_x..max_x {
+            blend_px(buf, row_off + (x as usize) * 4, rgb, alpha);
+        }
+    }
+}
+
+fn stroke_rect_px(
+    buf: &mut [u8],
+    pw: i32,
+    ph: i32,
+    x0: f64,
+    y0: f64,
+    w: f64,
+    h: f64,
+    rgb: [u8; 3],
+    alpha: u8,
+) {
+    let min_x = (x0.floor() as i32).clamp(0, pw - 1);
+    let min_y = (y0.floor() as i32).clamp(0, ph - 1);
+    let max_x = ((x0 + w).ceil() as i32 - 1).clamp(0, pw - 1);
+    let max_y = ((y0 + h).ceil() as i32 - 1).clamp(0, ph - 1);
+    if min_x > max_x || min_y > max_y {
+        return;
+    }
+    let stride = (pw as usize) * 4;
+    for x in min_x..=max_x {
+        blend_px(buf, (min_y as usize) * stride + (x as usize) * 4, rgb, alpha);
+        if max_y != min_y {
+            blend_px(buf, (max_y as usize) * stride + (x as usize) * 4, rgb, alpha);
+        }
+    }
+    for y in (min_y + 1)..max_y {
+        let row_off = (y as usize) * stride;
+        blend_px(buf, row_off + (min_x as usize) * 4, rgb, alpha);
+        if max_x != min_x {
+            blend_px(buf, row_off + (max_x as usize) * 4, rgb, alpha);
+        }
+    }
+}
+
+fn draw_line_px(
+    buf: &mut [u8],
+    pw: i32,
+    ph: i32,
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    rgb: [u8; 3],
+    alpha: u8,
+) {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let steps = dx.abs().max(dy.abs()).ceil() as i32;
+    if steps <= 0 {
+        return;
+    }
+    let stride = (pw as usize) * 4;
+    let inv = 1.0 / f64::from(steps);
+    for step in 0..=steps {
+        let t = f64::from(step) * inv;
+        let x = (ax + dx * t).round() as i32;
+        let y = (ay + dy * t).round() as i32;
+        if x >= 0 && x < pw && y >= 0 && y < ph {
+            blend_px(buf, (y as usize) * stride + (x as usize) * 4, rgb, alpha);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -51,15 +229,179 @@ struct Mapping {
 }
 
 impl Mapping {
-    fn to_local(self, world: Point) -> [f32; 2] {
-        [
-            (world.x * self.scale + self.ox) as f32,
-            (world.y * self.scale + self.oy) as f32,
-        ]
-    }
-
     fn to_world(self, lx: f64, ly: f64) -> Point {
         Point::new((lx - self.ox) / self.scale, (ly - self.oy) / self.scale)
+    }
+}
+
+fn selection_hash(s: &State) -> u64 {
+    let mut h = 0xcbf29ce484222325_u64;
+    for idx in s.scene.selected_indices() {
+        h ^= idx as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= 0xff_u64;
+    for i in 0..s.ink.strokes().len() {
+        if s.ink.selected(i) {
+            h ^= i as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+fn compute_base_box(s: &State) -> Rect {
+    let nodes = s.scene.canvas.nodes();
+    let mut content_box: Option<Rect> = None;
+    for i in 0..nodes.len() {
+        if s.scene.hidden(i) {
+            continue;
+        }
+        let r = s.scene.visual_bounds(i);
+        if r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite() {
+            content_box = Some(content_box.map_or(r, |acc| union_box(acc, r)));
+        }
+    }
+    for (i, stroke) in s.ink.strokes().iter().enumerate() {
+        if s.stroke_hidden(i) {
+            continue;
+        }
+        let r = stroke.bounds();
+        if r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite() {
+            content_box = Some(content_box.map_or(r, |acc| union_box(acc, r)));
+        }
+    }
+    let content = content_box.unwrap_or(DEFAULT_WORLD_BOX);
+    let pad = (content.width.max(content.height) * 0.12).max(120.0);
+    expand_box(content, pad)
+}
+
+fn rasterize_scene(s: &State, map: Mapping, pw: u32, ph: u32, buf: &mut Vec<u8>) {
+    let byte_len = (pw as usize) * (ph as usize) * 4;
+    buf.clear();
+    buf.resize(byte_len, 0);
+    let pw_i = pw as i32;
+    let ph_i = ph as i32;
+
+    let th = s.theme();
+    let accent_rgb = rgb_of(th.accent);
+    let wire_rgb = rgb_of(th.dim);
+    let card_default_rgb = mix_rgb(rgb_of(th.line), rgb_of(th.dim), 0.25);
+    let card_border_rgb = rgb_of(th.ink);
+
+    let nodes = s.scene.canvas.nodes();
+    let scale = map.scale * RASTER_SCALE;
+    let ox = map.ox * RASTER_SCALE;
+    let oy = map.oy * RASTER_SCALE;
+
+    // 1) 分组底框
+    for (i, n) in nodes.iter().enumerate() {
+        if !matches!(n.kind, NodeKind::Group { .. }) || s.scene.hidden(i) {
+            continue;
+        }
+        let r = s.scene.visual_bounds(i);
+        if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
+            continue;
+        }
+        let x = r.x * scale + ox;
+        let y = r.y * scale + oy;
+        let rw = (r.width * scale).max(2.0 * RASTER_SCALE);
+        let rh = (r.height * scale).max(2.0 * RASTER_SCALE);
+        let selected = s.scene.selected(i);
+        let tint = canvas_color_rgb(n.color.as_ref(), &th.palette, accent_rgb);
+        fill_rect_px(buf, pw_i, ph_i, x, y, rw, rh, tint, 36);
+        stroke_rect_px(
+            buf,
+            pw_i,
+            ph_i,
+            x,
+            y,
+            rw,
+            rh,
+            if selected { accent_rgb } else { tint },
+            if selected { 230 } else { 115 },
+        );
+    }
+
+    // 2) 连线（超大图跳过过密连线以保持瞬时渲染）
+    let edges = s.scene.canvas.edges();
+    if !edges.is_empty() && edges.len() <= MAX_MINIMAP_EDGES {
+        for edge in edges {
+            if edge.from_node == edge.to_node {
+                continue;
+            }
+            let Some(a_idx) = s.scene.index_of(&edge.from_node) else {
+                continue;
+            };
+            let Some(b_idx) = s.scene.index_of(&edge.to_node) else {
+                continue;
+            };
+            if s.scene.hidden(a_idx) || s.scene.hidden(b_idx) {
+                continue;
+            }
+            let ca = s.scene.visual_bounds(a_idx).center();
+            let cb = s.scene.visual_bounds(b_idx).center();
+            draw_line_px(
+                buf,
+                pw_i,
+                ph_i,
+                ca.x * scale + ox,
+                ca.y * scale + oy,
+                cb.x * scale + ox,
+                cb.y * scale + oy,
+                wire_rgb,
+                92,
+            );
+        }
+    }
+
+    // 3) 笔迹色块
+    for (i, stroke) in s.ink.strokes().iter().enumerate() {
+        if s.stroke_hidden(i) {
+            continue;
+        }
+        let r = stroke.bounds();
+        if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
+            continue;
+        }
+        let x = r.x * scale + ox;
+        let y = r.y * scale + oy;
+        let rw = (r.width * scale).max(1.5 * RASTER_SCALE);
+        let rh = (r.height * scale).max(1.5 * RASTER_SCALE);
+        let selected = s.ink.selected(i);
+        let rgb = if selected {
+            accent_rgb
+        } else {
+            stroke_rgb_from_hex(&stroke.color, accent_rgb)
+        };
+        fill_rect_px(buf, pw_i, ph_i, x, y, rw, rh, rgb, if selected { 216 } else { 115 });
+    }
+
+    // 4) 普通卡片与图形节点
+    for (i, n) in nodes.iter().enumerate() {
+        if matches!(n.kind, NodeKind::Group { .. }) || s.scene.hidden(i) {
+            continue;
+        }
+        let r = s.scene.visual_bounds(i);
+        if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
+            continue;
+        }
+        let x = r.x * scale + ox;
+        let y = r.y * scale + oy;
+        let rw = (r.width * scale).max(2.0 * RASTER_SCALE);
+        let rh = (r.height * scale).max(1.6 * RASTER_SCALE);
+        let selected = s.scene.selected(i);
+        let (rgb, alpha) = if selected {
+            (accent_rgb, 242)
+        } else if n.color.is_some() {
+            (canvas_color_rgb(n.color.as_ref(), &th.palette, card_default_rgb), 204)
+        } else {
+            (card_default_rgb, 192)
+        };
+        fill_rect_px(buf, pw_i, ph_i, x, y, rw, rh, rgb, alpha);
+        if !selected && rw >= 8.0 && rh >= 6.0 {
+            stroke_rect_px(buf, pw_i, ph_i, x, y, rw, rh, card_border_rgb, 46);
+        }
     }
 }
 
@@ -68,7 +410,11 @@ pub(super) fn bounds(s: &State, w: f32, h: f32, ui: Layout) -> Option<Rect> {
     if !s.ready || !s.minimap_visible || w < 380.0 || h < 340.0 {
         return None;
     }
-    let (mw, mh) = if w < 960.0 { (156.0, 106.0) } else { (184.0, 124.0) };
+    let (mw, mh) = if w < 960.0 {
+        (156.0, 106.0)
+    } else {
+        (184.0, 124.0)
+    };
     let x = w - ui.margin - mw;
     let y = h - ui.margin - ui.height() - 10.0 - mh;
     if y < 76.0 || x < 8.0 {
@@ -85,34 +431,24 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> Option<El> {
     let stage_h = (mh - OUTER_PAD * 2.0).max(16.0);
     let map_w = f64::from(stage_w);
     let map_h = f64::from(stage_h);
+    let pw = (map_w * RASTER_SCALE).round().max(1.0) as u32;
+    let ph = (map_h * RASTER_SCALE).round().max(1.0) as u32;
 
     let th = s.theme();
     let accent = th.accent();
-    let nodes = s.scene.canvas.nodes();
-    let mut content_box: Option<Rect> = None;
-    let mut node_boxes: Vec<Option<Rect>> = vec![None; nodes.len()];
-    for (i, _) in nodes.iter().enumerate() {
-        if s.scene.hidden(i) {
-            continue;
-        }
-        let r = s.scene.visual_bounds(i);
-        if r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite() {
-            node_boxes[i] = Some(r);
-            content_box = Some(content_box.map_or(r, |acc| union_box(acc, r)));
-        }
-    }
-    for (i, stroke) in s.ink.strokes().iter().enumerate() {
-        if s.stroke_hidden(i) {
-            continue;
-        }
-        let r = stroke.bounds();
-        if r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite() {
-            content_box = Some(content_box.map_or(r, |acc| union_box(acc, r)));
-        }
-    }
-    let content = content_box.unwrap_or(DEFAULT_WORLD_BOX);
-    let pad = (content.width.max(content.height) * 0.12).max(120.0);
-    let base_box = expand_box(content, pad);
+    let base_key = (s.revision, s.scene.fold_generation(), s.ink.strokes().len());
+
+    let mut cache = s.minimap_cache.borrow_mut();
+    let base_box = if cache.base_key == Some(base_key)
+        && let Some(cached) = cache.base_box
+    {
+        cached
+    } else {
+        let computed = compute_base_box(s);
+        cache.base_key = Some(base_key);
+        cache.base_box = Some(computed);
+        computed
+    };
 
     let zoom = s.camera.zoom().max(1e-4);
     let off = s.camera.offset();
@@ -133,121 +469,36 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> Option<El> {
     let oy = (map_h - world_box.height * scale) * 0.5 - world_box.y * scale;
     let map = Mapping { scale, ox, oy };
 
-    let mut shape = Shape::new();
-    let wire_color = th.dim().alpha(0.36);
-    let card_default = th.line().mix(th.dim(), 0.25);
-    let card_border = th.ink().alpha(0.18);
+    let raster_key = RasterKey {
+        revision: base_key.0,
+        fold_gen: base_key.1,
+        stroke_count: base_key.2,
+        theme: *th,
+        pw,
+        ph,
+        sel_hash: selection_hash(s),
+        world_bits: [
+            world_box.x.to_bits(),
+            world_box.y.to_bits(),
+            world_box.width.to_bits(),
+            world_box.height.to_bits(),
+        ],
+    };
 
-    // 1) 分组底框
-    for (i, n) in nodes.iter().enumerate() {
-        if !matches!(n.kind, NodeKind::Group { .. }) {
-            continue;
-        }
-        let Some(r) = node_boxes[i] else { continue };
-        let tl = map.to_local(Point::new(r.x, r.y));
-        let rw = (r.width * scale).max(2.0) as f32;
-        let rh = (r.height * scale).max(2.0) as f32;
-        let selected = s.scene.selected(i);
-        let tint = tint_with(n.color.as_ref(), &th.palette, accent);
-        shape = shape.rect([tl[0], tl[1], rw, rh], tint.alpha(0.14));
-        let stroke_color = if selected {
-            accent.alpha(0.9)
-        } else {
-            tint.alpha(0.45)
-        };
-        shape = shape.stroke(
-            vec![
-                [tl[0], tl[1]],
-                [tl[0] + rw, tl[1]],
-                [tl[0] + rw, tl[1] + rh],
-                [tl[0], tl[1] + rh],
-                [tl[0], tl[1]],
-            ],
-            if selected { 1.2 } else { 0.8 },
-            stroke_color,
-        );
-    }
+    let pixels = if cache.raster_key == Some(raster_key)
+        && let Some(ref existing) = cache.pixels
+    {
+        existing.clone()
+    } else {
+        rasterize_scene(s, map, pw, ph, &mut cache.buf);
+        let built = Pixels::from_rgba(pw, ph, cache.buf.clone());
+        cache.raster_key = Some(raster_key);
+        cache.pixels = Some(built.clone());
+        built
+    };
+    drop(cache);
 
-    // 2) 连线（超大图跳过过密连线以保持瞬时渲染）
-    let edges = s.scene.canvas.edges();
-    if !edges.is_empty() && edges.len() <= MAX_MINIMAP_EDGES {
-        for edge in edges {
-            if edge.from_node == edge.to_node {
-                continue;
-            }
-            let Some(a_idx) = s.scene.index_of(&edge.from_node) else {
-                continue;
-            };
-            let Some(b_idx) = s.scene.index_of(&edge.to_node) else {
-                continue;
-            };
-            let Some(ra) = node_boxes.get(a_idx).copied().flatten() else {
-                continue;
-            };
-            let Some(rb) = node_boxes.get(b_idx).copied().flatten() else {
-                continue;
-            };
-            let pa = map.to_local(ra.center());
-            let pb = map.to_local(rb.center());
-            shape = shape.line(pa, pb, 0.85, LineCap::Round, wire_color);
-        }
-    }
-
-    // 3) 笔迹色块
-    for (i, stroke) in s.ink.strokes().iter().enumerate() {
-        if s.stroke_hidden(i) {
-            continue;
-        }
-        let r = stroke.bounds();
-        if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
-            continue;
-        }
-        let tl = map.to_local(Point::new(r.x, r.y));
-        let rw = (r.width * scale).max(1.5) as f32;
-        let rh = (r.height * scale).max(1.5) as f32;
-        let selected = s.ink.selected(i);
-        let color = if selected {
-            accent.alpha(0.85)
-        } else {
-            stroke_color_from_hex(&stroke.color, accent).alpha(0.45)
-        };
-        shape = shape.rect([tl[0], tl[1], rw, rh], color);
-    }
-
-    // 4) 普通卡片与图形节点
-    for (i, n) in nodes.iter().enumerate() {
-        if matches!(n.kind, NodeKind::Group { .. }) {
-            continue;
-        }
-        let Some(r) = node_boxes[i] else { continue };
-        let tl = map.to_local(Point::new(r.x, r.y));
-        let rw = (r.width * scale).max(2.2) as f32;
-        let rh = (r.height * scale).max(1.8) as f32;
-        let selected = s.scene.selected(i);
-        let fill = if selected {
-            accent.alpha(0.95)
-        } else if n.color.is_some() {
-            tint_with(n.color.as_ref(), &th.palette, card_default).alpha(0.8)
-        } else {
-            card_default.alpha(0.75)
-        };
-        shape = shape.rect([tl[0], tl[1], rw, rh], fill);
-        if !selected && rw >= 4.0 && rh >= 3.0 {
-            shape = shape.stroke(
-                vec![
-                    [tl[0], tl[1]],
-                    [tl[0] + rw, tl[1]],
-                    [tl[0] + rw, tl[1] + rh],
-                    [tl[0], tl[1] + rh],
-                    [tl[0], tl[1]],
-                ],
-                0.6,
-                card_border,
-            );
-        }
-    }
-
-    // 5) 当前相机视口准星框（高倍放大保持最小可读尺寸 8x6）
+    // 仅在顶层矢量绘制当前相机视口准星框（高倍放大保持最小可读尺寸 8x6）
     let raw_w = cam_box.width * scale;
     let raw_h = cam_box.height * scale;
     let raw_x = cam_box.x * scale + ox;
@@ -260,7 +511,7 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> Option<El> {
     let vy = (cy - vh * 0.5).clamp(0.0, (map_h - vh).max(0.0)) as f32;
     let vwf = vw as f32;
     let vhf = vh as f32;
-    shape = shape
+    let reticle = Shape::new()
         .rounded_rect([vx, vy, vwf, vhf], 3.0, accent.alpha(0.14))
         .stroke(
             vec![
@@ -347,7 +598,14 @@ pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> Option<El> {
             true
         })
         .child(
-            canvas(shape)
+            el().key("minimap-raster")
+                .absolute(0.0, 0.0)
+                .size(stage_w, stage_h)
+                .pixels_fit(&pixels, SurfaceFit::Fill)
+                .inert(),
+        )
+        .child(
+            canvas(reticle)
                 .key("minimap-canvas")
                 .absolute(0.0, 0.0)
                 .size(stage_w, stage_h)

@@ -166,6 +166,17 @@
   flex-direction:column;
   gap:2px;
 }
+.rc-studio .rc-ly-body.rc-ly-virtual {
+  display:block;
+}
+.rc-studio .rc-ly-body.rc-ly-virtual .rc-ly-row {
+  margin-bottom:2px;
+  box-sizing:border-box;
+}
+.rc-studio .rc-ly-pad {
+  width:100%;
+  pointer-events:none;
+}
 .rc-studio .rc-ly-empty {
   padding:26px 14px;
   text-align:center;

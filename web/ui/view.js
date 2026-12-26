@@ -18,7 +18,7 @@ import {planMedia} from './media-plan.js'
 import {createVideoPool} from '../video-share.js'
 import {isDrawing,drawFile} from './drawing-file.js'
 import {
-  VIRTUALIZE_THRESHOLD,KEEP_SELECTED_LIMIT,viewportMargins,lodKindOf,
+  VIRTUALIZE_THRESHOLD,KEEP_SELECTED_LIMIT,EDGE_MARGIN,viewportMargins,lodKindOf,
   shouldMountNode,cameraNeedsSync,edgeInViewport
 } from './viewport-plan.js'
 export const isBase=node=>node?.type==='file'&&/\.base$/i.test(node.file)
@@ -43,16 +43,18 @@ export function createView(root,s,host,core,actions) {
   const ink=createInk(inkLayer,core)
   const floating=layer(world,'rc-floating')
   const entries=new Map(), sourceRequests=new Map()
-  const byId = new Map(), mediaEntries=new Map()
+  const byId = new Map(), indexById = new Map(), mediaEntries=new Map()
   const baseVersions=new Map(), dynamicRendered=new Map()
   const wireEntries=new Map()
   const nodeSpatial=createSpatialIndex(512)
-  const surface=runeSurface(stage,s,{getCurve,resolve},actions.repaint)
+  const edgeSpatial=createSpatialIndex(1024)
+  const surface=runeSurface(stage,s,{getCurve,queryEdgesInBox,resolve},actions.repaint)
   const lodHelpers={isShape,isMarkdown:markdown,specOf}
   let atlas,disabled=false,batch=null,layout,layoutNodes,layoutFolds,indexedNodes
   let syncCam=null,syncRune=false,syncPending=false
-  let wireCam=null,wiresStale=false
+  let wireCam=null,wiresStale=false,lastWireEdges=null
   let spatialNodes=null,spatialFolds=-1,spatialDrag=null,spatialValid=false
+  let cachedCurves=[],edgeCacheNodes=null,edgeCacheEdges=null,edgeCacheFolds=-1,edgeCacheValid=false
   let portalHintId=null,portalHintTimer=null
   const videoPool=createVideoPool(doc)
   const safeRemove=el=>{
@@ -103,7 +105,12 @@ export function createView(root,s,host,core,actions) {
     if(indexedNodes===s.nodes)return
     indexedNodes=s.nodes
     byId.clear()
-    for(const n of s.nodes)byId.set(n.id,n)
+    indexById.clear()
+    for(let i=0;i<s.nodes.length;i++){
+      const n=s.nodes[i]
+      byId.set(n.id,n)
+      indexById.set(n.id,i)
+    }
   }
   function isKeepAlive(entry,node){
     if(!entry)return false
@@ -394,15 +401,17 @@ export function createView(root,s,host,core,actions) {
     clearBatch()
     clearWireEntries()
     nodeSpatial.clear()
+    edgeSpatial.clear()
     spatialValid=false;spatialNodes=null;spatialDrag=null
+    cachedCurves=[];edgeCacheValid=false;edgeCacheNodes=edgeCacheEdges=null
     layout=layoutNodes=indexedNodes=undefined
-    syncCam=wireCam=null;syncPending=wiresStale=false
+    syncCam=wireCam=null;syncPending=wiresStale=false;lastWireEdges=null
     disabled=false
     generation++
     currentDrag=null
     for(const entry of entries.values()) remove(entry)
     clearPdfCache(host)
-    entries.clear(); sourceRequests.clear(); byId.clear()
+    entries.clear(); sourceRequests.clear(); byId.clear(); indexById.clear()
     baseVersions.clear(); dynamicRendered.clear()
     ink.cancel()
   }
@@ -760,7 +769,18 @@ export function createView(root,s,host,core,actions) {
     if(entry.note)syncDynamicNote(entry,node)
     if(node.excalidraw?.type==='image' && Number.isFinite(node.excalidraw.angle)) el.style.transform='rotate('+node.excalidraw.angle+'rad)'
   }
-  function arrange(viewportOnly=false) {
+  function isUnbakedHeavyCard(node, runeActive) {
+    if (!runeActive || typeof host?.hasCachedNote !== 'function') return false
+    if (!node || isShape(node) || specOf(node) || isDrawing(node) || isCanvas(node) || isBase(node)) return false
+    if (node.type === 'text') return !host.hasCachedNote(node, node.text || '')
+    if (markdown(node) && !node.subpath) {
+      const raw = source(node)
+      if (raw == null) return false
+      return !host.hasCachedNote(node, raw)
+    }
+    return false
+  }
+  function arrange(viewportOnly=false,nav=null) {
     syncImages()
     const drag=s.gesture?.geometry
     // 首帧同步选择状态，此后的拖动不会改变图层顺序，只写选区几何。
@@ -800,9 +820,40 @@ export function createView(root,s,host,core,actions) {
       ctx.lodKind=lodKindOf(node,lodHelpers)
       if(!shouldMountNode(node,ctx)){remove(e);entries.delete(id)}
     }
-    let previous=null, mountedThisFrame=0, mountBudgetExceeded=false
+    let iterNodes=s.nodes
+    if(viewportOnly&&virtualize&&!drag&&s.nodes.length>256){
+      syncSpatial()
+      const invZ=1/Math.max(1e-4,s.camera.z)
+      const pad=margins.out
+      const worldBox={
+        x:(-pad-s.camera.x)*invZ,
+        y:(-pad-s.camera.y)*invZ,
+        width:(s.w+pad*2)*invZ,
+        height:(s.h+pad*2)*invZ,
+      }
+      const candidateSet=new Set()
+      nodeSpatial.queryRect(worldBox,idx=>{candidateSet.add(idx)})
+      for(const id of entries.keys()){
+        const idx=indexById.get(id)
+        if(idx!=null)candidateSet.add(idx)
+      }
+      if(s.active!=null){
+        const idx=indexById.get(s.active)
+        if(idx!=null)candidateSet.add(idx)
+      }
+      if(keepSelected&&s.selected.size){
+        for(const id of s.selected){
+          const idx=indexById.get(id)
+          if(idx!=null)candidateSet.add(idx)
+        }
+      }
+      const sorted=[...candidateSet]
+      if(sorted.length>1)sorted.sort((a,b)=>a-b)
+      iterNodes=sorted.map(i=>s.nodes[i]).filter(Boolean)
+    }
+    let previous=null, mountedThisFrame=0, freshHeavyMounted=0, mountBudgetExceeded=false
     const arrangeStart=virtualize?nowMs():0
-    for(const node of s.nodes){
+    for(const node of iterNodes){
       if(batch?.has(node.id))continue
       let entry=entries.get(node.id)
       if(virtualize&&!entry){
@@ -814,10 +865,37 @@ export function createView(root,s,host,core,actions) {
         ctx.keepAlive=false
         ctx.lodKind=lodKindOf(node,lodHelpers)
         if(!shouldMountNode(node,ctx))continue
-        // 大画布展开包含大量卡片的群组时分帧挂载 DOM，确保首帧连线无阻塞即时出现。
-        if(s.active!==node.id&&mountedThisFrame>=16&&nowMs()-arrangeStart>=12){
-          mountBudgetExceeded=true
-          continue
+        // 缓存优先 + 速度自适应新卡限烘：命中 LRU 冻结 HTML 当帧无限制直出，全新未缓存卡在高速飞掠时跳过过客、慢移限烘 1 张、停手全速补齐。
+        if(s.active!==node.id){
+          const unbakedHeavy=isUnbakedHeavyCard(node,runeActive)
+          if(unbakedHeavy){
+            if(nav?.fastFly){
+              mountBudgetExceeded=true
+              continue
+            }
+            if(nav?.moving){
+              if(freshHeavyMounted>=1||nowMs()-arrangeStart>=2.5){
+                mountBudgetExceeded=true
+                continue
+              }
+            }else if(freshHeavyMounted>=6&&nowMs()-arrangeStart>=8){
+              mountBudgetExceeded=true
+              continue
+            }
+          }else if(typeof host?.hasCachedNote==='function'){
+            if(mountedThisFrame>=48&&nowMs()-arrangeStart>=10){
+              mountBudgetExceeded=true
+              continue
+            }
+          }else{
+            const minBatch=host?.mountNote?6:16
+            const budgetMs=host?.mountNote?7:12
+            if(mountedThisFrame>=minBatch&&nowMs()-arrangeStart>=budgetMs){
+              mountBudgetExceeded=true
+              continue
+            }
+          }
+          if(unbakedHeavy)freshHeavyMounted++
         }
       }
       const fresh=!entry
@@ -843,8 +921,8 @@ export function createView(root,s,host,core,actions) {
     syncCam={x:s.camera.x,y:s.camera.y,z:s.camera.z,w:s.w,h:s.h}
     syncRune=runeActive
     syncPending=mountBudgetExceeded
-    if(!viewportOnly)spatialValid=false
-    if(mountBudgetExceeded)actions.repaint?.(true)
+    if(!viewportOnly){spatialValid=false;edgeCacheValid=false}
+    if(mountBudgetExceeded)actions.repaint?.(false)
   }
   function resolve(id) {
     syncById()
@@ -858,6 +936,37 @@ export function createView(root,s,host,core,actions) {
     const a=resolve(edge.fromNode), b=resolve(edge.toNode)
     if(!a||!b||a.id===b.id)return null
     return curve(s.display(a),s.display(b),a.id===edge.fromNode?edge.fromSide:null,b.id===edge.toNode?edge.toSide:null)
+  }
+  function syncEdgeSpatial() {
+    const drag=s.gesture?.geometry??null
+    if(edgeCacheValid&&!drag&&edgeCacheNodes===s.nodes&&edgeCacheEdges===s.edges&&edgeCacheFolds===s.foldVersion)return
+    syncById()
+    const list=s.edges
+    cachedCurves=new Array(list.length)
+    edgeSpatial.build(list,(edge,i)=>{
+      const c=getCurve(edge)
+      cachedCurves[i]=c
+      if(!c)return null
+      const minX=Math.min(c.p.x,c.q.x,c.c.x,c.d.x)
+      const minY=Math.min(c.p.y,c.q.y,c.c.y,c.d.y)
+      const maxX=Math.max(c.p.x,c.q.x,c.c.x,c.d.x)
+      const maxY=Math.max(c.p.y,c.q.y,c.c.y,c.d.y)
+      return {x:minX,y:minY,width:maxX-minX,height:maxY-minY}
+    })
+    edgeCacheNodes=s.nodes
+    edgeCacheEdges=s.edges
+    edgeCacheFolds=s.foldVersion
+    edgeCacheValid=!drag
+  }
+  function queryEdgesInBox(worldBox,fn) {
+    syncEdgeSpatial()
+    const hits=[]
+    edgeSpatial.queryRect(worldBox,idx=>hits.push(idx))
+    if(hits.length>1)hits.sort((a,b)=>a-b)
+    for(let i=0;i<hits.length;i++){
+      const idx=hits[i]
+      fn(idx,cachedCurves[idx])
+    }
   }
   function resolveEdgeGeometry(edge,rec) {
     const a=resolve(edge.fromNode), b=resolve(edge.toNode)
@@ -931,7 +1040,7 @@ export function createView(root,s,host,core,actions) {
     if(showVisual){
       const strokeW=width?Math.max(width,scale*(active||focused?2.5:1.6)):scale*(active?2.8:focused?2.5:1.85)*mult
       const linecap=geo.dash==='dashed'?'butt':'round'
-      const displayCls=['canvas-display-path',native?'rc-native-wire':'',focused?'rc-wire-focus':''].filter(Boolean).join(' ')
+      const displayCls=['canvas-display-path',(native||csmClasses.length)?'rc-native-wire':'',focused?'rc-wire-focus':''].filter(Boolean).join(' ')
       if(!rec.display){
         const attrs={
           d,stroke:tint,'stroke-width':strokeW,
@@ -1230,33 +1339,55 @@ export function createView(root,s,host,core,actions) {
     const unit=1/s.camera.z
     const g=s.gesture
     const runeActive=Boolean(surface?.active?.())
+    const farEdgeLod=runeActive&&s.camera.z<0.18&&s.edges.length>400
     const wireReuse=g?.kind==='wire'&&g.moved&&g.wiresDrawn&&lastScale===s.camera.z
-    // Rune 激活且缩放/平移进行中时，视觉连线由 WebGPU 实时绘制，停稳后再刷新 SVG 命中层。
-    const skipWires=wireReuse||(!full&&moving&&runeActive&&g?.kind!=='wire')
+    const zoomJumped=!wireCam||(wireCam.z>0&&(s.camera.z/wireCam.z>1.25||s.camera.z/wireCam.z<0.8))
+    const staleHeavyWires=wireEntries.size>256&&(farEdgeLod||zoomJumped)
+    // Rune 激活且缩放/平移进行中时，视觉连线由 WebGPU 实时绘制，停稳后再刷新 SVG 命中层；
+    // 若残留大量屏外 SVG 边且大幅缩放/进入远景 LOD，立即卸载以防拖慢近景合成。
+    const skipWires=wireReuse||(!staleHeavyWires&&!full&&moving&&runeActive&&g?.kind!=='wire')
     const detaching=g?.kind==='move'&&g.moved?g.detachEdges:null
     const replacing=g?.kind==='move'&&g.moved&&g.autoLink?.replaceEdgeIds?.size?g.autoLink.replaceEdgeIds:null
     if(!skipWires){
-      const allKeys=new Set()
       const visibleKeys=new Set()
       const ordered=[]
-      for(let idx=0;idx<s.edges.length;idx++){
+      const edgesChanged=lastWireEdges!==s.edges
+      let allKeys=null
+      if(edgesChanged){
+        allKeys=new Set()
+        for(let idx=0;idx<s.edges.length;idx++){
+          allKeys.add(s.edges[idx].id??('__idx_'+idx))
+        }
+        lastWireEdges=s.edges
+      }
+      const connEdges=s.connected?.edges
+      const searchEdgeId=s.searchCurrent?.kind==='edge'?s.searchCurrent.id:null
+      const processEdge=(idx,preCurve)=>{
         const edge=s.edges[idx]
+        if(!edge)return
         const key=edge.id??('__idx_'+idx)
-        allKeys.add(key)
-        if(edge===g?.edge&&g.moved)continue
-        const existing=wireEntries.get(key)
-        const resolved=resolveEdgeGeometry(edge,existing)
-        if(!resolved)continue
-        const {curve:b,geo}=resolved
+        if(visibleKeys.has(key))return
+        if(edge===g?.edge&&g.moved)return
         const selected=edge.id===s.edge
-        if(!selected&&!edgeInViewport(b,s.camera,s.w,s.h))continue
+        const focused=(searchEdgeId!=null&&edge.id===searchEdgeId)||Boolean(connEdges&&edge.id!=null&&connEdges.has(edge.id))
+        if(farEdgeLod&&!selected&&!focused&&!hasCustomEdgeStyle(edge)&&!edgeStyleClasses(edge,s.edgeMenuConfig).length)return
+        const existing=wireEntries.get(key)
+        let resolved
+        if(preCurve&&existing&&existing.edgeRef===edge&&existing.curve===preCurve&&existing.geo){
+          resolved={curve:preCurve,geo:existing.geo}
+        }else{
+          resolved=resolveEdgeGeometry(edge,existing)
+        }
+        if(!resolved)return
+        const {curve:b,geo}=resolved
+        if(!selected&&!edgeInViewport(b,s.camera,s.w,s.h))return
         const willCut=Boolean(detaching?.has(edge.id)||replacing?.has(edge.id))
         if(willCut){
           controls.append(svg(doc,'path',{
             d:b.path,fill:'none',stroke:'var(--rc-danger, #ae4e42)','stroke-width':2.4*unit,
             'stroke-dasharray':6*unit+' '+4*unit,'stroke-linecap':'round',class:'rc-detach-wire','pointer-events':'none'
           }))
-          continue
+          return
         }
         let rec=existing
         if(!rec){
@@ -1272,9 +1403,25 @@ export function createView(root,s,host,core,actions) {
           knob(controls,b.q,edge.toNode,b.end,false,edge,'to')
         }
       }
+      if(!farEdgeLod&&s.edges.length>512&&!g?.geometry&&s.w>0&&s.h>0&&s.camera.z>0){
+        const {x:ox,y:oy,z}=s.camera
+        const worldBox={
+          x:(-EDGE_MARGIN-ox)/z,
+          y:(-EDGE_MARGIN-oy)/z,
+          width:(s.w+EDGE_MARGIN*2)/z,
+          height:(s.h+EDGE_MARGIN*2)/z,
+        }
+        queryEdgesInBox(worldBox,(idx,cachedCurve)=>processEdge(idx,cachedCurve))
+        if(s.edge!=null){
+          const selIdx=s.edges.findIndex(e=>e.id===s.edge)
+          if(selIdx>=0)processEdge(selIdx,null)
+        }
+      }else{
+        for(let idx=0;idx<s.edges.length;idx++)processEdge(idx,null)
+      }
       for(const [key,rec] of wireEntries){
         if(!visibleKeys.has(key))safeRemove(rec.group)
-        if(!allKeys.has(key))wireEntries.delete(key)
+        if(allKeys&&!allKeys.has(key))wireEntries.delete(key)
       }
       let cursor=wires.firstElementChild
       for(const group of ordered){
@@ -1688,19 +1835,26 @@ export function createView(root,s,host,core,actions) {
     stage.classList.toggle('rc-copy-dragging',copyingObj)
   }
   function draw(full=true,animating=false) {
-    const shifted=previousX!==undefined&&(s.camera.x!==previousX||s.camera.y!==previousY||lastScale!==s.camera.z)
+    const dxPx=previousX!==undefined?Math.abs(s.camera.x-previousX):0
+    const dyPx=previousY!==undefined?Math.abs(s.camera.y-previousY):0
+    const scaleDelta=previousX!==undefined&&lastScale>0
+      ? Math.abs(Math.log(Math.max(1e-4,s.camera.z)/lastScale))
+      : 0
+    const shifted=previousX!==undefined&&(dxPx>0||dyPx>0||lastScale!==s.camera.z)
     const moving=animating||shifted||!!s.gesture?.moved
+    const fastFly=Boolean(moving&&!s.gesture&&(Math.hypot(dxPx,dyPx)>=28||scaleDelta>=0.035))
+    const nav={moving,fastFly}
     if(full) {
       const drag=s.gesture?.geometry
       const redrawInk=!drag||currentDrag!==drag||drag.strokes.length
-      arrange(false)
+      arrange(false,nav)
       if(redrawInk)ink.render(s.strokes,s.selectedInk,s.hiddenInk)
     }else if(shouldVirtualize()){
       const margins=viewportMargins(s.w,s.h)
       const runeNow=Boolean(surface?.active?.())
       if(shifted)syncPending=true
-      if(runeNow!==syncRune||cameraNeedsSync(syncCam,s.camera,s.w,s.h,margins)||(!moving&&syncPending)){
-        arrange(true)
+      if(runeNow!==syncRune||syncPending||cameraNeedsSync(syncCam,s.camera,s.w,s.h,margins)){
+        arrange(true,nav)
       }
     }
     stage.classList.toggle('rc-navigating',moving)
@@ -1709,10 +1863,14 @@ export function createView(root,s,host,core,actions) {
     atlas?.draw(s.camera,s.w,s.h,doc.defaultView.devicePixelRatio||1,moving)
     const edgesShifted=s.edges.length>0&&s.w>0&&s.h>0&&
       cameraNeedsSync(wireCam,s.camera,s.w,s.h,viewportMargins(s.w,s.h))
+    const needHeavyWirePrune=wireEntries.size>256&&(
+      (Boolean(surface?.active?.())&&s.camera.z<0.18&&s.edges.length>400)||
+      !wireCam||(wireCam.z>0&&(s.camera.z/wireCam.z>1.25||s.camera.z/wireCam.z<0.8))
+    )
     const hasOverlay=Boolean(s.polyline||s.pendingWire||s.pendingRegion||s.altHover||s.gesture?.dropTarget||s.gesture?.autoLink||s.gesture?.detachEdges?.size||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract'||s.gesture?.kind==='region-box')
     const hoverChanged=s.hovered!==lastHovered
     // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏、连线端点或叠加层显隐变化时增量同步 SVG。
-    if(full||hasOverlay||hadOverlay||hoverChanged||(!moving&&wiresStale)||edgesShifted||(lastScale!==s.camera.z&&
+    if(full||hasOverlay||hadOverlay||hoverChanged||(!moving&&wiresStale)||edgesShifted||needHeavyWirePrune||(lastScale!==s.camera.z&&
        (s.edges.length||s.selected.size||s.selectedInk.size||s.hovered!=null||s.gesture?.guides))){
       drawEdges(full,moving)
       hadOverlay=hasOverlay

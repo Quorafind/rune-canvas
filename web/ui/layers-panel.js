@@ -101,22 +101,18 @@ function nodeIconType(node) {
  * - 自由画笔按 `groupId` 聚合成一行逻辑图形，散笔独立成行。
  */
 export function buildLayerTree(nodes = [], strokes = [], getStrokeBounds = null) {
-  const groups = nodes.filter(n => n.type === 'group')
   const area = r => Math.max(0, r.width) * Math.max(0, r.height)
+  const groups = nodes
+    .filter(n => n.type === 'group')
+    .sort((a, b) => area(a) - area(b))
 
   function parentGroupOf(rect, excludeId = null) {
-    let best = null
-    let bestArea = Infinity
-    for (const g of groups) {
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i]
       if (g.id === excludeId) continue
-      if (!contains(g, rect)) continue
-      const a = area(g)
-      if (a <= bestArea) {
-        bestArea = a
-        best = g.id
-      }
+      if (contains(g, rect)) return g.id
     }
-    return best
+    return null
   }
 
   // 构建节点条目与直接父群组映射
@@ -268,10 +264,20 @@ export function layersPanel(root, {
   element.setAttribute('role', 'region')
   element.setAttribute('aria-label', '画布图层面板')
 
+  const VIRTUAL_THRESHOLD = 100
+  const ROW_STRIDE = 32
+  const OVERSCAN = 10
+
   let open = false
   let query = ''
   let filter = 'all' // 'all' | 'groups' | 'hidden'
   let lastState = null
+  let cachedTree = null
+  let treeDirty = true
+  let flatRows = []
+  let virtualMode = false
+  let renderedStart = -1
+  let renderedEnd = -1
 
   const stopWheel = e => e.stopPropagation()
   element.addEventListener?.('wheel', stopWheel, { passive: true })
@@ -317,7 +323,8 @@ export function layersPanel(root, {
   searchInput.setAttribute('aria-label', '筛选图层')
   searchInput.oninput = () => {
     query = searchInput.value.trim().toLowerCase()
-    renderList()
+    if (body.scrollTop) body.scrollTop = 0
+    renderList(false)
   }
   const filterRow = append(controls, 'rc-ly-filters')
   const filterBtns = new Map()
@@ -329,7 +336,8 @@ export function layersPanel(root, {
     btn.onclick = () => {
       filter = key
       for (const [k, b] of filterBtns) b.setAttribute('aria-pressed', String(k === filter))
-      renderList()
+      if (body.scrollTop) body.scrollTop = 0
+      renderList(false)
     }
     filterBtns.set(key, btn)
   }
@@ -338,141 +346,214 @@ export function layersPanel(root, {
   const body = append(element, 'rc-ly-body')
   body.setAttribute('role', 'tree')
   body.setAttribute('aria-label', '画布分层列表')
+  body.addEventListener?.('scroll', () => {
+    if (open && virtualMode) renderWindow(false)
+  }, { passive: true })
 
-  function matches(item) {
-    const selfMatch = (!query || item.title.toLowerCase().includes(query)) &&
-      (filter === 'all' ||
-       (filter === 'groups' && item.isGroup) ||
-       (filter === 'hidden' && (item.ownHidden || item.effectiveHidden)))
-    if (selfMatch) return true
-    return item.children.some(matches)
-  }
+  function buildFlatRows(tree) {
+    const matched = new Set()
+    const check = item => {
+      let childHit = false
+      for (let i = 0; i < item.children.length; i++) {
+        if (check(item.children[i])) childHit = true
+      }
+      const selfHit = (!query || item.title.toLowerCase().includes(query)) &&
+        (filter === 'all' ||
+          (filter === 'groups' && item.isGroup) ||
+          (filter === 'hidden' && (item.ownHidden || item.effectiveHidden)))
+      if (selfHit || childHit) {
+        matched.add(item)
+        return true
+      }
+      return false
+    }
+    for (let i = 0; i < tree.roots.length; i++) check(tree.roots[i])
 
-  function renderList() {
-    if (!open || !lastState) return
-    const { nodes, strokes, selected, selectedInk, palette, getStrokeBounds } = lastState
-    const tree = buildLayerTree(nodes, strokes, getStrokeBounds)
-    stats.textContent = tree.hiddenCount > 0
-      ? `${tree.totalCount} 项 · ${tree.hiddenCount} 已隐藏`
-      : `${tree.totalCount} 项`
-    showAllBtn.hidden = tree.hiddenCount === 0
-
-    const frag = doc.createDocumentFragment()
-    let rendered = 0
-
-    function paintItems(list) {
-      for (const item of list) {
-        if (!matches(item)) continue
-        rendered++
-        const isSelected = item.kind === 'node'
-          ? selected?.has(item.id)
-          : item.ids.every(id => selectedInk?.has(id))
-        const row = append(frag, 'rc-ly-row')
-        row.setAttribute('role', 'treeitem')
-        row.setAttribute('aria-selected', String(Boolean(isSelected)))
-        row.dataset.layerKind = item.kind
-        row.dataset.layerId = item.id
-        if (isSelected) row.classList.add('rc-ly-selected')
-        if (item.effectiveHidden) row.classList.add('rc-ly-hidden')
-        if (item.folded) row.classList.add('rc-ly-folded')
-        if (row.style) row.style.setProperty('--ly-depth', String(item.depth))
-
-        // 左侧折叠开关（仅群组）或占位
-        if (item.isGroup) {
-          const foldBtn = append(row, 'rc-ly-fold', null, 'button')
-          foldBtn.type = 'button'
-          foldBtn.dataset.action = 'layer-fold-' + item.id
-          foldBtn.setAttribute('aria-label', item.folded ? '展开群组' : '折叠群组')
-          foldBtn.setAttribute('aria-expanded', String(!item.folded))
-          foldBtn.title = item.folded ? '展开群组并显示内部卡片' : '折叠群组并隐藏内部卡片'
-          glyph(foldBtn, item.folded ? 'right' : 'down', 13)
-          foldBtn.onclick = e => {
-            e.stopPropagation()
-            onToggleFold?.(item.id)
-          }
-        } else {
-          append(row, 'rc-ly-spacer', null, 'span')
-        }
-
-        // 主体点击区（选中 / 双击定位）
-        const main = append(row, 'rc-ly-main', null, 'button')
-        main.type = 'button'
-        main.dataset.action = 'layer-select-' + item.id
-        main.title = item.title + '（点击选中，双击定位）'
-        const icoWrap = append(main, 'rc-ly-type-ico', null, 'span')
-        glyph(icoWrap, item.type, 14)
-        if (item.color) {
-          const dot = append(main, 'rc-ly-color-dot', null, 'span')
-          const resolved = colorOf(item.color, null, palette)
-          if (resolved && dot.style) dot.style.backgroundColor = resolved
-        }
-        append(main, 'rc-ly-name', item.title, 'span')
-        if (item.isGroup && item.descendantCount > 0) {
-          append(main, 'rc-ly-badge', String(item.descendantCount), 'span')
-        }
-        main.onclick = e => {
-          e.stopPropagation()
-          onSelect?.(item, { additive: Boolean(e?.ctrlKey || e?.metaKey || e?.shiftKey) })
-        }
-        main.ondblclick = e => {
-          e.stopPropagation()
-          onFocus?.(item)
-        }
-
-        // 右侧快捷操作区（上移 / 下移 / 眼睛隐藏）
-        const ops = append(row, 'rc-ly-ops')
-        const upBtn = append(ops, 'rc-ly-op rc-ly-order', null, 'button')
-        upBtn.type = 'button'
-        upBtn.dataset.action = 'layer-up-' + item.id
-        upBtn.title = '上移一层'
-        upBtn.setAttribute('aria-label', '上移一层')
-        upBtn.disabled = !item.canMoveUp
-        glyph(upBtn, 'up', 12)
-        upBtn.onclick = e => { e.stopPropagation(); onMoveOrder?.(item, 1) }
-
-        const downBtn = append(ops, 'rc-ly-op rc-ly-order', null, 'button')
-        downBtn.type = 'button'
-        downBtn.dataset.action = 'layer-down-' + item.id
-        downBtn.title = '下移一层'
-        downBtn.setAttribute('aria-label', '下移一层')
-        downBtn.disabled = !item.canMoveDown
-        glyph(downBtn, 'down', 12)
-        downBtn.onclick = e => { e.stopPropagation(); onMoveOrder?.(item, -1) }
-
-        const hideBtn = append(ops, 'rc-ly-op rc-ly-eye', null, 'button')
-        hideBtn.type = 'button'
-        hideBtn.dataset.action = 'layer-hide-' + item.id
-        hideBtn.setAttribute('aria-pressed', String(item.ownHidden))
-        if (item.ownHidden) hideBtn.classList.add('rc-ly-eye-off')
-        else if (item.hiddenByAncestor) hideBtn.classList.add('rc-ly-eye-inherited')
-        hideBtn.title = item.ownHidden
-          ? '显示该图层'
-          : item.hiddenByAncestor
-            ? '因上级群组隐藏而不可见（点击切换自身隐藏属性）'
-            : (item.isGroup ? '隐藏该群组及内部卡片' : '隐藏该卡片')
-        hideBtn.setAttribute('aria-label', hideBtn.title)
-        glyph(hideBtn, item.effectiveHidden ? 'eyeOff' : 'eye', 14)
-        hideBtn.onclick = e => {
-          e.stopPropagation()
-          onToggleHide?.(item)
-        }
-
-        // 群组折叠时：无搜索过滤则收起子树显示，有搜索/筛选隐藏时仍展示匹配子项方便找回
-        const showKids = item.children.length > 0 && (!item.folded || Boolean(query) || filter === 'hidden')
-        if (showKids) paintItems(item.children)
+    const out = []
+    const expandAll = Boolean(query) || filter === 'hidden'
+    const walk = list => {
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i]
+        if (!matched.has(item)) continue
+        out.push(item)
+        if (item.children.length > 0 && (!item.folded || expandAll)) walk(item.children)
       }
     }
+    walk(tree.roots)
+    return out
+  }
 
-    paintItems(tree.roots)
-    if (rendered === 0) {
-      const emptyMsg = tree.totalCount === 0
+  function createRowEl(frag, item, selected, selectedInk, palette) {
+    const isSelected = item.kind === 'node'
+      ? selected?.has(item.id)
+      : item.ids.every(id => selectedInk?.has(id))
+    const row = append(frag, 'rc-ly-row')
+    row.setAttribute('role', 'treeitem')
+    row.setAttribute('aria-selected', String(Boolean(isSelected)))
+    row.dataset.layerKind = item.kind
+    row.dataset.layerId = item.id
+    if (isSelected) row.classList.add('rc-ly-selected')
+    if (item.effectiveHidden) row.classList.add('rc-ly-hidden')
+    if (item.folded) row.classList.add('rc-ly-folded')
+    if (row.style) row.style.setProperty('--ly-depth', String(item.depth))
+
+    // 左侧折叠开关（仅群组）或占位
+    if (item.isGroup) {
+      const foldBtn = append(row, 'rc-ly-fold', null, 'button')
+      foldBtn.type = 'button'
+      foldBtn.dataset.action = 'layer-fold-' + item.id
+      foldBtn.setAttribute('aria-label', item.folded ? '展开群组' : '折叠群组')
+      foldBtn.setAttribute('aria-expanded', String(!item.folded))
+      foldBtn.title = item.folded ? '展开群组并显示内部卡片' : '折叠群组并隐藏内部卡片'
+      glyph(foldBtn, item.folded ? 'right' : 'down', 13)
+      foldBtn.onclick = e => {
+        e.stopPropagation()
+        onToggleFold?.(item.id)
+      }
+    } else {
+      append(row, 'rc-ly-spacer', null, 'span')
+    }
+
+    // 主体点击区（选中 / 双击定位）
+    const main = append(row, 'rc-ly-main', null, 'button')
+    main.type = 'button'
+    main.dataset.action = 'layer-select-' + item.id
+    main.title = item.title + '（点击选中，双击定位）'
+    const icoWrap = append(main, 'rc-ly-type-ico', null, 'span')
+    glyph(icoWrap, item.type, 14)
+    if (item.color) {
+      const dot = append(main, 'rc-ly-color-dot', null, 'span')
+      const resolved = colorOf(item.color, null, palette)
+      if (resolved && dot.style) dot.style.backgroundColor = resolved
+    }
+    append(main, 'rc-ly-name', item.title, 'span')
+    if (item.isGroup && item.descendantCount > 0) {
+      append(main, 'rc-ly-badge', String(item.descendantCount), 'span')
+    }
+    main.onclick = e => {
+      e.stopPropagation()
+      onSelect?.(item, { additive: Boolean(e?.ctrlKey || e?.metaKey || e?.shiftKey) })
+    }
+    main.ondblclick = e => {
+      e.stopPropagation()
+      onFocus?.(item)
+    }
+
+    // 右侧快捷操作区（上移 / 下移 / 眼睛隐藏）
+    const ops = append(row, 'rc-ly-ops')
+    const upBtn = append(ops, 'rc-ly-op rc-ly-order', null, 'button')
+    upBtn.type = 'button'
+    upBtn.dataset.action = 'layer-up-' + item.id
+    upBtn.title = '上移一层'
+    upBtn.setAttribute('aria-label', '上移一层')
+    upBtn.disabled = !item.canMoveUp
+    glyph(upBtn, 'up', 12)
+    upBtn.onclick = e => { e.stopPropagation(); onMoveOrder?.(item, 1) }
+
+    const downBtn = append(ops, 'rc-ly-op rc-ly-order', null, 'button')
+    downBtn.type = 'button'
+    downBtn.dataset.action = 'layer-down-' + item.id
+    downBtn.title = '下移一层'
+    downBtn.setAttribute('aria-label', '下移一层')
+    downBtn.disabled = !item.canMoveDown
+    glyph(downBtn, 'down', 12)
+    downBtn.onclick = e => { e.stopPropagation(); onMoveOrder?.(item, -1) }
+
+    const hideBtn = append(ops, 'rc-ly-op rc-ly-eye', null, 'button')
+    hideBtn.type = 'button'
+    hideBtn.dataset.action = 'layer-hide-' + item.id
+    hideBtn.setAttribute('aria-pressed', String(item.ownHidden))
+    if (item.ownHidden) hideBtn.classList.add('rc-ly-eye-off')
+    else if (item.hiddenByAncestor) hideBtn.classList.add('rc-ly-eye-inherited')
+    hideBtn.title = item.ownHidden
+      ? '显示该图层'
+      : item.hiddenByAncestor
+        ? '因上级群组隐藏而不可见（点击切换自身隐藏属性）'
+        : (item.isGroup ? '隐藏该群组及内部卡片' : '隐藏该卡片')
+    hideBtn.setAttribute('aria-label', hideBtn.title)
+    glyph(hideBtn, item.effectiveHidden ? 'eyeOff' : 'eye', 14)
+    hideBtn.onclick = e => {
+      e.stopPropagation()
+      onToggleHide?.(item)
+    }
+  }
+
+  function renderWindow(force = false) {
+    if (!open || !lastState || !cachedTree) return
+    const { selected, selectedInk, palette } = lastState
+    const total = flatRows.length
+    if (total === 0) {
+      virtualMode = false
+      renderedStart = -1
+      renderedEnd = -1
+      body.classList?.remove?.('rc-ly-virtual')
+      const emptyMsg = cachedTree.totalCount === 0
         ? '当前画布暂无图层，双击画布或拖入卡片开始创作'
         : filter === 'hidden'
           ? '当前没有已隐藏的图层'
           : '未找到匹配的图层'
+      const frag = doc.createDocumentFragment()
       append(frag, 'rc-ly-empty', emptyMsg)
+      body.replaceChildren(frag)
+      return
+    }
+
+    if (total <= VIRTUAL_THRESHOLD) {
+      virtualMode = false
+      renderedStart = 0
+      renderedEnd = total
+      body.classList?.remove?.('rc-ly-virtual')
+      const frag = doc.createDocumentFragment()
+      for (let i = 0; i < total; i++) {
+        createRowEl(frag, flatRows[i], selected, selectedInk, palette)
+      }
+      body.replaceChildren(frag)
+      return
+    }
+
+    virtualMode = true
+    body.classList?.add?.('rc-ly-virtual')
+    const scrollTop = Math.max(0, Number(body.scrollTop) || 0)
+    const viewportH = Number(body.clientHeight) > 0 ? Number(body.clientHeight) : 520
+    const visStart = Math.floor(scrollTop / ROW_STRIDE)
+    const visCount = Math.max(1, Math.ceil(viewportH / ROW_STRIDE))
+    const visEnd = Math.min(total, visStart + visCount)
+    if (!force && renderedStart >= 0 && visStart >= renderedStart + 3 && visEnd <= renderedEnd - 3) {
+      return
+    }
+    const start = Math.max(0, visStart - OVERSCAN)
+    const end = Math.min(total, visEnd + OVERSCAN)
+    renderedStart = start
+    renderedEnd = end
+
+    const frag = doc.createDocumentFragment()
+    if (start > 0) {
+      const topPad = append(frag, 'rc-ly-pad')
+      if (topPad.style) topPad.style.height = (start * ROW_STRIDE) + 'px'
+    }
+    for (let i = start; i < end; i++) {
+      createRowEl(frag, flatRows[i], selected, selectedInk, palette)
+    }
+    if (end < total) {
+      const bottomPad = append(frag, 'rc-ly-pad')
+      if (bottomPad.style) bottomPad.style.height = Math.max(0, (total - end) * ROW_STRIDE - 2) + 'px'
     }
     body.replaceChildren(frag)
+  }
+
+  function renderList(rebuildTree = false) {
+    if (!open || !lastState) return
+    if (rebuildTree || treeDirty || !cachedTree) {
+      const { nodes, strokes, getStrokeBounds } = lastState
+      cachedTree = buildLayerTree(nodes, strokes, getStrokeBounds)
+      treeDirty = false
+    }
+    stats.textContent = cachedTree.hiddenCount > 0
+      ? `${cachedTree.totalCount} 项 · ${cachedTree.hiddenCount} 已隐藏`
+      : `${cachedTree.totalCount} 项`
+    showAllBtn.hidden = cachedTree.hiddenCount === 0
+    flatRows = buildFlatRows(cachedTree)
+    renderWindow(true)
   }
 
   return {
@@ -481,11 +562,12 @@ export function layersPanel(root, {
     setOpen(next) {
       open = Boolean(next)
       element.hidden = !open
-      if (open) renderList()
+      if (open) renderList(false)
     },
     update(state) {
       lastState = state
-      if (open) renderList()
+      treeDirty = true
+      if (open) renderList(true)
     },
     destroy() {
       element.remove()

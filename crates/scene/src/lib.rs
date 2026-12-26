@@ -141,6 +141,8 @@ pub struct Scene {
     parents: Vec<Option<usize>>,
     owners: Vec<usize>,
     explicit_hidden: HashSet<usize>,
+    own_hidden_count: usize,
+    fold_gen: u64,
     group_folded_counts: HashMap<usize, usize>,
     mm_hidden: HashMap<usize, usize>,
     mm_counts: HashMap<usize, usize>,
@@ -276,6 +278,37 @@ impl Scene {
 
     pub fn explicitly_hidden(&self, index: usize) -> bool {
         self.explicit_hidden.contains(&index)
+    }
+
+    pub fn own_hidden_count(&self) -> usize {
+        self.own_hidden_count
+    }
+
+    pub fn fold_generation(&self) -> u64 {
+        self.fold_gen
+    }
+
+    /// 查询与世界坐标矩形 `area` 相交且未隐藏的节点索引，并严格按文档 Z-order 升序返回。
+    pub fn query_visible_indices(&self, area: Rect, out: &mut Vec<usize>) {
+        out.clear();
+        let len = self.canvas.nodes().len();
+        if len == 0 {
+            return;
+        }
+        if len <= 256 {
+            for i in 0..len {
+                if !self.hidden(i) && self.visual_bounds(i).intersects(area) {
+                    out.push(i);
+                }
+            }
+            return;
+        }
+        self.ensure_spatial();
+        let mut cache = self.spatial.borrow_mut();
+        cache.grid.query_rect(area, out);
+        drop(cache);
+        out.retain(|&i| !self.hidden(i) && self.visual_bounds(i).intersects(area));
+        out.sort_unstable();
     }
 
     pub fn group_folded_count(&self, index: usize) -> usize {
@@ -463,6 +496,7 @@ impl Scene {
 
     fn sync_explicit_hidden(&mut self) {
         self.explicit_hidden.clear();
+        self.own_hidden_count = 0;
         let nodes = self.canvas.nodes();
         let mut hidden_groups = Vec::new();
         for (i, n) in nodes.iter().enumerate() {
@@ -471,6 +505,7 @@ impl Scene {
                 .and_then(|v| v.as_bool())
                 == Some(true)
             {
+                self.own_hidden_count += 1;
                 self.explicit_hidden.insert(i);
                 if matches!(n.kind, NodeKind::Group { .. }) {
                     hidden_groups.push(i);
@@ -490,6 +525,7 @@ impl Scene {
 
     // 线性计算最外层代理组，复用已走过的父链，连线每帧只需两次索引查找。
     fn update_owners(&mut self) {
+        self.fold_gen = self.fold_gen.wrapping_add(1);
         self.invalidate_spatial();
         self.sync_explicit_hidden();
         self.sync_mindmap_folds();

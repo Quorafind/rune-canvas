@@ -7,6 +7,7 @@ import { mount } from '../web/studio.js'
 import { Camera, contains, visualBounds, marqueeHits } from '../web/ui/geometry.js'
 import { createSpatialIndex } from '../web/ui/spatial-index.js'
 import { createView } from '../web/ui/view.js'
+import { layersPanel } from '../web/ui/layers-panel.js'
 import { createEmbed } from '../web/embedded.js'
 import { normalizePreferences } from '../web/preferences.js'
 import { hitShape, isShape } from '../web/shapes.js'
@@ -752,4 +753,50 @@ test('子画布携带草稿退回父画布后，save / saveAuto / package 均自
   assert.equal(studio.isDirty(), false)
 
   studio.destroy()
+})
+
+test('layersPanel 在大量节点下启用固定行高虚拟滚动，滚动与搜索均保持极少 DOM 挂载', () => {
+  const { doc } = makeDom()
+  const root = doc.createElement('div')
+  const panel = layersPanel(root, {})
+  const nodes = Array.from({ length: 1200 }, (_, i) => ({
+    id: `card-${i}`,
+    type: 'text',
+    x: (i % 40) * 300,
+    y: Math.floor(i / 40) * 200,
+    width: 240,
+    height: 140,
+    text: `卡片标题 #${i}`,
+  }))
+  panel.update({ nodes, strokes: [], selected: new Set(), selectedInk: new Set(), palette: null })
+  panel.setOpen(true)
+
+  const body = walk(root).find(el => el.classList.contains('rc-ly-body'))
+  assert.ok(body)
+  assert.equal(body.classList.contains('rc-ly-virtual'), true, '超过阈值应自动启用虚拟滚动模式')
+  const rowsTop = walk(body).filter(el => el.classList.contains('rc-ly-row'))
+  assert.ok(rowsTop.length > 15 && rowsTop.length < 60, `首屏仅应挂载视口与缓冲行，实际 ${rowsTop.length}`)
+  const padsTop = walk(body).filter(el => el.classList.contains('rc-ly-pad'))
+  assert.equal(padsTop.length, 1, '滚动在顶部时仅需底部垫片')
+  assert.equal(rowsTop[0].dataset.layerId, 'card-1199', 'Z-order 最顶层节点应排首位')
+
+  // 向下滚动 500 行后，窗口切片跟随移动且上下双垫片维持总滚动高度
+  body.clientHeight = 512
+  body.scrollTop = 500 * 32
+  body.dispatch('scroll')
+  const rowsMid = walk(body).filter(el => el.classList.contains('rc-ly-row'))
+  const padsMid = walk(body).filter(el => el.classList.contains('rc-ly-pad'))
+  assert.equal(padsMid.length, 2, '滚至中部时应有上下双垫片')
+  assert.ok(rowsMid.some(r => r.dataset.layerId === 'card-699'), '滚动至第 500 行应渲染对应中段节点')
+
+  // 输入精确搜索关键词后退回普通少量列表并精准命中
+  const input = walk(root).find(el => el.classList.contains('rc-ly-input'))
+  input.value = '#1188'
+  input.oninput()
+  const rowsFiltered = walk(body).filter(el => el.classList.contains('rc-ly-row'))
+  assert.equal(rowsFiltered.length, 1)
+  assert.equal(rowsFiltered[0].dataset.layerId, 'card-1188')
+  assert.equal(body.classList.contains('rc-ly-virtual'), false, '筛选后少量结果应退出虚拟模式')
+
+  panel.destroy()
 })

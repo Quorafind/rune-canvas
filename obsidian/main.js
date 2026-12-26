@@ -15,7 +15,7 @@ import { nestedHost } from "./nested.js";
 import { buildBaseSampleTemplate, mountBase, openBase } from "./bases.js";
 import { collectBacklinks } from "./backlinks.js";
 import { hasTemplaterSyntax, renderBaseTemplate } from "./templater.js";
-import { mountNativeNote } from "./native-note.js";
+import { hasCachedNativeNote, mountNativeNote } from "./native-note.js";
 import { installCanvasMenus, populateMenu, revealFileInExplorer, showCanvasMenu } from "./context-menu.js";
 import { buildFolderDropMenu, buildMultiFileDropMenu, categorizeFiles, collectFolderFiles, isVaultFolder } from "./drop-menu.js";
 import { installNoteEmbeds } from "./note-embeds.js";
@@ -1012,6 +1012,7 @@ class CanvasView extends FileView {
         }
       },
       mountNote: (parent,node,initial,hooks,options)=>mountNativeNote(this,parent,node,initial,hooks,options),
+      hasCachedNote: (node, initial) => hasCachedNativeNote(this, this.contentEl?.ownerDocument, node, initial),
       createCardNote: (text) => this.document.createSharedNote(text, this.plugin.preferences),
       createVaultNote: () => askNewNotePath(this.app, this.document, this.plugin.preferences),
       parseCardReference: (text) => this.document.noteReference(text),

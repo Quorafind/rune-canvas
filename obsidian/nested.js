@@ -2,7 +2,7 @@ import { TFile } from "obsidian";
 import { collectBacklinks } from "./backlinks.js";
 import { buildBaseSampleTemplate, mountBase, openBase } from "./bases.js";
 import { revealFileInExplorer } from "./context-menu.js";
-import { mountNativeNote } from "./native-note.js";
+import { hasCachedNativeNote, mountNativeNote } from "./native-note.js";
 import { hasTemplaterSyntax, renderBaseTemplate } from "./templater.js";
 import { VaultDocument, safePath } from "./vault.js";
 
@@ -153,6 +153,9 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
         if (!note) return null;
         mounted.add(note);
         return { ...note, destroy() { if (mounted.delete(note)) note.destroy(); } };
+      },
+      hasCachedNote(item, initial) {
+        return hasCachedNativeNote(baseView, view.contentEl?.ownerDocument, item, initial);
       },
       revealFile: async (ref = null) => {
         check();

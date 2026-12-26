@@ -554,3 +554,14 @@
 .theme-dark .rc-studio .rc-note .rc-md-line[data-kind=rule]:not(.rc-md-source) .rc-md-alt {background:var(--rc-line)}
 .theme-dark .rc-studio .rc-note .rc-md-line.rc-md-source {background:color-mix(in srgb,var(--rc-accent) 12%,transparent)}
 .theme-dark .rc-studio .rc-note .rc-md-source .rc-md-mark {color:var(--rc-dim)}
+.rc-cm-baker-host {
+  position:fixed;
+  left:-99999px;
+  top:0;
+  width:280px;
+  height:360px;
+  overflow:hidden;
+  visibility:hidden;
+  pointer-events:none;
+  contain:strict;
+}

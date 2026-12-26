@@ -18,6 +18,7 @@ mod history_panel;
 mod layers_panel;
 #[path = "minimap.rs"]
 mod minimap;
+pub(crate) use minimap::MinimapCache;
 #[path = "quick_settings.rs"]
 mod quick_settings;
 #[path = "selection_placement.rs"]

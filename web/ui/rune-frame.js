@@ -4,6 +4,7 @@ import { mediaKind } from '../media.js'
 import {isDrawing} from './drawing-file.js'
 import { themeTokens } from '../themes.js'
 import { hasCustomEdgeStyle } from './edge-path.js'
+import { edgeStyleClasses } from '../edge-style-menu.js'
 
 // 与 Rune 侧按相同顺序读取。RGB24 与标志按整数值存放，均可由 f32 精确表示。
 const NODE=8, EDGE=10, EMPTY=new Float32Array(0)
@@ -122,20 +123,23 @@ function packEdges(s,view,theme) {
   const items=s.edges
   const moving=s.gesture?.kind==='wire' && s.gesture.moved ? s.gesture.edge : null
   let data=EMPTY,used=0
-  for(let i=0;i<items.length;i++){
-    const edge=items[i]
-    if (edge===moving || edge.fromNode===edge.toNode || hasCustomEdgeStyle(edge)) continue
-    // 复用视图解析后的真实曲线，折叠组的代理端口与 SVG 拾取区保持一致。
-    const path=view.getCurve(edge)
-    if (!path) continue
-    const {p,c,d,q}=path
+  const emit=(edge,path)=>{
+    if (edge===moving || edge.fromNode===edge.toNode || hasCustomEdgeStyle(edge) || edgeStyleClasses(edge, s.edgeMenuConfig).length) return
+    const curvePath=path??view.getCurve(edge)
+    if (!curvePath) return
+    const {p,c,d,q}=curvePath
     const x0=p.x*z+ox,y0=p.y*z+oy,cx0=c.x*z+ox,cy0=c.y*z+oy
     const x1=q.x*z+ox,y1=q.y*z+oy,cx1=d.x*z+ox,cy1=d.y*z+oy
     // 贝塞尔曲线始终落在控制点凸包中。仅检查端点会丢失从视口外折回来的连线。
     if (Math.min(x0,x1,cx0,cx1)>s.w+ARROW || Math.max(x0,x1,cx0,cx1) < -ARROW ||
         Math.min(y0,y1,cy0,cy1)>s.h+ARROW || Math.max(y0,y1,cy0,cy1) < -ARROW ||
-        !Number.isFinite(x0+y0+x1+y1+cx0+cy0+cx1+cy1)) continue
-    if (used===0) data=new Float32Array(items.length*EDGE)
+        !Number.isFinite(x0+y0+x1+y1+cx0+cy0+cx1+cy1)) return
+    if (used===0) data=new Float32Array(Math.min(items.length,4096)*EDGE)
+    if (used+EDGE>data.length){
+      const grown=new Float32Array(Math.min(items.length*EDGE,Math.max(data.length*2,used+EDGE)))
+      grown.set(data)
+      data=grown
+    }
     data[used++]=x0
     data[used++]=y0
     data[used++]=cx0
@@ -147,6 +151,21 @@ function packEdges(s,view,theme) {
     data[used++]=tint(edge.color, theme)?.rgb ?? theme.wireColor
     data[used++]=(edge.fromEnd==='arrow'?START_ARROW:0) | (edge.toEnd!=='none'?END_ARROW:0) |
       (s.edge===edge.id?EDGE_SELECTED:0)
+  }
+  if (items.length>512 && !s.gesture?.geometry && typeof view.queryEdgesInBox==='function' && z>0 && s.w>0 && s.h>0) {
+    const worldBox={
+      x:(-ARROW-ox)/z,
+      y:(-ARROW-oy)/z,
+      width:(s.w+ARROW*2)/z,
+      height:(s.h+ARROW*2)/z,
+    }
+    view.queryEdgesInBox(worldBox,(idx,cachedPath)=>{
+      emit(items[idx],cachedPath)
+    })
+    return compact(data,used)
+  }
+  for(let i=0;i<items.length;i++){
+    emit(items[i],null)
   }
   return compact(data,used)
 }

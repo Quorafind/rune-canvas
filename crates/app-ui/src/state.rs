@@ -236,6 +236,7 @@ pub struct State {
     pub layers_open: bool,
     pub layers_query: TextEdit,
     pub layers_filter: LayerFilter,
+    pub layers_limit: usize,
     pub history_open: bool,
     pub history_entries: Vec<HistoryEntry>,
     pub(crate) history_store: HistoryStore,
@@ -243,6 +244,7 @@ pub struct State {
     pub zoom_to_pointer: bool,
     pub minimap_visible: bool,
     pub minimap_drag: Option<MinimapDrag>,
+    pub(crate) minimap_cache: std::cell::RefCell<crate::controls::MinimapCache>,
     pub default_theme: crate::themes::ThemeId,
     grid_theme_dot: u32,
     pub auto_save: bool,
@@ -406,6 +408,7 @@ impl State {
             layers_open: false,
             layers_query: TextEdit::default(),
             layers_filter: LayerFilter::All,
+            layers_limit: 250,
             history_open: false,
             history_entries: Vec::new(),
             history_store: HistoryStore::default(),
@@ -413,6 +416,7 @@ impl State {
             zoom_to_pointer: true,
             minimap_visible: true,
             minimap_drag: None,
+            minimap_cache: Default::default(),
             default_theme: crate::themes::ThemeId::Default,
             grid_theme_dot: crate::themes::ThemeId::Default.colors().dot,
             auto_save: true,
@@ -612,6 +616,8 @@ impl State {
         self.search_index = 0;
         self.layers_query = TextEdit::default();
         self.layers_filter = LayerFilter::All;
+        self.layers_limit = 250;
+        self.minimap_cache.borrow_mut().clear();
     }
 
     pub(crate) fn loaded(&mut self, doc: Document) {
@@ -639,9 +645,7 @@ impl State {
         self.ready = true;
         self.reload_history();
         self.fit();
-        for index in 0..self.scene.canvas.nodes().len() {
-            self.parse(index);
-        }
+        self.parse_visible_notes();
     }
 
     pub fn resize(&mut self, size: Point) {
@@ -710,7 +714,7 @@ impl State {
         Rect::new(p.x, p.y, r.width * z, r.height * z)
     }
 
-    fn world_viewport(&self) -> Rect {
+    pub(crate) fn world_viewport(&self) -> Rect {
         let origin = self.camera.screen_to_world(Point::ZERO);
         let span = self.viewport / self.camera.zoom();
         Rect::new(origin.x, origin.y, span.x, span.y)
@@ -831,6 +835,54 @@ impl State {
             .parser
             .submit(id.clone(), Arc::<str>::from(source), active);
         self.pending.insert(id, revision);
+    }
+
+    /// 大画布按当前视口与缩放倍率按需投递 Markdown 实时预览解析，避免启动时一次性提交数万任务阻塞首屏。
+    pub(crate) fn parse_visible_notes(&mut self) {
+        let len = self.scene.canvas.nodes().len();
+        if len == 0 {
+            return;
+        }
+        if len <= 256 {
+            for index in 0..len {
+                let id = &self.scene.canvas.nodes()[index].id;
+                if !self.previews.contains_key(id) && !self.pending.contains_key(id) {
+                    self.parse(index);
+                }
+            }
+            return;
+        }
+        if let Some(editing_idx) = self.editing.index
+            && editing_idx < len
+        {
+            let id = &self.scene.canvas.nodes()[editing_idx].id;
+            if !self.previews.contains_key(id) && !self.pending.contains_key(id) {
+                self.parse(editing_idx);
+            }
+        }
+        let z = self.camera.zoom();
+        if z < 0.22 {
+            return;
+        }
+        let mut vis = Vec::new();
+        self.scene
+            .query_visible_indices(self.world_viewport(), &mut vis);
+        let mut submitted = 0usize;
+        for index in vis {
+            let r = self.scene.rect(index);
+            if r.width * z < 48.0 || r.height * z < 28.0 {
+                continue;
+            }
+            let id = &self.scene.canvas.nodes()[index].id;
+            if self.previews.contains_key(id) || self.pending.contains_key(id) {
+                continue;
+            }
+            self.parse(index);
+            submitted += 1;
+            if submitted >= 64 {
+                break;
+            }
+        }
     }
 
     pub fn begin_edit(&mut self, index: usize, line: usize, tx: &mut Tx) {
@@ -1116,9 +1168,7 @@ impl State {
 
     /// 统计画布上显式隐藏的节点与笔迹总数（用于左侧图层按钮与顶部状态）。
     pub fn hidden_layer_count(&self) -> usize {
-        let hidden_nodes = (0..self.scene.canvas.nodes().len())
-            .filter(|&i| self.scene.node_own_hidden(i))
-            .count();
+        let hidden_nodes = self.scene.own_hidden_count();
         let hidden_strokes = self.ink.strokes().iter().filter(|s| s.hidden).count();
         hidden_nodes + hidden_strokes
     }
@@ -1563,9 +1613,7 @@ impl State {
         self.ink_cache = Default::default();
         self.pending.clear();
         self.previews.clear();
-        for index in 0..self.scene.canvas.nodes().len() {
-            self.parse(index);
-        }
+        self.parse_visible_notes();
         self.commit(moved_scene, moved_ink);
         self.sync_theme_grid();
         self.message = Some("已回档至所选版本（可 Ctrl+Z 撤销）".into());
@@ -1814,6 +1862,7 @@ impl State {
         }
         let forced = self.media.needs_plan();
         if replan || forced {
+            self.parse_visible_notes();
             self.media_view = (!changing).then_some(view);
             self.media.set_zoom(view.zoom);
             update |= self.update_media(view.scale, forced);
