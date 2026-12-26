@@ -1,6 +1,6 @@
 {
   "name": "rune-canvas-bundles",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "private": true,
   "scripts": {
     "build": "node tools/build-plugin.mjs",
