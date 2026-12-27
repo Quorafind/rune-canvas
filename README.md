@@ -27,6 +27,11 @@ A high-performance infinite canvas built with **Rust 2024** and **Rune**, target
 
 ## Key Features
 
+- **Native Multi-Tab Desktop, Tabbed Preferences & Cascading Submenus (All Platforms)**:
+  - **Integrated Titlebar Multi-Tab Sessions (Desktop)**: Open multiple canvases in one native Rune window with O(1) active-slot tab switching, background autosave polling, path deduplication, middle-click close, and unsaved-close protection (`Ctrl+T` / `Ctrl+W`).
+  - **Centered Tabbed Settings & Persistent Preferences**: Unified cross-platform preference persistence on desktop (format, autosave/blur/close-save, note folder rules, 8 themes, 5 grid textures, 8-way resize mode, group-delete contents, smart folder drop, and MindMap defaults) with expandable dropdown menus instead of blind click-cycling.
+  - **Cascading Document & Context Submenus + File Reveal (`Ctrl+Shift+R`)**: Two/three-level floating document & context menus and partitioned selection sub-bars across desktop, Web, Obsidian, and Morz, with one-click file-manager reveal/open and clean path display/copy (stripping Windows `\\?\` verbatim prefixes).
+  - **Snug MindMap Collapse Toggles & On-Demand Card Scrollbars**: Desktop MindMap collapse pills sit snug (`4 px`) against node edges with hover-bridge retention so moving the pointer to click never dismisses them; Obsidian, Web, and Morz cards strip spurious CM6/baker inline bottom padding so fitted cards never show false scrollbars, and overflowed cards keep scrollbars hidden until actively scrolling.
 - **20,000-Card 60 FPS Performance Engine (All Platforms)**:
   - **WebGPU & Native Rust Desktop**: Far-zoom single-shape miniature card batching, sub-pixel micro-edge simplification, `1024`-grid edge spatial indexing with far-zoom SVG edge LOD, spatial viewport culling, on-demand visible Markdown parsing, and a 2× supersampled offscreen `MinimapCache` keeping 20,000-card boards at **52–60 FPS** (up from 0.26–7.9 FPS).
   - **Obsidian & Morz Lightweight GPU Canvas 2D Surface (`canvas2d-gpu`)**: A `< 4 KB` hardware-accelerated Canvas 2D surface keeps plugin bundles around `1.5 MiB` while enabling full far-zoom 0-DOM LOD and far-zoom edge LOD inside Obsidian and Morz.
