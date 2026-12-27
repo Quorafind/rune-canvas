@@ -11,9 +11,20 @@ use std::collections::VecDeque;
 pub enum Action {
     Tool(Tool),
     New,
+    NewTab,
+    CloseTab,
     Open,
+    RevealCurrentFile,
+    CopyCurrentPath,
+    RevealSelectedFile,
+    OpenSelectedFile,
+    NewMarkdownNote,
     SetAssetRoot,
     ClearAssetRoot,
+    OpenSettings,
+    OpenHistory,
+    Help,
+    ResetZoom,
     Save,
     SaveAsCanvas,
     SaveAsExcalidraw,
@@ -53,6 +64,7 @@ pub enum Action {
     SelectAll,
     GroupSelection,
     GroupFrame,
+    OptimizeLayout,
     Fit,
     Minimap,
     Copy,
@@ -65,6 +77,8 @@ pub enum Action {
     MindmapLayout,
     MindmapSelectSubtree,
     MindmapSplitHeadings,
+    MindmapExportMd,
+    MindmapExportSubtreeMd,
     Search,
     CardFold,
     CardFoldAll,
@@ -115,6 +129,7 @@ pub struct Timeline {
 enum Field {
     Link(Point),
     Title(usize),
+    MarkdownNote(Point),
 }
 pub struct Prompt {
     field: Field,
@@ -336,12 +351,51 @@ impl State {
         }
     }
 
+    #[cfg(test)]
     pub fn cycle_edit_enter_mode(&mut self) {
         self.edit_enter_mode = self.edit_enter_mode.next();
+        self.persist_preferences();
     }
 
-    pub fn cycle_wheel_mode(&mut self) {
-        self.wheel_mode = self.wheel_mode.next();
+    /// 统一删除选中对象：根据 `delete_group_contents` 决定是否级联移除分组内卡片与自由笔迹，
+    /// 保证单步原子可撤销且不污染笔迹选区。
+    fn delete_selection_respecting_group_pref(&mut self) -> (bool, bool) {
+        let include = self.delete_group_contents;
+        let group_rects = if include {
+            self.scene.selected_group_bounds()
+        } else {
+            Vec::new()
+        };
+        let had_group = !group_rects.is_empty();
+        let (nodes_deleted, node_cascaded) = self.scene.delete_selected_with_contents(include);
+        let (ink_deleted, ink_cascaded) = if had_group {
+            let mut ink_cascaded = 0usize;
+            let mut kept = Vec::with_capacity(self.ink.strokes().len());
+            for (i, stroke) in self.ink.strokes().iter().enumerate() {
+                let selected = self.ink.selected(i);
+                let in_group = !selected
+                    && group_rects
+                        .iter()
+                        .any(|r| r.contains_rect(stroke.bounds()));
+                if in_group {
+                    ink_cascaded += 1;
+                }
+                if !selected && !in_group {
+                    kept.push(stroke.clone());
+                }
+            }
+            let deleted = self.ink.replace_strokes(kept);
+            (deleted, ink_cascaded)
+        } else {
+            (self.ink.delete_selected(), 0)
+        };
+        let total_cascaded = node_cascaded + ink_cascaded;
+        if had_group && total_cascaded > 0 {
+            self.message = Some(format!(
+                "已删除分组及组内 {total_cascaded} 个对象（Ctrl+Z 可撤销）"
+            ));
+        }
+        (nodes_deleted, ink_deleted)
     }
 
     fn collect_mindmap_subtree(&self, roots: &[usize]) -> Vec<usize> {
@@ -1013,37 +1067,55 @@ impl State {
         };
         let value = prompt.value.text.trim().to_owned();
         tx.blur();
-        let changed = match prompt.field {
-            Field::Title(i) => self.scene.set_title(i, value),
-            Field::Link(at) if !value.is_empty() => {
-                self.add_node_maybe_wired(
-                    Node::new(
-                        self.next_id(),
-                        (at.x - 145.) as i64,
-                        (at.y - 50.) as i64,
-                        290,
-                        100,
-                        NodeKind::Link { url: value },
-                    ),
-                    false,
-                );
-                true
+        match prompt.field {
+            Field::MarkdownNote(at) => {
+                if !value.is_empty() {
+                    self.create_markdown_note_at(&value, at, tx);
+                }
             }
-            _ => false,
-        };
-        self.commit(changed, false);
+            Field::Title(i) => {
+                let changed = self.scene.set_title(i, value);
+                self.commit(changed, false);
+            }
+            Field::Link(at) => {
+                if !value.is_empty() {
+                    self.add_node_maybe_wired(
+                        Node::new(
+                            self.next_id(),
+                            (at.x - 145.) as i64,
+                            (at.y - 50.) as i64,
+                            290,
+                            100,
+                            NodeKind::Link { url: value },
+                        ),
+                        false,
+                    );
+                    self.commit(true, false);
+                }
+            }
+        }
     }
 
     pub fn act(&mut self, action: Action, tx: &mut Tx) {
         use Action::*;
         let at = self.menu_world();
         self.context_menu = None;
-        if !matches!(action, Note | Group | Link | Import | Formula | Mermaid | Pdf) {
+        if !matches!(
+            action,
+            Note | Group | Link | Import | Formula | Mermaid | Pdf | NewMarkdownNote
+        ) {
             self.pending_wire = None;
         }
         if !matches!(
             action,
-            Note | Group | Link | Import | Formula | Mermaid | Pdf | RegionSavePng
+            Note | Group
+                | Link
+                | Import
+                | Formula
+                | Mermaid
+                | Pdf
+                | NewMarkdownNote
+                | RegionSavePng
         ) {
             self.pending_region = None;
         }
@@ -1053,13 +1125,38 @@ impl State {
         if self.exporting {
             return;
         }
-        if !self.ready && !matches!(action, New | Open | SetAssetRoot | ClearAssetRoot | Pin) {
+        if !self.ready
+            && !matches!(
+                action,
+                New | NewTab
+                    | CloseTab
+                    | Open
+                    | RevealCurrentFile
+                    | CopyCurrentPath
+                    | SetAssetRoot
+                    | ClearAssetRoot
+                    | OpenSettings
+                    | Pin
+            )
+        {
             return;
         }
         if self.dragging() {
             self.cancel_drag();
         }
-        if !matches!(action, Save | SaveQuit | Fit | Pin | Minimap) {
+        if !matches!(
+            action,
+            Save | SaveQuit
+                | Fit
+                | ResetZoom
+                | Pin
+                | Minimap
+                | OpenSettings
+                | OpenHistory
+                | Help
+                | RevealCurrentFile
+                | CopyCurrentPath
+        ) {
             self.finish_edit();
         }
         let (a, b) = match action {
@@ -1072,8 +1169,43 @@ impl State {
                 self.new_file();
                 return;
             }
+            NewTab => {
+                self.new_tab();
+                return;
+            }
+            CloseTab => {
+                let idx = self.tabs.active;
+                self.request_close_tab(idx, tx);
+                return;
+            }
             Open => {
                 self.open_dialog(tx);
+                return;
+            }
+            RevealCurrentFile => {
+                self.reveal_current_file(tx);
+                return;
+            }
+            CopyCurrentPath => {
+                self.copy_current_path(tx);
+                return;
+            }
+            RevealSelectedFile => {
+                self.reveal_selected_file(tx);
+                return;
+            }
+            OpenSelectedFile => {
+                self.open_selected_file(tx);
+                return;
+            }
+            NewMarkdownNote => {
+                self.change_tool(crate::state::Tool::Select);
+                self.prompt(
+                    Field::MarkdownNote(at.unwrap_or_else(|| self.center())),
+                    "新建 Markdown 笔记名称",
+                    "",
+                    tx,
+                );
                 return;
             }
             SetAssetRoot => {
@@ -1084,9 +1216,29 @@ impl State {
                 self.set_asset_root(None);
                 return;
             }
+            OpenSettings => {
+                self.backlinks.close();
+                self.settings_open = true;
+                self.open_dropdown = None;
+                return;
+            }
+            OpenHistory => {
+                self.backlinks.close();
+                self.history_open = !self.history_open;
+                return;
+            }
+            Help => {
+                self.help = true;
+                return;
+            }
+            ResetZoom => {
+                self.camera.stop();
+                self.zoom(self.viewport * 0.5, 1. / self.camera.zoom());
+                return;
+            }
             Save | SaveQuit => {
                 if self.path.is_none() {
-                    self.save_dialog("canvas", action == SaveQuit, tx);
+                    self.save_dialog(self.new_format.extension(), action == SaveQuit, tx);
                 } else {
                     self.save(action == SaveQuit);
                 }
@@ -1152,6 +1304,7 @@ impl State {
             Minimap => {
                 self.minimap_visible = !self.minimap_visible;
                 self.minimap_drag = None;
+                self.persist_preferences();
                 return;
             }
             Link => {
@@ -1192,6 +1345,10 @@ impl State {
             }
             GroupSelection => self.group_selection(false),
             GroupFrame => self.group_selection(true),
+            OptimizeLayout => {
+                self.optimize_selected_layout();
+                return;
+            }
             EdgeShape(shape) => (self.set_edge_shape(shape), false),
             EdgeDash(dash) => (self.set_edge_dash(dash), false),
             EdgeThickness(thickness) => (self.set_edge_thickness(thickness), false),
@@ -1199,7 +1356,10 @@ impl State {
                 if let Some(rect) = self.pending_region.take() {
                     match self.export_region_png(rect) {
                         Ok(path) => {
-                            self.message = Some(format!("已保存选中区域截图：{}", path.display()));
+                            self.message = Some(format!(
+                                "已保存选中区域截图：{}",
+                                crate::storage::display_path(&path)
+                            ));
                         }
                         Err(err) => self.message = Some(err),
                     }
@@ -1214,7 +1374,7 @@ impl State {
                 if self.mindmap_delete_selected() {
                     return;
                 }
-                (self.scene.delete_selected(), self.ink.delete_selected())
+                self.delete_selection_respecting_group_pref()
             }
             MindmapToggle => {
                 self.mindmap_toggle_mode();
@@ -1242,6 +1402,14 @@ impl State {
             }
             MindmapSplitHeadings => {
                 self.mindmap_split_headings();
+                return;
+            }
+            MindmapExportMd => {
+                self.mindmap_export_markdown(false, tx);
+                return;
+            }
+            MindmapExportSubtreeMd => {
+                self.mindmap_export_markdown(true, tx);
                 return;
             }
             Search => {
@@ -1306,7 +1474,12 @@ impl State {
                     return;
                 };
                 match self.export_card_png(index) {
-                    Ok(path) => self.message = Some(format!("已保存卡片图片：{}", path.display())),
+                    Ok(path) => {
+                        self.message = Some(format!(
+                            "已保存卡片图片：{}",
+                            crate::storage::display_path(&path)
+                        ))
+                    }
                     Err(err) => self.message = Some(err),
                 }
                 return;
@@ -1346,7 +1519,7 @@ impl State {
                 if self.mindmap_delete_selected() {
                     return;
                 }
-                (self.scene.delete_selected(), self.ink.delete_selected())
+                self.delete_selection_respecting_group_pref()
             }
             Paste => {
                 let p = at.unwrap_or_else(|| {

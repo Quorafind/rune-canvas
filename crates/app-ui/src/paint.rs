@@ -36,23 +36,79 @@ pub(crate) fn tint_with(c: Option<&CanvasColor>, palette: &[u32; 6], fallback: C
     }
 }
 
-pub fn dot() -> Pixels {
-    dot_with_color(crate::themes::ThemeId::Default.colors().dot)
-}
-
-pub fn dot_with_color(rgb: u32) -> Pixels {
-    // 一个小透明纹理重复采样，平移只改变相位，无需每帧分配几千个圆。
+/// 生成 5 种画布背景网格平铺纹理（Dots / Lines / Blueprint 副线 / Cross / Ruled）。
+pub fn grid_tile(style: crate::preferences::GridStyle, rgb: u32) -> Pixels {
     let r = ((rgb >> 16) & 0xff) as u8;
     let g = ((rgb >> 8) & 0xff) as u8;
     let b = (rgb & 0xff) as u8;
-    let mut bytes = Vec::with_capacity(48 * 48 * 4);
-    for y in 0..48 {
-        for x in 0..48 {
-            let d = (x as f32 - 23.5).hypot(y as f32 - 23.5);
-            bytes.extend([r, g, b, (175. * (2.8 - d).clamp(0., 1.)) as u8]);
+    let size = 48usize;
+    let mut bytes = Vec::with_capacity(size * size * 4);
+    for y in 0..size {
+        for x in 0..size {
+            let alpha: u8 = match style {
+                crate::preferences::GridStyle::Dots => {
+                    let d = (x as f32 - 23.5).hypot(y as f32 - 23.5);
+                    (175. * (2.8 - d).clamp(0., 1.)) as u8
+                }
+                crate::preferences::GridStyle::Lines => {
+                    if x == 0 || y == 0 {
+                        88
+                    } else if x == 1 || y == 1 {
+                        36
+                    } else {
+                        0
+                    }
+                }
+                crate::preferences::GridStyle::Blueprint => {
+                    if x == 0 || y == 0 {
+                        58
+                    } else {
+                        0
+                    }
+                }
+                crate::preferences::GridStyle::Cross => {
+                    let dx = (x as f32 - 23.5).abs();
+                    let dy = (y as f32 - 23.5).abs();
+                    let on_h = dy <= 0.9 && dx <= 4.5;
+                    let on_v = dx <= 0.9 && dy <= 4.5;
+                    if on_h || on_v { 138 } else { 0 }
+                }
+                crate::preferences::GridStyle::Ruled => {
+                    if y == 0 {
+                        92
+                    } else if y == 1 {
+                        36
+                    } else {
+                        0
+                    }
+                }
+            };
+            bytes.extend([r, g, b, alpha]);
         }
     }
-    Pixels::from_rgba(48, 48, bytes)
+    Pixels::from_rgba(size as u32, size as u32, bytes)
+}
+
+/// 双级工程方格（Blueprint）的 5× 主网格线纹理。
+pub fn blueprint_major_tile(rgb: u32) -> Pixels {
+    let r = ((rgb >> 16) & 0xff) as u8;
+    let g = ((rgb >> 8) & 0xff) as u8;
+    let b = (rgb & 0xff) as u8;
+    let size = 48usize;
+    let mut bytes = Vec::with_capacity(size * size * 4);
+    for y in 0..size {
+        for x in 0..size {
+            let alpha = if x == 0 || y == 0 {
+                138
+            } else if x == 1 || y == 1 {
+                54
+            } else {
+                0
+            };
+            bytes.extend([r, g, b, alpha]);
+        }
+    }
+    Pixels::from_rgba(size as u32, size as u32, bytes)
 }
 
 fn grid(s: &State) -> El {
@@ -64,16 +120,52 @@ fn grid(s: &State) -> El {
     while step < 15. {
         step *= 2.;
     }
-    let phase = |x: f64| (x.rem_euclid(step) - 0.5 * step) as f32;
-    el().key("grid")
+    let centered = matches!(
+        s.grid_style,
+        crate::preferences::GridStyle::Dots | crate::preferences::GridStyle::Cross
+    );
+    let phase = |x: f64, period: f64, center: bool| {
+        if center {
+            (x.rem_euclid(period) - 0.5 * period) as f32
+        } else {
+            x.rem_euclid(period) as f32
+        }
+    };
+    let mut layer = el()
+        .key("grid")
         .absolute(0., 0.)
         .w_full()
         .h_full()
         .pixels_wrap(
             &s.grid,
-            [phase(q.x), phase(q.y), step as f32, step as f32],
+            [
+                phase(q.x, step, centered),
+                phase(q.y, step, centered),
+                step as f32,
+                step as f32,
+            ],
             PixelsWrap::Repeat,
-        )
+        );
+    if s.grid_style == crate::preferences::GridStyle::Blueprint {
+        let major = step * 5.;
+        layer = layer.child(
+            el().key("grid-major")
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .pixels_wrap(
+                    &s.grid_major,
+                    [
+                        phase(q.x, major, false),
+                        phase(q.y, major, false),
+                        major as f32,
+                        major as f32,
+                    ],
+                    PixelsWrap::Repeat,
+                ),
+        );
+    }
+    layer
 }
 
 fn xy(p: Point) -> [f32; 2] {
@@ -351,8 +443,18 @@ fn edges(s: &State) -> El {
             && let Some(label) = &edge.label
             && !editing_this_edge
         {
+            let compact = s.compact_edge_labels
+                && !selected
+                && !focused
+                && label.chars().count() > 14;
+            let shown: String = if compact {
+                let prefix: String = label.chars().take(13).collect();
+                format!("{prefix}…")
+            } else {
+                label.clone()
+            };
             let z = s.camera.zoom() as f32;
-            let w = (label.chars().count() as f32 * 12. + 18.) * z;
+            let w = (shown.chars().count() as f32 * 12. + 18.) * z;
             tags.push(
                 el().absolute(pt.x as f32 - w / 2., pt.y as f32 - 11. * z)
                     .size(w, 22. * z)
@@ -361,7 +463,7 @@ fn edges(s: &State) -> El {
                     .fill(th.paper())
                     .border(1., color.alpha(0.32))
                     .child(
-                        text(label.clone())
+                        text(shown)
                             .font(TextStyle::new(11.5 * z, 550.))
                             .color(th.ink().mix(color, 0.55)),
                     ),
@@ -993,11 +1095,31 @@ fn overlay(s: &State, visible_indices: &[usize]) -> El {
                     Color::WHITE.mix(active, magnet),
                 );
         }
-        if highlight > 0. && !s.scene.collapsed(i) {
-            let x = (rect.x + rect.width) as f32;
-            let y = (rect.y + rect.height) as f32;
+        let node = &s.scene.canvas.nodes()[i];
+        let can_resize = highlight > 0.
+            && !s.scene.collapsed(i)
+            && !canvas_kit::fold::is_card_folded(node);
+        if can_resize {
+            let x0 = rect.x as f32;
+            let y0 = rect.y as f32;
+            let x1 = (rect.x + rect.width) as f32;
+            let y1 = (rect.y + rect.height) as f32;
+            if s.scene.resize_mode == scene::ResizeMode::All
+                && rect.width.min(rect.height) >= 28.
+            {
+                let sd = 8. * highlight;
+                for (cx, cy) in [(x0, y0), (x1, y0), (x0, y1)] {
+                    layer = layer
+                        .rounded_rect([cx - sd / 2., cy - sd / 2., sd, sd], 2., Color::WHITE)
+                        .rounded_rect(
+                            [cx - (sd - 2.) / 2., cy - (sd - 2.) / 2., (sd - 2.).max(1.), (sd - 2.).max(1.)],
+                            1.5,
+                            active.alpha(0.85),
+                        );
+                }
+            }
             let d = 10. * highlight;
-            layer = layer.rounded_rect([x - d / 2., y - d / 2., d, d], 2., active);
+            layer = layer.rounded_rect([x1 - d / 2., y1 - d / 2., d, d], 2., active);
         }
     }
     let mut overlay_el = canvas(layer)
@@ -1372,6 +1494,126 @@ fn extract_ghost(s: &State) -> Option<El> {
     )
 }
 
+const MM_TOGGLE_GAP: f32 = 4.;
+const MM_TOGGLE_H: f32 = 20.;
+const MM_TOGGLE_HOVER_PAD: f32 = 6.;
+
+fn mindmap_toggle_label(s: &State, i: usize) -> String {
+    if s.scene.mindmap_collapsed(i) {
+        let count = s.scene.mindmap_hidden_count(i);
+        if count > 0 {
+            format!("+{count}")
+        } else {
+            "+".into()
+        }
+    } else {
+        "−".into()
+    }
+}
+
+fn mindmap_toggle_visible(s: &State, i: usize) -> bool {
+    if s.camera.zoom() < 0.22
+        || i >= s.scene.canvas.nodes().len()
+        || s.scene.hidden(i)
+        || s.editing.index == Some(i)
+    {
+        return false;
+    }
+    if s.scene.mindmap_parent_sides(i).is_empty() {
+        return false;
+    }
+    s.mindmap_config().enabled
+        || s.scene.mindmap_collapsed(i)
+        || s.scene.selected(i)
+        || s.input.hovered == Some(i)
+}
+
+/// 返回节点 `i` 所有脑图子树折叠按钮的屏幕逻辑坐标矩形 `[x, y, w, h]`。
+pub(crate) fn mindmap_toggle_rects(s: &State, i: usize) -> Vec<(canvas_schema::Side, [f32; 4])> {
+    let sides = s.scene.mindmap_parent_sides(i);
+    if sides.is_empty() || s.camera.zoom() < 0.22 {
+        return Vec::new();
+    }
+    let rect = s.screen_rect(i);
+    let label = mindmap_toggle_label(s, i);
+    let pill_w = match label.chars().count() {
+        0 | 1 => 20.,
+        2 => 24.,
+        _ => 28.,
+    };
+    let pill_h = MM_TOGGLE_H;
+    sides
+        .iter()
+        .map(|&side| {
+            let (bx, by) = match side {
+                canvas_schema::Side::Right => (
+                    rect.x as f32 + rect.width as f32 + MM_TOGGLE_GAP,
+                    rect.y as f32 + rect.height as f32 * 0.5 - pill_h * 0.5,
+                ),
+                canvas_schema::Side::Left => (
+                    rect.x as f32 - pill_w - MM_TOGGLE_GAP,
+                    rect.y as f32 + rect.height as f32 * 0.5 - pill_h * 0.5,
+                ),
+                canvas_schema::Side::Bottom => (
+                    rect.x as f32 + rect.width as f32 * 0.5 - pill_w * 0.5,
+                    rect.y as f32 + rect.height as f32 + MM_TOGGLE_GAP,
+                ),
+                canvas_schema::Side::Top => (
+                    rect.x as f32 + rect.width as f32 * 0.5 - pill_w * 0.5,
+                    rect.y as f32 - pill_h - MM_TOGGLE_GAP,
+                ),
+            };
+            (side, [bx, by, pill_w, pill_h])
+        })
+        .collect()
+}
+
+/// 判定屏幕坐标 `screen` 是否位于节点 `i` 的任一折叠按钮或其与节点边缘的过渡走廊内。
+pub(crate) fn mindmap_toggle_hover_contains(s: &State, i: usize, screen: Point) -> bool {
+    if !mindmap_toggle_visible(s, i) {
+        return false;
+    }
+    let rect = s.screen_rect(i);
+    let rx0 = rect.x as f32;
+    let ry0 = rect.y as f32;
+    let rx1 = (rect.x + rect.width) as f32;
+    let ry1 = (rect.y + rect.height) as f32;
+    let px = screen.x as f32;
+    let py = screen.y as f32;
+    let pad = MM_TOGGLE_HOVER_PAD;
+    mindmap_toggle_rects(s, i).into_iter().any(|(side, [bx, by, bw, bh])| {
+        let (x0, y0, x1, y1) = match side {
+            canvas_schema::Side::Right => (rx1.min(bx) - pad, by - pad, bx + bw + pad, by + bh + pad),
+            canvas_schema::Side::Left => (bx - pad, by - pad, rx0.max(bx + bw) + pad, by + bh + pad),
+            canvas_schema::Side::Bottom => (bx - pad, ry1.min(by) - pad, bx + bw + pad, by + bh + pad),
+            canvas_schema::Side::Top => (bx - pad, by - pad, bx + bw + pad, ry0.max(by + bh) + pad),
+        };
+        px >= x0 && px <= x1 && py >= y0 && py <= y1
+    })
+}
+
+/// 命中当前屏幕上可见的脑图子树折叠按钮（按 Z-order 逆序优先命中顶层节点）。
+pub(crate) fn mindmap_toggle_at(s: &State, screen: Point) -> Option<usize> {
+    if s.camera.zoom() < 0.22 {
+        return None;
+    }
+    let px = screen.x as f32;
+    let py = screen.y as f32;
+    let len = s.scene.canvas.nodes().len();
+    for i in (0..len).rev() {
+        if !mindmap_toggle_visible(s, i) {
+            continue;
+        }
+        if mindmap_toggle_rects(s, i)
+            .into_iter()
+            .any(|(_, [bx, by, bw, bh])| px >= bx && px <= bx + bw && py >= by && py <= by + bh)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
 fn mindmap_toggles(s: &State, visible_indices: &[usize]) -> El {
     let mut layer = el()
         .key("mindmap-toggles")
@@ -1381,55 +1623,16 @@ fn mindmap_toggles(s: &State, visible_indices: &[usize]) -> El {
     if s.camera.zoom() < 0.22 {
         return layer;
     }
-    let mm_on = s.mindmap_config().enabled;
     let nodes = s.scene.canvas.nodes();
     for &i in visible_indices {
-        if s.editing.index == Some(i) {
+        if !mindmap_toggle_visible(s, i) {
             continue;
         }
         let node = &nodes[i];
-        let sides = s.scene.mindmap_parent_sides(i);
-        if sides.is_empty() {
-            continue;
-        }
         let collapsed = s.scene.mindmap_collapsed(i);
-        let hovered_or_selected =
-            mm_on || collapsed || s.scene.selected(i) || s.input.hovered == Some(i);
-        if !hovered_or_selected {
-            continue;
-        }
-        let rect = s.screen_rect(i);
-        let count = s.scene.mindmap_hidden_count(i);
-        let label = if collapsed {
-            if count > 0 {
-                format!("+{count}")
-            } else {
-                "+".into()
-            }
-        } else {
-            "−".into()
-        };
-        let pill_w = if label.len() > 2 { 28. } else { 20. };
-        let pill_h = 20.;
-        for &side in sides {
-            let (bx, by) = match side {
-                canvas_schema::Side::Right => (
-                    rect.x as f32 + rect.width as f32 + 10.,
-                    rect.y as f32 + rect.height as f32 * 0.5 - pill_h * 0.5,
-                ),
-                canvas_schema::Side::Left => (
-                    rect.x as f32 - pill_w - 10.,
-                    rect.y as f32 + rect.height as f32 * 0.5 - pill_h * 0.5,
-                ),
-                canvas_schema::Side::Bottom => (
-                    rect.x as f32 + rect.width as f32 * 0.5 - pill_w * 0.5,
-                    rect.y as f32 + rect.height as f32 + 10.,
-                ),
-                canvas_schema::Side::Top => (
-                    rect.x as f32 + rect.width as f32 * 0.5 - pill_w * 0.5,
-                    rect.y as f32 - pill_h - 10.,
-                ),
-            };
+        let label = mindmap_toggle_label(s, i);
+        let th = s.theme();
+        for (side, [bx, by, pill_w, pill_h]) in mindmap_toggle_rects(s, i) {
             layer = layer.child(
                 el().key(format!("mm-toggle-{}-{:?}", node.id, side))
                     .role("button")
@@ -1443,21 +1646,18 @@ fn mindmap_toggles(s: &State, visible_indices: &[usize]) -> El {
                     .radius(10.)
                     .center()
                     .cursor(rune::Cursor::Pointer)
-                    .fill(if collapsed {
-                        s.theme().accent()
+                    .fill(if collapsed { th.accent() } else { th.card() })
+                    .hover(if collapsed {
+                        th.accent_hover()
                     } else {
-                        s.theme().card()
+                        th.hover()
                     })
-                    .border(1.4, s.theme().accent())
+                    .border(1.4, th.accent())
                     .on_press(move |s: &mut State| s.mindmap_toggle_collapse_at(i))
                     .child(
                         text(label.clone())
                             .font(TextStyle::new(11., 700.))
-                            .color(if collapsed {
-                                Color::WHITE
-                            } else {
-                                s.theme().accent()
-                            }),
+                            .color(if collapsed { Color::WHITE } else { th.accent() }),
                     ),
             );
         }

@@ -21,8 +21,24 @@ mod minimap;
 pub(crate) use minimap::MinimapCache;
 #[path = "quick_settings.rs"]
 mod quick_settings;
+pub use quick_settings::{DropdownId, SettingsTab};
 #[path = "selection_placement.rs"]
 mod selection_placement;
+
+/// 选区悬浮操作栏中支持“二次浮动子栏”展开的功能分组。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceGroup {
+    CardOps,
+    CopyOps,
+    LayerOps,
+    EdgeShape,
+    EdgeDash,
+    EdgeThickness,
+}
+
+fn top_bar_y() -> f32 {
+    crate::tabs::TAB_BAR_H + 10.
+}
 
 // 工具栏按逻辑点布局。缩小时先压缩按钮和间距，再给缩放条留出独立的点击区。
 #[derive(Clone, Copy)]
@@ -206,12 +222,13 @@ fn stepper(
         .h(height)
         .items_center()
         .radius(8.)
+        .fill(Color::WHITE)
         .border(1., outline())
         .child(step(false))
         .child(
             el().grow(1.)
                 .center()
-                .child(text(value).font(TextStyle::new(13., 560.)).color(ink())),
+                .child(text(value).font(TextStyle::new(12.5, 450.)).color(ink())),
         )
         .child(step(true))
 }
@@ -449,7 +466,7 @@ fn mode_switch(s: &State, w: f32, ui: Layout) -> El {
     ui.rail("mode-switch", "画布模式切换")
         .gap(2.)
         .px(4.)
-        .absolute(((w - est_w) * 0.5).max(ui.margin), 20.)
+        .absolute(((w - est_w) * 0.5).max(ui.margin), top_bar_y())
         .child(seg("mode-canvas", "画布", &icons::CANVAS_MODE, !mm, false))
         .child(seg("mode-mindmap", "脑图", &icons::MINDMAP, mm, true))
 }
@@ -517,7 +534,10 @@ fn search_bar(s: &State, w: f32, ui: Layout) -> Option<El> {
             .key("search-panel")
             .role("search")
             .label("画布内搜索")
-            .absolute((w - ui.margin - panel_w).max(ui.margin), 28. + ui.height())
+            .absolute(
+                (w - ui.margin - panel_w).max(ui.margin),
+                top_bar_y() + ui.height() + 8.,
+            )
             .w(panel_w)
             .padding(8.)
             .gap(6.)
@@ -641,20 +661,26 @@ fn zoom(s: &State, w: f32, h: f32, ui: Layout) -> El {
 fn identity(s: &State, w: f32, ui: Layout) -> El {
     let compact = w < 900.;
     let title_max = ui.title_limit(w);
+    let path_tip = s
+        .path
+        .as_ref()
+        .map(|p| format!("打开文件菜单 · {}", crate::storage::display_path(p)))
+        .unwrap_or_else(|| "打开文件菜单 · 尚未保存到磁盘".into());
     let mut bar = ui
         .rail("document", "文档菜单")
         .role("button")
         .expanded(s.menu_open)
-        .help("打开文件菜单")
+        .help(path_tip)
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .absolute(ui.margin, 20.)
+        .absolute(ui.margin, top_bar_y())
         .gap(9.)
         .px(8.)
         .hover(Color::srgb(0xf0f4f1))
         .press_scale(0.985)
         .on_press(|s: &mut State| {
             s.palette_open = false;
+            s.open_doc_menu_path.clear();
             s.menu_open = !s.menu_open;
         })
         .child(
@@ -750,7 +776,7 @@ fn actions(s: &State, w: f32, ui: Layout) -> El {
         rec = rec.child(icon(&icons::MIC, 19.).color(ink()));
     }
     row()
-        .absolute(w - ui.margin - width, 20.)
+        .absolute(w - ui.margin - width, top_bar_y())
         .items_center()
         .gap(10.)
         .child(
@@ -780,6 +806,83 @@ fn actions(s: &State, w: f32, ui: Layout) -> El {
         .child(save)
 }
 
+fn choice_group_trigger(
+    ui: Layout,
+    key: &'static str,
+    title: &'static str,
+    glyph: &'static Icon,
+    group: ChoiceGroup,
+    open: bool,
+    highlighted: bool,
+) -> El {
+    let active = open || highlighted;
+    ui.cell(key, title, Some(open))
+        .expanded(open)
+        .on_hover_change(move |s: &mut State, entered, _| {
+            if entered {
+                s.active_choice_group = Some(group);
+            }
+        })
+        .on_press(move |s: &mut State| {
+            s.active_choice_group = Some(group);
+        })
+        .child(icon(glyph, ui.side.min(18.)).color(if open {
+            Color::WHITE
+        } else if active {
+            accent()
+        } else {
+            ink()
+        }))
+        .child(
+            el().absolute(ui.side - 7., ui.side - 7.)
+                .size(4., 4.)
+                .radius(2.)
+                .fill(if open {
+                    Color::WHITE.alpha(0.85)
+                } else {
+                    accent().alpha(0.75)
+                }),
+        )
+}
+
+fn sub_pill(
+    key: &'static str,
+    caption: &'static str,
+    glyph: &'static Icon,
+    active: bool,
+    action: Action,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(caption)
+        .help(caption)
+        .checked(active)
+        .focusable(true)
+        .h(30.)
+        .px(9.)
+        .gap(5.)
+        .items_center()
+        .radius(8.)
+        .fill(if active { accent() } else { Color::TRANSPARENT })
+        .hover(if active {
+            Color::srgb(0x1a544e)
+        } else {
+            Color::srgb(0xe9f0ed)
+        })
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.active_choice_group = None;
+            s.act(action, tx);
+        })
+        .child(icon(glyph, 14.).color(if active { Color::WHITE } else { accent() }))
+        .child(
+            text(caption)
+                .font(TextStyle::new(12., if active { 600. } else { 510. }))
+                .color(if active { Color::WHITE } else { ink() }),
+        )
+}
+
 fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
     if s.editing.index.is_some()
         || s.editing_edge.is_some()
@@ -789,6 +892,7 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
         || s.history_open
         || s.help
         || s.confirm_close
+        || s.tabs.confirm_close_tab.is_some()
         || s.prompt.is_some()
         || s.embed_editor.is_some()
     {
@@ -805,6 +909,10 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
     let strokes = s.ink.has_selection();
     let group =
         !multi && !strokes && node.is_some_and(|n| matches!(n.kind, NodeKind::Group { .. }));
+    let has_any_group = s
+        .scene
+        .selected_indices()
+        .any(|i| matches!(s.scene.canvas.nodes()[i].kind, NodeKind::Group { .. }));
     let can_arrange = edge.is_none()
         && (group
             || multi
@@ -823,33 +931,35 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
     } else {
         tint_with(active_color, pal, stroke_color(s))
     };
+
     let mut strip =
         ui.rail("selection-tools", "选中项操作")
             .child(ui.palette(s, "selection-color", color));
-    let mut count = 2; // 颜色和删除始终可用。
+    let mut buttons = 2usize; // 颜色 + 删除
+    let mut dividers = 0usize;
+    let mut sub_flyout: Option<(El, f32)> = None;
+
     if let Some(e) = edge {
         let style = scene::EdgeStyle::of(e);
+        let shape_icon = match style.shape {
+            scene::EdgeShape::Curve => &icons::EDGE_CURVE,
+            scene::EdgeShape::Straight => &icons::EDGE_STRAIGHT,
+            scene::EdgeShape::Elbow => &icons::EDGE_ELBOW,
+            scene::EdgeShape::Wavy => &icons::EDGE_WAVY,
+        };
         let dash_icon = match style.dash {
             scene::EdgeDash::Solid => &icons::EDGE_SOLID,
             scene::EdgeDash::Dashed | scene::EdgeDash::DashedRound => &icons::EDGE_DASHED,
             scene::EdgeDash::Dotted | scene::EdgeDash::DottedLine => &icons::EDGE_DOTTED,
         };
-        let dash_label = match style.dash {
-            scene::EdgeDash::Solid => "线型：实线（点击切换）",
-            scene::EdgeDash::Dashed => "线型：虚线（点击切换）",
-            scene::EdgeDash::DashedRound => "线型：圆头虚线（点击切换）",
-            scene::EdgeDash::Dotted => "线型：点线（点击切换）",
-            scene::EdgeDash::DottedLine => "线型：点划线（点击切换）",
-        };
         let thick_icon = match style.thickness {
             scene::EdgeThickness::Thicker => &icons::EDGE_THICKER,
             _ => &icons::EDGE_THICK,
         };
-        let thick_label = match style.thickness {
-            scene::EdgeThickness::Normal => "粗细：标准（点击切换）",
-            scene::EdgeThickness::Thick => "粗细：加粗（点击切换）",
-            scene::EdgeThickness::Thicker => "粗细：特粗（点击切换）",
-        };
+        let shape_open = s.active_choice_group == Some(ChoiceGroup::EdgeShape);
+        let dash_open = s.active_choice_group == Some(ChoiceGroup::EdgeDash);
+        let thick_open = s.active_choice_group == Some(ChoiceGroup::EdgeThickness);
+
         strip = strip
             .child(ui.button(
                 "selection-edit",
@@ -858,48 +968,35 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 None,
                 Action::Edit,
             ))
-            .child(ui.button(
-                "edge-shape-curve",
-                "连线形状：曲线",
-                &icons::EDGE_CURVE,
-                Some(style.shape == scene::EdgeShape::Curve),
-                Action::EdgeShape(scene::EdgeShape::Curve),
+            .child(divider())
+            .child(choice_group_trigger(
+                ui,
+                "edge-shape-group",
+                "连线形状（悬停或点击展开选择）",
+                shape_icon,
+                ChoiceGroup::EdgeShape,
+                shape_open,
+                style.shape != scene::EdgeShape::Curve,
             ))
-            .child(ui.button(
-                "edge-shape-straight",
-                "连线形状：直线",
-                &icons::EDGE_STRAIGHT,
-                Some(style.shape == scene::EdgeShape::Straight),
-                Action::EdgeShape(scene::EdgeShape::Straight),
-            ))
-            .child(ui.button(
-                "edge-shape-elbow",
-                "连线形状：折线",
-                &icons::EDGE_ELBOW,
-                Some(style.shape == scene::EdgeShape::Elbow),
-                Action::EdgeShape(scene::EdgeShape::Elbow),
-            ))
-            .child(ui.button(
-                "edge-shape-wavy",
-                "连线形状：波浪线",
-                &icons::EDGE_WAVY,
-                Some(style.shape == scene::EdgeShape::Wavy),
-                Action::EdgeShape(scene::EdgeShape::Wavy),
-            ))
-            .child(ui.button(
-                "edge-dash",
-                dash_label,
+            .child(choice_group_trigger(
+                ui,
+                "edge-dash-group",
+                "连线线型（悬停或点击展开选择）",
                 dash_icon,
-                Some(style.dash != scene::EdgeDash::Solid),
-                Action::EdgeDash(None),
+                ChoiceGroup::EdgeDash,
+                dash_open,
+                style.dash != scene::EdgeDash::Solid,
             ))
-            .child(ui.button(
-                "edge-thickness",
-                thick_label,
+            .child(choice_group_trigger(
+                ui,
+                "edge-thickness-group",
+                "连线粗细（悬停或点击展开选择）",
                 thick_icon,
-                Some(style.thickness != scene::EdgeThickness::Normal),
-                Action::EdgeThickness(None),
+                ChoiceGroup::EdgeThickness,
+                thick_open,
+                style.thickness != scene::EdgeThickness::Normal,
             ))
+            .child(divider())
             .child(ui.button(
                 "arrow-start",
                 "起点箭头",
@@ -913,9 +1010,144 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 &icons::ARROW_END,
                 Some(e.to_end() == End::Arrow),
                 Action::ArrowEnd,
-            ));
-        count += 9;
+            ))
+            .child(divider());
+        buttons += 6;
+        dividers += 3;
+
+        if shape_open {
+            let sub = ui
+                .rail("selection-sub-bar", "选择连线形状")
+                .gap(3.)
+                .child(sub_pill(
+                    "edge-shape-curve",
+                    "曲线",
+                    &icons::EDGE_CURVE,
+                    style.shape == scene::EdgeShape::Curve,
+                    Action::EdgeShape(scene::EdgeShape::Curve),
+                ))
+                .child(sub_pill(
+                    "edge-shape-straight",
+                    "直线",
+                    &icons::EDGE_STRAIGHT,
+                    style.shape == scene::EdgeShape::Straight,
+                    Action::EdgeShape(scene::EdgeShape::Straight),
+                ))
+                .child(sub_pill(
+                    "edge-shape-elbow",
+                    "折线",
+                    &icons::EDGE_ELBOW,
+                    style.shape == scene::EdgeShape::Elbow,
+                    Action::EdgeShape(scene::EdgeShape::Elbow),
+                ))
+                .child(sub_pill(
+                    "edge-shape-wavy",
+                    "波浪线",
+                    &icons::EDGE_WAVY,
+                    style.shape == scene::EdgeShape::Wavy,
+                    Action::EdgeShape(scene::EdgeShape::Wavy),
+                ));
+            sub_flyout = Some((sub, 278.));
+        } else if dash_open {
+            let sub = ui
+                .rail("selection-sub-bar", "选择连线线型")
+                .gap(3.)
+                .child(sub_pill(
+                    "edge-dash-solid",
+                    "实线",
+                    &icons::EDGE_SOLID,
+                    style.dash == scene::EdgeDash::Solid,
+                    Action::EdgeDash(Some(scene::EdgeDash::Solid)),
+                ))
+                .child(sub_pill(
+                    "edge-dash-dashed",
+                    "虚线",
+                    &icons::EDGE_DASHED,
+                    style.dash == scene::EdgeDash::Dashed,
+                    Action::EdgeDash(Some(scene::EdgeDash::Dashed)),
+                ))
+                .child(sub_pill(
+                    "edge-dash-round",
+                    "圆虚线",
+                    &icons::EDGE_DASHED,
+                    style.dash == scene::EdgeDash::DashedRound,
+                    Action::EdgeDash(Some(scene::EdgeDash::DashedRound)),
+                ))
+                .child(sub_pill(
+                    "edge-dash-dotted",
+                    "点线",
+                    &icons::EDGE_DOTTED,
+                    style.dash == scene::EdgeDash::Dotted,
+                    Action::EdgeDash(Some(scene::EdgeDash::Dotted)),
+                ))
+                .child(sub_pill(
+                    "edge-dash-dotline",
+                    "点划线",
+                    &icons::EDGE_DOTTED,
+                    style.dash == scene::EdgeDash::DottedLine,
+                    Action::EdgeDash(Some(scene::EdgeDash::DottedLine)),
+                ));
+            sub_flyout = Some((sub, 368.));
+        } else if thick_open {
+            let sub = ui
+                .rail("selection-sub-bar", "选择连线粗细")
+                .gap(3.)
+                .child(sub_pill(
+                    "edge-thick-normal",
+                    "标准",
+                    &icons::EDGE_SOLID,
+                    style.thickness == scene::EdgeThickness::Normal,
+                    Action::EdgeThickness(Some(scene::EdgeThickness::Normal)),
+                ))
+                .child(sub_pill(
+                    "edge-thick-thick",
+                    "加粗",
+                    &icons::EDGE_THICK,
+                    style.thickness == scene::EdgeThickness::Thick,
+                    Action::EdgeThickness(Some(scene::EdgeThickness::Thick)),
+                ))
+                .child(sub_pill(
+                    "edge-thick-thicker",
+                    "特粗",
+                    &icons::EDGE_THICKER,
+                    style.thickness == scene::EdgeThickness::Thicker,
+                    Action::EdgeThickness(Some(scene::EdgeThickness::Thicker)),
+                ));
+            sub_flyout = Some((sub, 206.));
+        }
     } else {
+        // 分区 1：编辑（单选可编辑项）
+        if let (Some(i), Some(n)) = (first, node)
+            && !multi
+            && !strokes
+            && (!matches!(n.kind, NodeKind::File { .. })
+                || s.source(i).is_some()
+                || exchange::embed(n).is_some())
+        {
+            strip = strip.child(ui.button(
+                "selection-edit",
+                "编辑内容",
+                &icons::EDIT,
+                None,
+                Action::Edit,
+            ));
+            buttons += 1;
+        }
+
+        // 分区 2：布局、编组与「卡片尺寸与折叠」二次浮动组
+        let foldable = !strokes
+            && s.scene.selected_indices().any(|idx| {
+                let n = &s.scene.canvas.nodes()[idx];
+                !matches!(n.kind, NodeKind::Group { .. }) && !n.extra.contains_key("excalidraw")
+            });
+        let can_ungroup_ink = !group && s.ink.has_grouped_selection();
+        let pure_ink_group = first.is_none() && s.ink.can_group_selection();
+        let can_group = multi || (first.is_some() && strokes) || pure_ink_group;
+        let has_sec2 = can_arrange || group || can_ungroup_ink || can_group || foldable;
+        if has_sec2 {
+            strip = strip.child(divider());
+            dividers += 1;
+        }
         if can_arrange {
             strip = strip.child(
                 ui.cell(
@@ -935,7 +1167,7 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                     ink()
                 })),
             );
-            count += 1;
+            buttons += 1;
         }
         if group {
             let folded = first.is_some_and(|i| s.scene.collapsed(i));
@@ -950,9 +1182,22 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 Some(folded),
                 Action::FoldGroup,
             ));
-            count += 1;
+            buttons += 1;
         }
-        let can_ungroup_ink = !group && s.ink.has_grouped_selection();
+        if can_group {
+            strip = strip.child(ui.button(
+                "selection-group",
+                if pure_ink_group {
+                    "将所选笔迹组合为一幅图  Ctrl+G"
+                } else {
+                    "将所选对象编组  Ctrl+G"
+                },
+                &icons::GROUP,
+                None,
+                Action::GroupSelection,
+            ));
+            buttons += 1;
+        }
         if group || can_ungroup_ink {
             strip = strip.child(
                 ui.cell(
@@ -967,127 +1212,187 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 .on_press(State::ungroup_selection)
                 .child(icon(&icons::UNGROUP, 19.).color(ink())),
             );
-            count += 1;
+            buttons += 1;
         }
-        if let (Some(i), Some(n)) = (first, node)
+        if foldable {
+            let open = s.active_choice_group == Some(ChoiceGroup::CardOps);
+            strip = strip.child(choice_group_trigger(
+                ui,
+                "selection-group-card",
+                "卡片尺寸与折叠（悬停或点击展开二次菜单）",
+                &icons::FIT_CONTENT,
+                ChoiceGroup::CardOps,
+                open,
+                false,
+            ));
+            buttons += 1;
+            if open {
+                let sub = ui
+                    .rail("selection-sub-bar", "卡片尺寸与折叠")
+                    .child(ui.button(
+                        "selection-card-fold",
+                        "折叠 / 展开卡片",
+                        &icons::FOLD_CARD,
+                        None,
+                        Action::CardFold,
+                    ))
+                    .child(ui.button(
+                        "selection-fit-content",
+                        "贴合内容尺寸",
+                        &icons::FIT_CONTENT,
+                        None,
+                        Action::FitContent,
+                    ));
+                sub_flyout = Some((sub, ui.width(2, 0)));
+            }
+        }
+
+        // 分区 3：「复制与文件/置顶」二次浮动组 + 「层级与隐藏」二次浮动组
+        let can_pin = if let (Some(i), Some(n)) = (first, node)
             && !multi
             && !strokes
         {
-            if !matches!(n.kind, NodeKind::File { .. })
-                || s.source(i).is_some()
-                || exchange::embed(n).is_some()
-            {
-                strip = strip.child(ui.button(
-                    "selection-edit",
-                    "编辑内容",
-                    &icons::EDIT,
-                    None,
-                    Action::Edit,
-                ));
-                count += 1;
-            }
-            if s.source(i).is_some()
+            s.source(i).is_some()
                 || matches!(n.kind, NodeKind::Link { .. })
                 || s.attachment(i).is_some_and(|path| {
                     media_engine::MediaKind::of(path).is_some() || recorder::is_audio(path)
                 })
-            {
-                strip = strip.child(ui.button(
-                    "selection-pin",
-                    "作为独立窗口置顶",
-                    &icons::PIN,
-                    None,
-                    Action::PinSelection,
-                ));
-                count += 1;
-            }
-        }
-        let foldable = !strokes
-            && s.scene.selected_indices().any(|idx| {
-                let n = &s.scene.canvas.nodes()[idx];
-                !matches!(n.kind, NodeKind::Group { .. }) && !n.extra.contains_key("excalidraw")
-            });
-        if foldable {
-            strip = strip
-                .child(ui.button(
-                    "selection-card-fold",
-                    "折叠 / 展开卡片",
-                    &icons::FOLD_CARD,
-                    None,
-                    Action::CardFold,
-                ))
-                .child(ui.button(
-                    "selection-fit-content",
-                    "贴合内容尺寸",
-                    &icons::FIT_CONTENT,
-                    None,
-                    Action::FitContent,
-                ));
-            count += 2;
-        }
-        let pure_ink_group = first.is_none() && s.ink.can_group_selection();
-        let can_group = multi || (first.is_some() && strokes) || pure_ink_group;
-        if can_group {
-            strip = strip.child(ui.button(
-                "selection-group",
-                if pure_ink_group {
-                    "将所选笔迹组合为一幅图  Ctrl+G"
-                } else {
-                    "将所选对象编组  Ctrl+G"
-                },
-                &icons::GROUP,
-                None,
-                Action::GroupSelection,
+        } else {
+            false
+        };
+        let can_reveal_file = if let (Some(i), Some(n)) = (first, node)
+            && !multi
+            && !strokes
+        {
+            matches!(n.kind, NodeKind::File { .. }) && s.attachment(i).is_some()
+        } else {
+            false
+        };
+        let copy_has_extra = can_pin || can_reveal_file;
+        let copy_open = copy_has_extra && s.active_choice_group == Some(ChoiceGroup::CopyOps);
+        let layer_open = s.active_choice_group == Some(ChoiceGroup::LayerOps);
+
+        strip = strip.child(divider());
+        dividers += 1;
+        if copy_has_extra {
+            strip = strip.child(choice_group_trigger(
+                ui,
+                "selection-group-copy",
+                "复制、独立窗口置顶与文件定位（悬停或点击展开）",
+                &icons::DUPLICATE,
+                ChoiceGroup::CopyOps,
+                copy_open,
+                false,
             ));
-            count += 1;
-        }
-        strip = strip
-            .child(ui.button(
-                "selection-hide",
-                "隐藏所选图层",
-                &icons::EYE_OFF,
-                None,
-                Action::HideSelection,
-            ))
-            .child(ui.button(
+            buttons += 1;
+            if copy_open {
+                let mut sub = ui
+                    .rail("selection-sub-bar", "复制与流转")
+                    .child(ui.button(
+                        "selection-duplicate",
+                        "创建副本  Ctrl+D",
+                        &icons::DUPLICATE,
+                        None,
+                        Action::Duplicate,
+                    ));
+                let mut sub_count = 1usize;
+                if can_pin {
+                    sub = sub.child(ui.button(
+                        "selection-pin",
+                        "作为独立窗口置顶",
+                        &icons::PIN,
+                        None,
+                        Action::PinSelection,
+                    ));
+                    sub_count += 1;
+                }
+                if can_reveal_file {
+                    sub = sub.child(ui.button(
+                        "selection-reveal-file",
+                        "在文件管理器中显示",
+                        &icons::FOLDER_SEARCH,
+                        None,
+                        Action::RevealSelectedFile,
+                    ));
+                    sub_count += 1;
+                }
+                sub_flyout = Some((sub, ui.width(sub_count, 0)));
+            }
+        } else {
+            strip = strip.child(ui.button(
                 "selection-duplicate",
                 "创建副本  Ctrl+D",
                 &icons::DUPLICATE,
                 None,
                 Action::Duplicate,
-            ))
-            .child(ui.button(
-                "selection-front",
-                "移到最上层",
-                &icons::FRONT,
-                None,
-                Action::Front,
-            ))
-            .child(ui.button(
-                "selection-back",
-                "移到最下层",
-                &icons::BACK,
-                None,
-                Action::Back,
             ));
-        count += 4;
+            buttons += 1;
+        }
+
+        strip = strip
+            .child(choice_group_trigger(
+                ui,
+                "selection-group-layer",
+                "层级与隐藏图层（悬停或点击展开二次菜单）",
+                &icons::LAYERS,
+                ChoiceGroup::LayerOps,
+                layer_open,
+                false,
+            ))
+            .child(divider());
+        buttons += 1;
+        dividers += 1;
+
+        if layer_open {
+            let sub = ui
+                .rail("selection-sub-bar", "层级与隐藏")
+                .child(ui.button(
+                    "selection-front",
+                    "移到最上层",
+                    &icons::FRONT,
+                    None,
+                    Action::Front,
+                ))
+                .child(ui.button(
+                    "selection-back",
+                    "移到最下层",
+                    &icons::BACK,
+                    None,
+                    Action::Back,
+                ))
+                .child(divider())
+                .child(ui.button(
+                    "selection-hide",
+                    "隐藏所选图层",
+                    &icons::EYE_OFF,
+                    None,
+                    Action::HideSelection,
+                ));
+            sub_flyout = Some((sub, ui.width(3, 1)));
+        }
     }
-    let (x, y) = selection_placement::position(s, w, h, ui, count)?;
+
+    let total_slots = buttons + dividers.div_ceil(2);
+    let (x, y) = selection_placement::position(s, w, h, ui, total_slots)?;
+    let bar_w = ui.width(buttons, dividers);
+    let del_tip = if edge.is_none() && has_any_group {
+        if s.delete_group_contents {
+            "删除分组及组内内容  Delete"
+        } else {
+            "仅删除分组框（保留内容）  Delete"
+        }
+    } else {
+        "删除所选内容  Delete"
+    };
     let strip = strip.absolute(x, y).child(
-        ui.cell("selection-delete", "删除所选内容  Delete", None)
+        ui.cell("selection-delete", del_tip, None)
             .hover(Color::srgb(0xfcebe8))
             .on_press(|s: &mut State, tx: &mut Tx| s.act(Action::Delete, tx))
             .child(icon(&icons::DELETE, 18.).color(Color::srgb(0xb14b3f))),
     );
     if can_arrange && s.arrange_open {
-        let bar = animation::Rect::new(
-            x.into(),
-            y.into(),
-            ui.width(count, 0).into(),
-            ui.height().into(),
-        );
+        let bar = animation::Rect::new(x.into(), y.into(), bar_w.into(), ui.height().into());
         let (panel, bounds) = arrange_panel::view(s, (w, h), ui, bar, group);
-        // 窄窗口无法在弹层旁容纳完整工具条时，临时收起工具条，关闭后原位恢复。
         if bounds.intersects(bar) {
             return Some(panel);
         }
@@ -1099,186 +1404,272 @@ fn selection(s: &State, w: f32, h: f32, ui: Layout) -> Option<El> {
                 .child(panel),
         );
     }
+    if let Some((sub, sub_w)) = sub_flyout {
+        let sub_x = (x + bar_w * 0.5 - sub_w * 0.5).clamp(10., (w - sub_w - 10.).max(10.));
+        let flip_below = y < top_bar_y() + ui.height() + 18.;
+        let sub_y = if flip_below {
+            (y + ui.height() + 6.).min((h - ui.margin - ui.height() - ui.height() - 6.).max(10.))
+        } else {
+            (y - ui.height() - 6.).max(crate::tabs::TAB_BAR_H + 6.)
+        };
+        return Some(
+            el().absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .child(strip)
+                .child(sub.absolute(sub_x, sub_y)),
+        );
+    }
     Some(strip)
 }
 
-fn menu_item(
-    key: &'static str,
-    label: &'static str,
-    glyph: &'static Icon,
-    hint: impl Into<String>,
-    action: Option<Action>,
-) -> El {
-    row()
-        .key(key)
-        .role("menuitem")
-        .label(label)
-        .help(label)
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .w_full()
-        .h(31.)
-        .items_center()
-        .gap(11.)
-        .px(10.)
-        .radius(8.)
-        .hover(Color::srgb(0xe9f0ed))
-        .press_scale(0.985)
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.menu_open = false;
-            if let Some(action) = action {
-                s.act(action, tx);
-            } else {
-                s.help = true;
-            }
-        })
-        .child(icon(glyph, 16.).color(ink()))
-        .child(
-            text(label)
-                .grow(1.)
-                .font(TextStyle::new(13.5, 470.))
-                .color(ink()),
-        )
-        .child(text(hint.into()).font(TextStyle::new(12., 430.)).color(muted()))
+const DOC_MENU_PAD: f32 = 6.;
+const DOC_MENU_ROW_H: f32 = 30.;
+const DOC_MENU_DIVIDER_H: f32 = 7.;
+const DOC_MENU_BORDER: f32 = 8.;
+const DOC_PATH_CARD_H: f32 = 46.;
+
+enum DocMenuNode {
+    Leaf {
+        key: &'static str,
+        label: &'static str,
+        glyph: &'static Icon,
+        hint: String,
+        action: Action,
+        separated: bool,
+    },
+    Submenu {
+        key: &'static str,
+        label: &'static str,
+        glyph: &'static Icon,
+        children: Vec<DocMenuNode>,
+        separated: bool,
+    },
 }
 
-fn menu(s: &State, h: f32, ui: Layout) -> El {
-    let rule = || el().h(1.).w_full().fill(outline()).my(3.);
-    let split = s.ready && h < 600.;
-    let popup = if split { row().gap(8.) } else { col() }
-        .key("file-menu")
-        .role("menu")
-        .label("文档操作")
-        .absolute(ui.margin, 26. + ui.height())
-        .w(if split { 570. } else { 312. })
-        .padding(6.)
-        .radius(14.)
-        .fill(Color::WHITE)
-        .border(1., outline())
-        .shadow(7., 23., ink().alpha(0.16))
-        .modal(true, |s: &mut State| s.menu_open = false);
-    let mut files = col()
-        .w(300.)
-        .child(menu_item(
-            "menu-new",
-            "新建画布",
-            &icons::NEW,
-            "Ctrl+N",
-            Some(Action::New),
-        ))
-        .child(menu_item(
-            "menu-open",
-            "打开画布…",
-            &icons::OPEN,
-            "Ctrl+O",
-            Some(Action::Open),
-        ))
-        .child(menu_item(
-            "menu-asset-root",
-            "设定附件目录…",
-            &icons::OPEN,
-            s.asset_root
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "默认".into()),
-            Some(Action::SetAssetRoot),
+impl DocMenuNode {
+    fn leaf(
+        key: &'static str,
+        label: &'static str,
+        glyph: &'static Icon,
+        hint: impl Into<String>,
+        action: Action,
+    ) -> Self {
+        Self::Leaf {
+            key,
+            label,
+            glyph,
+            hint: hint.into(),
+            action,
+            separated: false,
+        }
+    }
+
+    fn submenu(
+        key: &'static str,
+        label: &'static str,
+        glyph: &'static Icon,
+        children: Vec<DocMenuNode>,
+    ) -> Self {
+        Self::Submenu {
+            key,
+            label,
+            glyph,
+            children,
+            separated: false,
+        }
+    }
+
+    fn separated(mut self) -> Self {
+        match &mut self {
+            Self::Leaf { separated, .. } | Self::Submenu { separated, .. } => *separated = true,
+        }
+        self
+    }
+
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Leaf { key, .. } | Self::Submenu { key, .. } => key,
+        }
+    }
+
+    fn is_separated(&self) -> bool {
+        match self {
+            Self::Leaf { separated, .. } | Self::Submenu { separated, .. } => *separated,
+        }
+    }
+}
+
+fn doc_menu_panel_height(items: &[DocMenuNode], header_h: f32) -> f32 {
+    let dividers = items.iter().filter(|n| n.is_separated()).count() as f32;
+    2. * DOC_MENU_PAD + header_h + dividers * DOC_MENU_DIVIDER_H + items.len() as f32 * DOC_MENU_ROW_H
+}
+
+fn build_doc_menu_tree(s: &State) -> Vec<DocMenuNode> {
+    let has_path = s.path.is_some();
+
+    // 1) 文件 ▸（含三级「附件目录 ▸」）
+    let mut file_items = vec![
+        DocMenuNode::leaf("menu-new", "新建画布", &icons::NEW, "Ctrl+N", Action::New),
+        DocMenuNode::leaf(
+            "menu-new-tab",
+            "新建标签页",
+            &icons::PLUS,
+            "Ctrl+T",
+            Action::NewTab,
+        ),
+        DocMenuNode::leaf("menu-open", "打开画布…", &icons::OPEN, "Ctrl+O", Action::Open),
+    ];
+    if s.ready {
+        file_items.push(
+            DocMenuNode::leaf("menu-save", "保存画布", &icons::SAVE, "Ctrl+S", Action::Save)
+                .separated(),
+        );
+    }
+    if has_path {
+        file_items.push(DocMenuNode::leaf(
+            "menu-reveal-file",
+            "在文件管理器中显示",
+            &icons::FOLDER_SEARCH,
+            "Ctrl+Shift+R",
+            Action::RevealCurrentFile,
         ));
+        file_items.push(DocMenuNode::leaf(
+            "menu-copy-path",
+            "复制当前文件路径",
+            &icons::COPY,
+            "",
+            Action::CopyCurrentPath,
+        ));
+    }
+    let asset_hint = s
+        .asset_root
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "默认".into());
+    let mut asset_children = vec![DocMenuNode::leaf(
+        "menu-asset-root",
+        "设定附件目录…",
+        &icons::OPEN,
+        asset_hint,
+        Action::SetAssetRoot,
+    )];
     if s.asset_root.is_some() {
-        files = files.child(menu_item(
+        asset_children.push(DocMenuNode::leaf(
             "menu-clear-asset-root",
             "恢复默认附件目录",
             &icons::CLOSE,
             "画布目录",
-            Some(Action::ClearAssetRoot),
+            Action::ClearAssetRoot,
         ));
     }
+    file_items.push(
+        DocMenuNode::submenu("menu-sub-assets", "附件目录", &icons::OPEN, asset_children)
+            .separated(),
+    );
+
+    let mut root = vec![DocMenuNode::submenu(
+        "menu-sub-file",
+        "文件",
+        &icons::FILE,
+        file_items,
+    )];
+
     if s.ready {
-        files = files
-            .child(rule())
-            .child(menu_item(
-                "menu-save",
-                "保存",
-                &icons::SAVE,
-                "Ctrl+S",
-                Some(Action::Save),
-            ))
-            .child(menu_item(
-                "menu-save-canvas",
-                "另存为 JSON Canvas…",
-                &icons::FILE,
-                ".canvas",
-                Some(Action::SaveAsCanvas),
-            ))
-            .child(menu_item(
-                "menu-save-excalidraw",
-                "另存为 Excalidraw…",
-                &icons::PENCIL,
-                ".excalidraw",
-                Some(Action::SaveAsExcalidraw),
-            ))
-            .child(menu_item(
-                "menu-save-excalidraw-md",
-                "另存为 Obsidian 绘图…",
-                &icons::PENCIL,
-                ".excalidraw.md",
-                Some(Action::SaveAsExcalidrawMd),
-            ));
-    }
-    let mut inserts = col().w(if split { 241. } else { 300. });
-    if s.ready {
-        inserts = inserts
-            .child(menu_item(
-                "menu-import",
-                "插入媒体或笔记…",
-                &icons::IMPORT,
-                "Ctrl+I",
-                Some(Action::Import),
-            ))
-            .child(menu_item(
-                "menu-link",
-                "添加网页链接…",
-                &icons::LINK,
-                "Ctrl+K",
-                Some(Action::Link),
-            ))
-            .child(menu_item(
+        // 2) 插入 ▸（含三级「嵌入对象 ▸」）
+        let embed_children = vec![
+            DocMenuNode::leaf(
                 "menu-formula",
                 "插入公式…",
                 &icons::TYPE,
                 "LaTeX",
-                Some(Action::Formula),
-            ))
-            .child(menu_item(
+                Action::Formula,
+            ),
+            DocMenuNode::leaf(
                 "menu-mermaid",
                 "插入 Mermaid…",
-                &icons::GROUP,
+                &icons::FLOW_RIGHT,
                 "图表",
-                Some(Action::Mermaid),
-            ))
-            .child(menu_item(
-                "menu-pdf",
-                "插入 PDF 页面…",
-                &icons::FILE,
-                "",
-                Some(Action::Pdf),
-            ))
-            .child(rule())
-            .child(menu_item(
-                "menu-search",
-                "画布内搜索",
-                &icons::SEARCH,
-                "Ctrl+F",
-                Some(Action::Search),
-            ))
-            .child(menu_item(
-                "menu-auto-link",
-                "按双链自动连线",
-                &icons::LINK,
-                "双链",
-                Some(Action::AutoLink),
-            ))
-            .child(menu_item(
+                Action::Mermaid,
+            ),
+            DocMenuNode::leaf("menu-pdf", "插入 PDF 页面…", &icons::FILE, "PDF", Action::Pdf),
+        ];
+        root.push(DocMenuNode::submenu(
+            "menu-sub-insert",
+            "插入",
+            &icons::PLUS,
+            vec![
+                DocMenuNode::leaf("menu-note", "新建文本卡片", &icons::TYPE, "T", Action::Note),
+                DocMenuNode::leaf(
+                    "menu-new-md",
+                    "新建 Markdown 笔记…",
+                    &icons::NEW,
+                    ".md",
+                    Action::NewMarkdownNote,
+                ),
+                DocMenuNode::leaf("menu-group", "新建分组", &icons::GROUP, "G", Action::Group),
+                DocMenuNode::leaf(
+                    "menu-import",
+                    "插入媒体或笔记…",
+                    &icons::IMPORT,
+                    "Ctrl+I",
+                    Action::Import,
+                )
+                .separated(),
+                DocMenuNode::leaf(
+                    "menu-link",
+                    "添加网页链接…",
+                    &icons::LINK,
+                    "Ctrl+K",
+                    Action::Link,
+                ),
+                DocMenuNode::submenu("menu-sub-embed", "嵌入对象", &icons::LAYERS, embed_children)
+                    .separated(),
+            ],
+        ));
+
+        // 3) 导出与另存为 ▸
+        root.push(DocMenuNode::submenu(
+            "menu-sub-export",
+            "导出与另存为",
+            &icons::EXPORT,
+            vec![
+                DocMenuNode::leaf(
+                    "menu-save-canvas",
+                    "另存为 JSON Canvas…",
+                    &icons::FILE,
+                    ".canvas",
+                    Action::SaveAsCanvas,
+                ),
+                DocMenuNode::leaf(
+                    "menu-save-excalidraw",
+                    "另存为 Excalidraw…",
+                    &icons::PENCIL,
+                    ".excalidraw",
+                    Action::SaveAsExcalidraw,
+                ),
+                DocMenuNode::leaf(
+                    "menu-save-excalidraw-md",
+                    "另存为 Obsidian 绘图…",
+                    &icons::PENCIL,
+                    ".excalidraw.md",
+                    Action::SaveAsExcalidrawMd,
+                ),
+                DocMenuNode::leaf(
+                    "menu-mm-export",
+                    "导出脑图为 Markdown 大纲",
+                    &icons::EXPORT,
+                    "",
+                    Action::MindmapExportMd,
+                )
+                .separated(),
+            ],
+        ));
+
+        // 4) 视图与面板 ▸（含三级「脑图模式 ▸」）
+        let mm_children = vec![
+            DocMenuNode::leaf(
                 "menu-mindmap",
                 if s.mindmap_config().enabled {
                     "关闭脑图模式"
@@ -1287,25 +1678,552 @@ fn menu(s: &State, h: f32, ui: Layout) -> El {
                 },
                 &icons::MINDMAP,
                 "Alt+M",
-                Some(Action::MindmapToggle),
-            ))
-            .child(menu_item(
-                "menu-select-all",
-                "全选",
-                &icons::ALL,
-                "Ctrl+A",
-                Some(Action::SelectAll),
-            ));
+                Action::MindmapToggle,
+            ),
+            DocMenuNode::leaf(
+                "menu-mm-layout",
+                "一键整理脑图布局",
+                &icons::ARRANGE,
+                "",
+                Action::MindmapLayout,
+            ),
+            DocMenuNode::leaf(
+                "menu-mm-export-view",
+                "导出脑图为 Markdown 大纲",
+                &icons::EXPORT,
+                "",
+                Action::MindmapExportMd,
+            ),
+        ];
+        root.push(DocMenuNode::submenu(
+            "menu-sub-view",
+            "视图与面板",
+            &icons::EYE,
+            vec![
+                DocMenuNode::leaf("menu-fit", "适合窗口", &icons::FIT, "F", Action::Fit),
+                DocMenuNode::leaf("menu-reset-zoom", "回到 100%", &icons::FIT, "0", Action::ResetZoom),
+                DocMenuNode::leaf(
+                    "menu-minimap",
+                    if s.minimap_visible {
+                        "收起小地图"
+                    } else {
+                        "显示小地图"
+                    },
+                    &icons::MINIMAP,
+                    "",
+                    Action::Minimap,
+                )
+                .separated(),
+                DocMenuNode::leaf(
+                    "menu-layers",
+                    if s.layers_open {
+                        "收起图层面板"
+                    } else {
+                        "打开图层面板"
+                    },
+                    &icons::LAYERS,
+                    "Alt+L",
+                    Action::ToggleLayers,
+                ),
+                DocMenuNode::leaf(
+                    "menu-backlinks",
+                    "反向链接与关联卡片",
+                    &icons::LINK,
+                    "Alt+B",
+                    Action::Backlinks,
+                ),
+                DocMenuNode::leaf(
+                    "menu-history",
+                    "版本历史记录",
+                    &icons::HISTORY,
+                    "",
+                    Action::OpenHistory,
+                ),
+                DocMenuNode::submenu("menu-sub-mindmap", "脑图模式", &icons::MINDMAP, mm_children)
+                    .separated(),
+            ],
+        ));
+
+        // 5) 画布工具 ▸（含三级「卡片批处理 ▸」）
+        let batch_children = vec![
+            DocMenuNode::leaf(
+                "menu-fold-all",
+                "折叠全部卡片",
+                &icons::FOLD_CARD,
+                "",
+                Action::CardFoldAll,
+            ),
+            DocMenuNode::leaf(
+                "menu-expand-all",
+                "展开全部卡片",
+                &icons::FIT_CONTENT,
+                "",
+                Action::CardExpandAll,
+            ),
+            DocMenuNode::leaf("menu-select-all", "全选", &icons::ALL, "Ctrl+A", Action::SelectAll)
+                .separated(),
+        ];
+        root.push(DocMenuNode::submenu(
+            "menu-sub-tools",
+            "画布工具",
+            &icons::LAYERS,
+            vec![
+                DocMenuNode::leaf(
+                    "menu-search",
+                    "画布内搜索",
+                    &icons::SEARCH,
+                    "Ctrl+F",
+                    Action::Search,
+                ),
+                DocMenuNode::leaf(
+                    "menu-auto-link",
+                    "按双链自动连线",
+                    &icons::LINK,
+                    "双链",
+                    Action::AutoLink,
+                ),
+                DocMenuNode::leaf(
+                    "menu-optimize-layout",
+                    "优化布局（避障与重排连线）",
+                    &icons::SPARKLES,
+                    "",
+                    Action::OptimizeLayout,
+                ),
+                DocMenuNode::submenu("menu-sub-batch", "卡片批处理", &icons::LAYERS, batch_children)
+                    .separated(),
+            ],
+        ));
     }
-    let between = if split {
-        el().w(1.).h(224.).fill(outline())
-    } else {
-        rule()
-    };
-    popup
-        .child(files)
-        .child(between)
-        .child(inserts.child(menu_item("menu-help", "操作指南", &icons::HELP, "?", None)))
+
+    root.push(
+        DocMenuNode::leaf(
+            "menu-settings",
+            "偏好设置…",
+            &icons::SETTINGS,
+            "Ctrl+,",
+            Action::OpenSettings,
+        )
+        .separated(),
+    );
+    root.push(DocMenuNode::leaf(
+        "menu-help",
+        "操作指南",
+        &icons::HELP,
+        "?",
+        Action::Help,
+    ));
+    root
+}
+
+fn doc_leaf_row(
+    depth: usize,
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static Icon,
+    hint: String,
+    action: Action,
+) -> El {
+    let icon_color = if depth == 0 { ink() } else { accent() };
+    row()
+        .key(key)
+        .role("menuitem")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(DOC_MENU_ROW_H)
+        .items_center()
+        .gap(10.)
+        .px(10.)
+        .radius(8.)
+        .hover(Color::srgb(0xe9f0ed))
+        .press_scale(0.985)
+        .on_hover_change(move |s: &mut State, entered, _| {
+            if entered && s.open_doc_menu_path.len() > depth {
+                s.set_doc_menu_at(depth, None);
+            }
+        })
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.close_doc_menu();
+            s.act(action, tx);
+        })
+        .child(icon(glyph, 16.).color(icon_color))
+        .child(
+            text(label)
+                .grow(1.)
+                .font(TextStyle::new(13., 480.))
+                .color(ink())
+                .truncate(),
+        )
+        .child(text(hint).font(TextStyle::new(11.5, 430.)).color(muted()))
+}
+
+fn doc_sub_row(
+    depth: usize,
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static Icon,
+    expanded: bool,
+) -> El {
+    row()
+        .key(key)
+        .role("menuitem")
+        .expanded(expanded)
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(DOC_MENU_ROW_H)
+        .items_center()
+        .gap(10.)
+        .px(10.)
+        .radius(8.)
+        .fill(if expanded {
+            Color::srgb(0xe9f0ed)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(Color::srgb(0xe9f0ed))
+        .on_hover_change(move |s: &mut State, entered, _| {
+            if entered {
+                s.set_doc_menu_at(depth, Some(key));
+            }
+        })
+        .on_press(move |s: &mut State| {
+            s.set_doc_menu_at(depth, Some(key));
+        })
+        .child(icon(glyph, 16.).color(accent()))
+        .child(
+            text(label)
+                .grow(1.)
+                .font(TextStyle::new(13., 495.))
+                .color(ink())
+                .truncate(),
+        )
+        .child(icon(&icons::RIGHT, 13.).color(muted()))
+}
+
+struct DocCascadeSpec<'a> {
+    depth: usize,
+    panel_key: String,
+    panel_label: &'static str,
+    abs_x: f32,
+    abs_y: f32,
+    rel_x: f32,
+    rel_y: f32,
+    width: f32,
+    viewport: (f32, f32),
+    header: Option<(El, f32)>,
+    items: &'a [DocMenuNode],
+}
+
+fn render_doc_cascade(s: &State, spec: DocCascadeSpec<'_>) -> El {
+    let (w, h) = spec.viewport;
+    let rule = || el().h(1.).w_full().fill(outline()).my(3.);
+    let mut panel = col()
+        .key(spec.panel_key)
+        .role("menu")
+        .label(spec.panel_label)
+        .absolute(spec.rel_x, spec.rel_y)
+        .w(spec.width)
+        .padding(DOC_MENU_PAD)
+        .radius(14.)
+        .fill(Color::WHITE)
+        .border(1., outline())
+        .shadow(
+            if spec.depth == 0 { 7. } else { 8. },
+            if spec.depth == 0 { 23. } else { 26. },
+            ink().alpha(if spec.depth == 0 { 0.16 } else { 0.19 }),
+        );
+
+    let mut y_cursor = spec.abs_y + DOC_MENU_PAD;
+    if let Some((header_el, header_h)) = spec.header {
+        panel = panel.child(header_el).child(rule());
+        y_cursor += header_h + DOC_MENU_DIVIDER_H;
+    }
+
+    let open_key = s.open_doc_menu_path.get(spec.depth).copied();
+    let mut active_sub: Option<(&'static str, &'static str, f32, &[DocMenuNode])> = None;
+
+    for node in spec.items {
+        if node.is_separated() {
+            panel = panel.child(rule());
+            y_cursor += DOC_MENU_DIVIDER_H;
+        }
+        let row_y = y_cursor;
+        y_cursor += DOC_MENU_ROW_H;
+        match node {
+            DocMenuNode::Leaf {
+                key,
+                label,
+                glyph,
+                hint,
+                action,
+                ..
+            } => {
+                panel = panel.child(doc_leaf_row(
+                    spec.depth,
+                    key,
+                    label,
+                    glyph,
+                    hint.clone(),
+                    *action,
+                ));
+            }
+            DocMenuNode::Submenu {
+                key,
+                label,
+                glyph,
+                children,
+                ..
+            } => {
+                let expanded = open_key == Some(*key);
+                if expanded {
+                    active_sub = Some((*key, *label, row_y, children.as_slice()));
+                }
+                panel = panel.child(doc_sub_row(spec.depth, key, label, glyph, expanded));
+            }
+        }
+    }
+
+    if let Some((sub_key, sub_label, trigger_y, children)) = active_sub {
+        let sub_w = 248_f32.min((w - 2. * DOC_MENU_BORDER).max(180.));
+        let sub_h = doc_menu_panel_height(children, 0.);
+        let right_x = spec.abs_x + spec.width - 3.;
+        let left_x = spec.abs_x - sub_w + 3.;
+        let sub_x = if right_x + sub_w <= w - DOC_MENU_BORDER {
+            right_x
+        } else if left_x >= DOC_MENU_BORDER {
+            left_x
+        } else {
+            (w - sub_w - DOC_MENU_BORDER).max(DOC_MENU_BORDER)
+        };
+        let min_y = crate::tabs::TAB_BAR_H + DOC_MENU_BORDER;
+        let sub_y = (trigger_y - DOC_MENU_PAD).clamp(min_y, (h - sub_h - DOC_MENU_BORDER).max(min_y));
+        let sub_el = render_doc_cascade(
+            s,
+            DocCascadeSpec {
+                depth: spec.depth + 1,
+                panel_key: format!("{sub_key}-panel"),
+                panel_label: sub_label,
+                abs_x: sub_x,
+                abs_y: sub_y,
+                rel_x: sub_x - spec.abs_x,
+                rel_y: sub_y - spec.abs_y,
+                width: sub_w,
+                viewport: spec.viewport,
+                header: None,
+                items: children,
+            },
+        );
+        panel = panel.child(sub_el);
+    }
+
+    panel
+}
+
+fn active_doc_level<'a>(
+    roots: &'a [DocMenuNode],
+    path: &[&'static str],
+) -> (&'a [DocMenuNode], usize, Option<&'static str>) {
+    let mut cur = roots;
+    let mut depth = 0usize;
+    let mut parent_key = None;
+    for &key in path {
+        if let Some(DocMenuNode::Submenu { children, .. }) = cur.iter().find(|n| n.key() == key) {
+            cur = children.as_slice();
+            depth += 1;
+            parent_key = Some(key);
+        } else {
+            break;
+        }
+    }
+    (cur, depth, parent_key)
+}
+
+fn menu(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
+    let th = s.theme();
+    let menu_x = ui.margin;
+    let menu_y = top_bar_y() + ui.height() + 6.;
+    let menu_w = 264_f32.min((w - 2. * ui.margin).max(200.));
+    let has_path = s.path.is_some();
+    let path_label = s
+        .path
+        .as_deref()
+        .map(crate::storage::display_path)
+        .unwrap_or_else(|| "尚未保存到磁盘".to_owned());
+
+    // 顶部当前画布路径定位栏
+    let mut path_bar = row()
+        .key("menu-file-card")
+        .w_full()
+        .h(DOC_PATH_CARD_H)
+        .px(9.)
+        .gap(6.)
+        .items_center()
+        .radius(9.)
+        .fill(th.paper())
+        .border(1., th.line())
+        .on_hover_change(|s: &mut State, entered, _| {
+            if entered && !s.open_doc_menu_path.is_empty() {
+                s.open_doc_menu_path.clear();
+            }
+        })
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(1.)
+                .child(
+                    text("当前画布位置")
+                        .font(TextStyle::new(10.5, 580.))
+                        .color(th.accent()),
+                )
+                .child(
+                    text(path_label)
+                        .font(TextStyle::new(11., 440.).mono())
+                        .color(th.dim())
+                        .truncate_middle(),
+                ),
+        );
+    if has_path {
+        path_bar = path_bar
+            .child(
+                el().key("menu-reveal-quick")
+                    .role("button")
+                    .label("在文件管理器中显示")
+                    .help("打开当前画布所在文件夹并选中文件  Ctrl+Shift+R")
+                    .focusable(true)
+                    .size(26., 26.)
+                    .radius(7.)
+                    .center()
+                    .fill(th.card())
+                    .hover(th.hover())
+                    .border(1., th.line())
+                    .cursor(Cursor::Pointer)
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        s.close_doc_menu();
+                        s.reveal_current_file(tx);
+                    })
+                    .child(icon(&icons::FOLDER_SEARCH, 14.).color(th.accent())),
+            )
+            .child(
+                el().key("menu-copy-path-quick")
+                    .role("button")
+                    .label("复制文件路径")
+                    .help("复制当前画布完整路径")
+                    .focusable(true)
+                    .size(26., 26.)
+                    .radius(7.)
+                    .center()
+                    .fill(th.card())
+                    .hover(th.hover())
+                    .border(1., th.line())
+                    .cursor(Cursor::Pointer)
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        s.close_doc_menu();
+                        s.act(Action::CopyCurrentPath, tx);
+                    })
+                    .child(icon(&icons::COPY, 13.).color(th.ink())),
+            );
+    }
+
+    let tree = build_doc_menu_tree(s);
+    let main = render_doc_cascade(
+        s,
+        DocCascadeSpec {
+            depth: 0,
+            panel_key: "file-menu".to_owned(),
+            panel_label: "文档操作",
+            abs_x: menu_x,
+            abs_y: menu_y,
+            rel_x: menu_x,
+            rel_y: menu_y,
+            width: menu_w,
+            viewport: (w, h),
+            header: Some((path_bar, DOC_PATH_CARD_H)),
+            items: &tree,
+        },
+    );
+
+    main.modal(true, |s: &mut State| s.close_doc_menu())
+        .key_layer(move |s: &mut State, event, tx| {
+            let (level, depth, parent_key) = active_doc_level(&tree, &s.open_doc_menu_path);
+            if level.is_empty() {
+                return false;
+            }
+            let cur = level.iter().position(|n| Some(n.key()) == tx.focused());
+            match event.key {
+                Key::Escape => {
+                    if let Some(pkey) = parent_key {
+                        s.open_doc_menu_path.truncate(depth - 1);
+                        tx.focus(pkey, true);
+                    } else {
+                        s.close_doc_menu();
+                    }
+                    true
+                }
+                Key::Left => {
+                    if let Some(pkey) = parent_key {
+                        s.open_doc_menu_path.truncate(depth - 1);
+                        tx.focus(pkey, true);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Key::Right => {
+                    if let Some(DocMenuNode::Submenu { key, children, .. }) =
+                        cur.and_then(|i| level.get(i))
+                    {
+                        s.set_doc_menu_at(depth, Some(*key));
+                        if let Some(first) = children.first() {
+                            tx.focus(first.key(), true);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Key::Up => {
+                    let next = cur.map_or(level.len() - 1, |i| (i + level.len() - 1) % level.len());
+                    tx.focus(level[next].key(), true);
+                    true
+                }
+                Key::Down => {
+                    let next = cur.map_or(0, |i| (i + 1) % level.len());
+                    tx.focus(level[next].key(), true);
+                    true
+                }
+                Key::Home => {
+                    tx.focus(level[0].key(), true);
+                    true
+                }
+                Key::End => {
+                    tx.focus(level[level.len() - 1].key(), true);
+                    true
+                }
+                Key::Enter => {
+                    match &level[cur.unwrap_or(0)] {
+                        DocMenuNode::Leaf { action, .. } => {
+                            let act = *action;
+                            s.close_doc_menu();
+                            s.act(act, tx);
+                        }
+                        DocMenuNode::Submenu { key, children, .. } => {
+                            s.set_doc_menu_at(depth, Some(*key));
+                            if let Some(first) = children.first() {
+                                tx.focus(first.key(), true);
+                            }
+                        }
+                    }
+                    true
+                }
+                _ => false,
+            }
+        })
 }
 
 fn help(w: f32, h: f32, ui: Layout) -> El {
@@ -1357,6 +2275,8 @@ fn help(w: f32, h: f32, ui: Layout) -> El {
         ("脑图：子节点 / 兄弟节点", "Tab / 脑图下 Enter（Shift+Enter 向上插）"),
         ("脑图：浮动 / 方向子卡 / 导航", "Ctrl+方向 / 脑图 Ctrl+Shift+方向 / Alt+方向"),
         ("撤销 / 重做 / 返回或取消", "Ctrl+Z / Ctrl+Shift+Z / Esc 或 Alt+←"),
+        ("多标签页：新建 / 关闭 / 切换", "Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+1–9"),
+        ("偏好设置 / 打开文件所在位置", "Ctrl+, / Ctrl+Shift+R"),
         ("保存 / 另存为其他格式", "Ctrl+S / 左上角文档菜单"),
     ] {
         pane = pane.child(
@@ -1488,7 +2408,7 @@ fn mindmap_bar(s: &State, w: f32, ui: Layout) -> Option<El> {
     if !cfg.enabled {
         return None;
     }
-    let y = 26. + ui.height();
+    let y = top_bar_y() + ui.height() + 6.;
     let mut bar = ui
         .rail("mindmap-bar", "脑图模式控制栏")
         .gap(3.)
@@ -1548,8 +2468,22 @@ fn mindmap_bar(s: &State, w: f32, ui: Layout) -> Option<El> {
                 .hover(Color::srgb(0xe9f0ed))
                 .on_press(|s: &mut State| s.mindmap_split_headings())
                 .child(text("拆标题").font(TextStyle::new(12., 520.)).color(ink())),
+        )
+        .child(
+            el().key("mm-export")
+                .role("button")
+                .label("导出脑图为 Markdown 大纲")
+                .focusable(true)
+                .h(28.)
+                .px(8.)
+                .radius(8.)
+                .center()
+                .cursor(Cursor::Pointer)
+                .hover(Color::srgb(0xe9f0ed))
+                .on_press(|s: &mut State, tx: &mut Tx| s.act(Action::MindmapExportMd, tx))
+                .child(text("导大纲").font(TextStyle::new(12., 520.)).color(ink())),
         );
-    let est_w = 316_f32.min(w - 2. * ui.margin);
+    let est_w = 372_f32.min(w - 2. * ui.margin);
     Some(bar.absolute(((w - est_w) * 0.5).max(ui.margin), y))
 }
 
@@ -1571,9 +2505,9 @@ pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
         }
         if s.color_brush {
             let y = if s.mindmap_config().enabled {
-                26. + ui.height() + 44.
+                top_bar_y() + ui.height() + 48.
             } else {
-                26. + ui.height()
+                top_bar_y() + ui.height() + 6.
             };
             let est_w = 276.0_f32.min(w - 2. * ui.margin);
             root = root.child(
@@ -1631,7 +2565,11 @@ pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
         }
     }
     if let Some(msg) = &s.message {
-        let y = if s.audio.active() { 151. } else { 77. };
+        let y = if s.audio.active() {
+            top_bar_y() + 128.
+        } else {
+            top_bar_y() + ui.height() + 10.
+        };
         root = root.child(
             row()
                 .absolute(w * 0.5 - 230., y)
@@ -1667,8 +2605,8 @@ pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
     } else if s.help {
         root = root.child(help(w, h, ui));
     } else if s.menu_open {
-        root = root.child(menu(s, h, ui));
-    } else if s.settings_open && s.ready {
+        root = root.child(menu(s, (w, h), ui));
+    } else if s.settings_open {
         root = root.child(quick_settings::view(s, (w, h), ui));
     } else if s.history_open && s.ready {
         root = root.child(history_panel::view(s, (w, h), ui));
@@ -1805,38 +2743,146 @@ mod tests {
     fn settings_work_in_a_narrow_window_and_restore_defaults() {
         let mut state = State::open(crate::state::DEMO.into());
         state.palette_open = true;
-        let mut rt = window(state, (640., 480.));
+        let mut rt = window(state, (720., 500.));
+        let tap_s = |rt: &mut Runtime<State>, key: &str| {
+            for _ in 0..10 {
+                let (x, y) = rt.find(key).unwrap_or_else(|| panic!("未显示 {key}"));
+                if let Some(([sx, sy, sw, sh], _)) = rt.presented("settings-scroll")
+                    && x >= sx
+                    && x <= sx + sw
+                {
+                    if y > sy + sh - 12. {
+                        rt.wheel_event(
+                            rune::WheelEvent::new(0., -180.)
+                                .at(sx + sw * 0.5, sy + sh * 0.5)
+                                .precise(true),
+                        );
+                        rt.frame(1. / 60.);
+                        continue;
+                    }
+                    if y < sy + 12. {
+                        rt.wheel_event(
+                            rune::WheelEvent::new(0., 180.)
+                                .at(sx + sw * 0.5, sy + sh * 0.5)
+                                .precise(true),
+                        );
+                        rt.frame(1. / 60.);
+                        continue;
+                    }
+                }
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(1. / 60.);
+                return;
+            }
+            tap(rt, key);
+        };
         tap(&mut rt, "settings");
         assert!(rt.state.settings_open && !rt.state.palette_open);
         let [x, y, w, h] = rt.presented("quick-settings").unwrap().0;
-        assert!(x > 0. && y > 56. && x + w < 640. && y + h < rt.presented("zoom").unwrap().0[1]);
-        for key in [
-            "grid-visible",
-            "zoom-to-pointer",
-            "grid-snap",
-            "smart-guides",
-            "snap-objects",
-            "snap-ports",
-            "grid-size-plus",
-            "guide-tolerance-minus",
-            "auto-save",
-            "auto-save-delay-plus",
-        ] {
-            tap(&mut rt, &format!("settings-{key}"));
-        }
+        assert!(x >= 0. && y >= 0. && x + w <= 720. && y + h <= 500.);
+
+        // 常规与保存 Tab：保存方式下拉 + 保存间隔 + 关闭自动保存
+        tap_s(&mut rt, "settings-auto-save-delay-plus");
+        tap_s(&mut rt, "settings-save-mode");
+        tap_s(&mut rt, "settings-save-mode-manual");
+        tap_s(&mut rt, "settings-save-on-close");
+        assert!(!rt.state.auto_save && rt.state.auto_save_delay == 3 && !rt.state.save_on_close);
+
+        // 外观与网格 Tab：网格可见性、纹理样式下拉、吸附、间距
+        tap(&mut rt, "settings-tab-appearance");
+        tap_s(&mut rt, "settings-grid-style");
+        tap_s(&mut rt, "settings-grid-style-lines");
+        tap_s(&mut rt, "settings-grid-visible");
+        tap_s(&mut rt, "settings-grid-snap");
+        tap_s(&mut rt, "settings-grid-size-plus");
+        assert!(!rt.state.grid_visible);
+        assert_eq!(rt.state.grid_style, crate::preferences::GridStyle::Lines);
+
+        // 视图与交互 Tab：围绕指针缩放
+        tap(&mut rt, "settings-tab-interaction");
+        tap_s(&mut rt, "settings-zoom-to-pointer");
+        assert!(!rt.state.zoom_to_pointer);
+
+        // 对齐与布局 Tab：参考线、吸附对象、容差、磁吸端口
+        tap(&mut rt, "settings-tab-layout");
+        tap_s(&mut rt, "settings-smart-guides");
+        tap_s(&mut rt, "settings-snap-objects");
+        tap_s(&mut rt, "settings-guide-tolerance-minus");
+        tap_s(&mut rt, "settings-snap-ports");
         let snap = rt.state.scene.snap;
-        assert!(!rt.state.grid_visible && !rt.state.zoom_to_pointer);
-        assert!(!rt.state.auto_save && rt.state.auto_save_delay == 3);
         assert!(!snap.grid_snap && !snap.smart_guides && !snap.snap_objects && !snap.snap_ports);
         assert_eq!((snap.grid_size, snap.guide_tolerance), (24, 5));
+
+        // 恢复默认
         tap(&mut rt, "settings-reset");
         let snap = rt.state.scene.snap;
         assert!(rt.state.grid_visible && rt.state.zoom_to_pointer);
-        assert!(rt.state.auto_save && rt.state.auto_save_delay == 2);
+        assert!(rt.state.auto_save && rt.state.auto_save_delay == 2 && rt.state.save_on_close);
+        assert_eq!(rt.state.grid_style, crate::preferences::GridStyle::Dots);
         assert!(snap.grid_snap && snap.smart_guides && snap.snap_objects && snap.snap_ports);
         assert_eq!((snap.grid_size, snap.guide_tolerance), (20, 6));
         tap(&mut rt, "settings-close");
         assert!(!rt.state.settings_open && !rt.state.dirty);
+    }
+
+    #[test]
+    fn selection_secondary_flyout_and_edge_style_menus_work() {
+        let mut s = State::open(crate::state::DEMO.into());
+        s.scene.add(Node::new(
+            "a",
+            220,
+            240,
+            180,
+            120,
+            NodeKind::Text { text: "测试".into() },
+        ));
+        let mut rt = window(s, (1000., 700.));
+
+        // 卡片二次浮动子栏（卡片尺寸与折叠）
+        tap(&mut rt, "selection-group-card");
+        assert_eq!(rt.state.active_choice_group, Some(ChoiceGroup::CardOps));
+        assert!(rt.find("selection-sub-bar").is_some());
+        assert!(rt.find("selection-card-fold").is_some());
+        assert!(rt.find("selection-fit-content").is_some());
+
+        // 层级与隐藏二次浮动子栏
+        tap(&mut rt, "selection-group-layer");
+        assert_eq!(rt.state.active_choice_group, Some(ChoiceGroup::LayerOps));
+        assert!(rt.find("selection-front").is_some());
+        assert!(rt.find("selection-back").is_some());
+        assert!(rt.find("selection-hide").is_some());
+
+        // 连线样式二次浮动下拉（线型与粗细，不再循环盲切）
+        rt.update(|s, _| {
+            s.scene.add(Node::new(
+                "b",
+                560,
+                240,
+                180,
+                120,
+                NodeKind::Text { text: "目标".into() },
+            ));
+            s.scene
+                .canvas
+                .edges_mut()
+                .push(canvas_schema::Edge::new("e1", "a", "b"));
+            s.scene.select_edge(0);
+            s.active_choice_group = None;
+        });
+        rt.frame(1. / 60.);
+        tap(&mut rt, "edge-dash-group");
+        tap(&mut rt, "edge-dash-dotted");
+        assert_eq!(
+            scene::EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).dash,
+            scene::EdgeDash::Dotted
+        );
+        tap(&mut rt, "edge-thickness-group");
+        tap(&mut rt, "edge-thick-thicker");
+        assert_eq!(
+            scene::EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).thickness,
+            scene::EdgeThickness::Thicker
+        );
     }
 
     #[test]
@@ -1857,7 +2903,7 @@ mod tests {
         let mut rt = Runtime::new(
             s,
             |s, cx| mount(el().w_full().h_full(), s, cx.window_size()),
-            (640., 480.),
+            (720., 500.),
             Env::new(false, 1.),
         );
         rt.frame(0.);
@@ -1881,20 +2927,79 @@ mod tests {
         rt.frame(1. / 60.);
         assert!(rt.state.menu_open);
         for key in [
-            "menu-open",
-            "menu-save-canvas",
-            "menu-save-excalidraw",
-            "menu-save-excalidraw-md",
-            "menu-import",
-            "menu-link",
-            "menu-formula",
-            "menu-mermaid",
-            "menu-pdf",
+            "menu-sub-file",
+            "menu-sub-insert",
+            "menu-sub-export",
+            "menu-sub-view",
+            "menu-sub-tools",
+            "menu-settings",
             "menu-help",
         ] {
             let (x, y) = rt.find(key).unwrap();
-            assert!((0.0..640.0).contains(&x) && (0.0..480.0).contains(&y));
+            assert!((0.0..720.0).contains(&x) && (0.0..500.0).contains(&y));
         }
+        // 展开「文件 ▸」二级及「附件目录 ▸」三级级联子菜单
+        tap(&mut rt, "menu-sub-file");
+        for key in ["menu-new", "menu-new-tab", "menu-open", "menu-save", "menu-sub-assets"] {
+            let (x, y) = rt.find(key).unwrap();
+            assert!((0.0..720.0).contains(&x) && (0.0..500.0).contains(&y));
+        }
+        tap(&mut rt, "menu-sub-assets");
+        assert!(rt.find("menu-asset-root").is_some());
+
+        // 展开「导出与另存为 ▸」二级子菜单
+        tap(&mut rt, "menu-sub-export");
+        for key in [
+            "menu-save-canvas",
+            "menu-save-excalidraw",
+            "menu-save-excalidraw-md",
+            "menu-mm-export",
+        ] {
+            let (x, y) = rt.find(key).unwrap();
+            assert!((0.0..720.0).contains(&x) && (0.0..500.0).contains(&y));
+        }
+
+        // 展开「插入 ▸」二级与「嵌入对象 ▸」三级级联子菜单
+        tap(&mut rt, "menu-sub-insert");
+        for key in ["menu-note", "menu-import", "menu-link", "menu-sub-embed"] {
+            let (x, y) = rt.find(key).unwrap();
+            assert!((0.0..720.0).contains(&x) && (0.0..500.0).contains(&y));
+        }
+        tap(&mut rt, "menu-sub-embed");
+        for key in ["menu-formula", "menu-mermaid", "menu-pdf"] {
+            let (x, y) = rt.find(key).unwrap();
+            assert!((0.0..720.0).contains(&x) && (0.0..500.0).contains(&y));
+        }
+        assert_eq!(
+            rt.state.open_doc_menu_path,
+            vec!["menu-sub-insert", "menu-sub-embed"]
+        );
+
+        // 展开「视图与面板 ▸」与「脑图模式 ▸」三级子菜单
+        tap(&mut rt, "menu-sub-view");
+        tap(&mut rt, "menu-sub-mindmap");
+        assert!(rt.find("menu-mindmap").is_some());
+        assert!(rt.find("menu-mm-layout").is_some());
+
+        // Esc 逐层收起：三级 -> 二级 -> 一级关闭
+        rt.key(rune::KeyEvent {
+            key: Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.open_doc_menu_path, vec!["menu-sub-view"]);
+        rt.key(rune::KeyEvent {
+            key: Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert!(rt.state.open_doc_menu_path.is_empty() && rt.state.menu_open);
+        rt.key(rune::KeyEvent {
+            key: Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert!(!rt.state.menu_open);
     }
 
     #[test]

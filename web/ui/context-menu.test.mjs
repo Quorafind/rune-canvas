@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { contextPosition, showContextMenu } from './context-menu.js'
+import { documentMenuItems } from './menu-items.js'
 
 class Element extends EventTarget {
   children=[]
@@ -193,6 +194,60 @@ test('共享菜单支持子菜单展开、键盘左右返回与触发关闭全�
   reopened.onkeydown({key:'ArrowDown',stopPropagation(){},preventDefault(){}})
   reopened.onkeydown({key:'Enter',stopPropagation(){},preventDefault(){}})
   assert.deepEqual(actions,['Mermaid 图表'])
+  assert.equal(root.children.length,0)
+  close()
+})
+
+test('左上角文档菜单采用多级级联结构，支持三级展开、层级 zIndex、逐级返回与悬停防误关',()=>{
+  const {root,doc,event}=setup()
+  const invoked=[]
+  const timers=new Map()
+  let nextTimer=1
+  doc.defaultView.setTimeout=(fn,ms)=>{const id=nextTimer++;timers.set(id,{fn,ms});return id}
+  doc.defaultView.clearTimeout=id=>{timers.delete(id)}
+  const items=documentMenuItems({
+    vault:true,
+    canCreateNote:true,
+    canReveal:true,
+    canPackage:true,
+    hasHistory:true,
+    hasGlobalSettings:true,
+    externalViews:[{title:'用原生白板打开',icon:'layout-grid',run:()=>invoked.push('ext')}],
+  },(key,val)=>invoked.push([key,val]))
+
+  // 一级菜单应精炼为 5 个级联分组 + 设置 + 帮助
+  const topGroups=items.filter(i=>i&&Array.isArray(i.submenu)).map(i=>i.title)
+  assert.deepEqual(topGroups,['文件','插入','导出与另存为','视图与面板','画布工具'])
+
+  const close=showContextMenu(root,event,items)
+  const level0=root.children[0]
+  assert.equal(level0.style.zIndex,'18')
+
+  // 点击「插入 ▸」展开二级，再点击「嵌入对象 ▸」展开三级
+  const insertBtn=level0.children.find(c=>c.attrs?.['aria-label']==='插入')
+  insertBtn.click()
+  assert.equal(root.children.length,2)
+  const level1=root.children[1]
+  assert.equal(level1.style.zIndex,'19')
+  const embedBtn=level1.children.find(c=>c.attrs?.['aria-label']==='嵌入对象')
+  embedBtn.click()
+  assert.equal(root.children.length,3)
+  const level2=root.children[2]
+  assert.equal(level2.style.zIndex,'20')
+
+  // 鼠标移过二级普通项触发延迟关闭，但立刻移入三级面板时应取消关闭（悬停防误关）
+  const noteBtn=level1.children.find(c=>c.attrs?.['aria-label']?.startsWith('新建文本卡片'))
+  noteBtn.onpointermove({pointerType:'mouse'})
+  assert.equal(root.children.length,3)
+  assert.ok(timers.size>=1)
+  level2.onpointerenter()
+  assert.equal(timers.size,0)
+  assert.equal(root.children.length,3)
+
+  // 点击三级「Mermaid 图表」执行并关闭全部三层菜单
+  const mermaidBtn=level2.children.find(c=>c.attrs?.['aria-label']==='Mermaid 图表')
+  mermaidBtn.click()
+  assert.deepEqual(invoked,[['mermaid',undefined]])
   assert.equal(root.children.length,0)
   close()
 })

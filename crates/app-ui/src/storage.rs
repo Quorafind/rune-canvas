@@ -75,6 +75,44 @@ pub fn display_title(path: &Path) -> String {
     title.to_string_lossy().into_owned()
 }
 
+/// 去掉 Windows `canonicalize()` 产生的 `\\?\` 扩展路径前缀，返回可读路径。
+/// 仅处理盘符（`\\?\C:`）与网络共享（`\\?\UNC\...`），保留 `\\?\Volume{...}` 等设备路径。
+pub fn display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    strip_verbatim_prefix(&raw)
+}
+
+/// 去掉 Windows `\\?\` 扩展前缀，供文件管理器定位、系统打开与文件对话框初始目录使用。
+pub fn clean_path(path: &Path) -> PathBuf {
+    if let Some(raw) = path.to_str() {
+        let cleaned = strip_verbatim_prefix(raw);
+        if cleaned != raw {
+            return PathBuf::from(cleaned);
+        }
+    }
+    path.to_owned()
+}
+
+fn strip_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest
+            .strip_prefix(r"UNC\")
+            .or_else(|| rest.strip_prefix(r"unc\"))
+        {
+            return format!(r"\\{unc}");
+        }
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            return rest.to_owned();
+        }
+    }
+    raw.to_owned()
+}
+
 // 绘图文档也以 .md 结束，绝不能当作普通文本附件覆写其 Drawing 数据。
 fn editable_note(path: &Path) -> bool {
     extension(path, "md") && !is_excalidraw_md(path)
@@ -136,11 +174,17 @@ pub fn read_embedded_canvas_with_root(
 }
 
 #[derive(Debug)]
+pub struct AttachBatch {
+    pub files: Vec<Attachment>,
+    pub folder_label: Option<String>,
+}
+
+#[derive(Debug)]
 pub enum Event {
     Opened(OpenResult),
     Saved(Result<(), String>),
     SavedAs(OpenResult),
-    Attached(Result<Vec<Attachment>, String>),
+    Attached(Result<AttachBatch, String>),
 }
 
 struct Snapshot {
@@ -204,7 +248,7 @@ impl Storage {
                     Ok(pair) => pair,
                     Err(err) => {
                         let detail = match path {
-                            Some(path) => format!("{} · {err}", path.display()),
+                            Some(path) => format!("{} · {err}", display_path(&path)),
                             None => err.to_string(),
                         };
                         let _ = tx.send(Event::Opened(Err(detail)));
@@ -228,7 +272,7 @@ impl Storage {
                                 .map_err(|e| e.to_string()),
                         ),
                         Job::Attach(paths) => {
-                            Event::Attached(session.attach(paths).map_err(|e| e.to_string()))
+                            Event::Attached(session.attach_batch(paths).map_err(|e| e.to_string()))
                         }
                     };
                     if tx.send(event).is_err() {
@@ -599,7 +643,7 @@ impl Session {
         {
             return Err(io::Error::other(format!(
                 "文件只读或已被外部修改，未覆盖 {}",
-                path.display()
+                display_path(path)
             )));
         }
         Ok(info.permissions())
@@ -641,13 +685,13 @@ impl Session {
                 continue;
             }
             let disk = fs::read_to_string(path).map_err(|err| {
-                io::Error::other(format!("无法读取引用笔记 {} · {err}", path.display()))
+                io::Error::other(format!("无法读取引用笔记 {} · {err}", display_path(path)))
             })?;
             let snapshot = markdown.get(path).map(String::as_str);
             if content(&disk) != original && Some(content(&disk)) != snapshot {
                 return Err(io::Error::other(format!(
                     "引用笔记已被外部修改，未覆盖 {}",
-                    path.display()
+                    display_path(path)
                 )));
             }
             self.originals.insert(path.clone(), disk);

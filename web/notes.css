@@ -16,12 +16,66 @@
   overflow-wrap:anywhere;
   tab-size:2;
   text-align:start;
-  scrollbar-width:thin;
-  scrollbar-color:#b9c9c4 transparent;
+  scrollbar-gutter:auto;
 }
 .rc-studio .rc-node.rc-selected:not(.rc-card-folded) .rc-note {
   overflow-y:auto;
   overscroll-behavior:contain;
+}
+/* 卡片正文滚动条默认全透明隐形，仅在实际滚动（.rc-scrolling）或鼠标悬停/拖拽滑块时显现 */
+.rc-studio .rc-note::-webkit-scrollbar,
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view::-webkit-scrollbar,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller::-webkit-scrollbar {
+  width:6px;
+  height:6px;
+  background:transparent;
+}
+.rc-studio .rc-note::-webkit-scrollbar-track,
+.rc-studio .rc-note::-webkit-scrollbar-corner,
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view::-webkit-scrollbar-track,
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view::-webkit-scrollbar-corner,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller::-webkit-scrollbar-track,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller::-webkit-scrollbar-corner {
+  background:transparent;
+}
+.rc-studio .rc-note::-webkit-scrollbar-thumb,
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view::-webkit-scrollbar-thumb,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller::-webkit-scrollbar-thumb {
+  background:transparent;
+  border-radius:999px;
+  border:1px solid transparent;
+  background-clip:content-box;
+}
+.rc-studio .rc-note.rc-scrolling::-webkit-scrollbar-thumb,
+.rc-studio .rc-note::-webkit-scrollbar-thumb:hover,
+.rc-studio .rc-note::-webkit-scrollbar-thumb:active,
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view.rc-scrolling::-webkit-scrollbar-thumb,
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view::-webkit-scrollbar-thumb:hover,
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view::-webkit-scrollbar-thumb:active,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller.rc-scrolling::-webkit-scrollbar-thumb,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller::-webkit-scrollbar-thumb:hover,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller::-webkit-scrollbar-thumb:active {
+  background:var(--scrollbar-thumb-bg,color-mix(in srgb,var(--rc-dim,#6c7976) 38%,transparent));
+  background-clip:content-box;
+}
+.rc-studio .rc-note::-webkit-scrollbar-thumb:active,
+.rc-studio.rc-studio .rc-native-note .markdown-preview-view::-webkit-scrollbar-thumb:active,
+.rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller::-webkit-scrollbar-thumb:active {
+  background:var(--scrollbar-active-thumb-bg,color-mix(in srgb,var(--rc-dim,#6c7976) 58%,transparent));
+  background-clip:content-box;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .rc-studio .rc-note,
+  .rc-studio.rc-studio .rc-native-note .markdown-preview-view,
+  .rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller {
+    scrollbar-width:thin;
+    scrollbar-color:transparent transparent;
+  }
+  .rc-studio .rc-note.rc-scrolling,
+  .rc-studio.rc-studio .rc-native-note .markdown-preview-view.rc-scrolling,
+  .rc-studio.rc-studio .rc-native-note .markdown-source-view.mod-cm6 .cm-scroller.rc-scrolling {
+    scrollbar-color:var(--scrollbar-thumb-bg,color-mix(in srgb,var(--rc-dim,#6c7976) 38%,transparent)) transparent;
+  }
 }
 .rc-studio .rc-note[contenteditable] {
   cursor:text;
@@ -291,6 +345,8 @@
   --embed-border-bottom:none;
   --embed-padding:0;
   --file-margins:16px 20px;
+  --file-margins-top:0px;
+  --file-margins-bottom:0px;
   --file-folding-offset:0px;
   --font-preferred-size:var(--font-text-size);
   --editor-bottom-space:0px;
@@ -329,7 +385,6 @@
   padding:16px 20px;
   overflow:hidden;
   scrollbar-gutter:auto;
-  scrollbar-width:thin;
   font-family:var(--font-text);
   font-size:var(--font-text-size);
   line-height:var(--line-height-normal);
@@ -343,7 +398,6 @@
   padding:16px 20px;
   overflow:hidden;
   scrollbar-gutter:auto;
-  scrollbar-width:thin;
   overscroll-behavior:contain;
   font-family:var(--font-text);
   font-size:var(--font-text-size);
@@ -387,6 +441,7 @@
   flex-direction:column;
   max-width:none;
   width:100%;
+  height:auto;
   min-height:0;
   margin:0;
   padding:0;
@@ -398,6 +453,7 @@
 .rc-studio.rc-studio .rc-native-note .cm-content {
   max-width:none;
   width:100%;
+  height:auto;
   min-height:0;
   margin:0;
   padding:0;
@@ -461,7 +517,6 @@
 .rc-studio.theme-dark .rc-note,
 .rc-studio[data-theme=dark] .rc-note {
   color:var(--rc-ink,#e7efec);
-  scrollbar-color:var(--rc-line,#45524f) transparent;
 }
 .theme-dark .rc-studio .rc-note[contenteditable] *::selection,
 .rc-studio.theme-dark .rc-note[contenteditable] *::selection,

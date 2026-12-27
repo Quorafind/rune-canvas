@@ -2083,6 +2083,9 @@ export function mount(root,rawHost,core,navigation={}) {
           canPackage:typeof host.package==='function',
           hasHistory:Boolean(host.history),
           hasGlobalSettings:Boolean(host.openSettings),
+          layersOpen:layersUi.isOpen(),
+          minimapVisible:s.preferences?.minimapVisible!==false,
+          mindmapEnabled:Boolean(mindmapConfig().enabled),
           externalViews,
         },(key,val)=>{
           if(generation===docGeneration&&!signal.aborted)return action(key,val)

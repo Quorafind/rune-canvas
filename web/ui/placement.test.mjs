@@ -183,9 +183,10 @@ test('菜单派发公式、Mermaid、PDF 页面命令，选中可编辑的附件
   const {ui,find,calls}=mountControls()
   const docItems=documentMenuItems({},(key)=>calls.push([key]))
   const insertSub=docItems.find(item=>item?.title==='插入')?.submenu||[]
+  const embedSub=insertSub.find(item=>item?.title==='嵌入对象')?.submenu||[]
   for(const label of ['LaTeX 公式','Mermaid 图表','PDF 页面']){
-    const entry=insertSub.find(item=>item?.title===label)
-    assert.ok(entry,`插入子菜单应包含 ${label}`)
+    const entry=embedSub.find(item=>item?.title===label)
+    assert.ok(entry,`插入 -> 嵌入对象子菜单应包含 ${label}`)
     entry.run()
   }
   assert.deepEqual(calls,[['formula'],['mermaid'],['pdf']])

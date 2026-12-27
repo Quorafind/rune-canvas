@@ -246,6 +246,45 @@ function toggleCheckboxInMarkdown(text, rcPos, checkboxIndex) {
   return null;
 }
 
+function clearStyleProps(st, props) {
+  if (!st) return;
+  for (let i = 0; i < props.length; i++) {
+    const [cssProp, jsProp] = props[i];
+    if (typeof st.removeProperty === "function") {
+      st.removeProperty(cssProp);
+    } else if (jsProp in st) {
+      delete st[jsProp];
+    }
+  }
+}
+
+function clearInlineScrollPadding(root) {
+  if (!root) return;
+  const query = (sel) => {
+    if (typeof root.querySelectorAll === "function") {
+      return Array.from(root.querySelectorAll(sel) || []);
+    }
+    const one = root.querySelector?.(sel);
+    return one ? [one] : [];
+  };
+  const innerProps = [
+    ["min-height", "minHeight"],
+    ["height", "height"],
+    ["padding-top", "paddingTop"],
+    ["padding-bottom", "paddingBottom"],
+  ];
+  for (const sel of [".cm-sizer", ".cm-contentContainer", ".cm-content", ".markdown-preview-sizer"]) {
+    const targets = query(sel);
+    for (let i = 0; i < targets.length; i++) {
+      clearStyleProps(targets[i]?.style, innerProps);
+    }
+  }
+  const scrollers = query(".cm-scroller");
+  for (let i = 0; i < scrollers.length; i++) {
+    clearStyleProps(scrollers[i]?.style, [["min-height", "minHeight"]]);
+  }
+}
+
 function captureFrozenSnapshot(sourceRoot, cm, rawText) {
   if (!sourceRoot || typeof sourceRoot.cloneNode !== "function") return null;
   const docLen = cm?.state?.doc?.length;
@@ -284,6 +323,7 @@ function captureFrozenSnapshot(sourceRoot, cm, rawText) {
   snapContent?.setAttribute?.("contenteditable", "false");
   snap.querySelector?.(".cm-cursorLayer")?.replaceChildren?.();
   snap.querySelector?.(".cm-selectionLayer")?.replaceChildren?.();
+  clearInlineScrollPadding(snap);
   return snap;
 }
 
@@ -741,6 +781,7 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
             hostEl.dataset.cmScaled = "true";
           }
           attachCmListeners();
+          clearInlineScrollPadding(hostEl);
           return;
         }
       }
@@ -749,6 +790,7 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
     delete hostEl.dataset.cmResident;
     delete hostEl.dataset.cmLive;
     widget.set(currentText, true);
+    clearInlineScrollPadding(hostEl);
   }
 
   function mountFrozenSnapshot(snap, scrollTop = lastScrollTop) {
@@ -944,6 +986,7 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
       widget.set(shown, true);
     }
     previewDirty = false;
+    clearInlineScrollPadding(hostEl);
   }
 
   function edit(event) {
@@ -1019,8 +1062,10 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
         }
       }
       applyScrollerTop(cm.scrollDOM, prevTop);
+      clearInlineScrollPadding(hostEl);
       queueMicrotask(() => {
         if (disposed || !editing) return;
+        clearInlineScrollPadding(hostEl);
         applyScrollerTop(cm.scrollDOM, prevTop);
         cm.requestMeasure?.();
       });
@@ -1052,8 +1097,10 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
     }
     attachCmListeners();
     applyScrollerTop(getEditorScroller(), savedScrollTop);
+    clearInlineScrollPadding(hostEl);
     queueMicrotask(() => {
       if (disposed || !editing) return;
+      clearInlineScrollPadding(hostEl);
       applyScrollerTop(getEditorScroller(), savedScrollTop);
       widget?.editMode?.cm?.requestMeasure?.();
     });
@@ -1120,6 +1167,7 @@ export function mountNativeNote(view, parent, node, initial, hooks, options = {}
     if (previewDirty || dynamicText !== null) applyPreview();
     const restorePreviewScroll = () => {
       if (disposed || editing) return;
+      clearInlineScrollPadding(hostEl);
       applyScrollerTop(getPreviewScroller(), savedScrollTop);
     };
     restorePreviewScroll();

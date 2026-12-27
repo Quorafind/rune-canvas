@@ -295,7 +295,7 @@ pub(super) fn trigger(s: &State, ui: Layout) -> El {
     } else {
         "打开图层与分层面板  Alt+L".into()
     };
-    let top = 20. + ui.height() + 8.;
+    let top = crate::tabs::TAB_BAR_H + 10. + ui.height() + 8.;
     let mut rail = ui
         .rail("layers-trigger", "图层面板开关")
         .absolute(ui.margin, top)
@@ -329,21 +329,22 @@ pub(super) fn trigger(s: &State, ui: Layout) -> El {
     rail
 }
 
-fn paint_rows(
-    s: &State,
-    items: &[LayerItem],
-    query: &str,
+struct RowPaintCtx<'a> {
+    s: &'a State,
+    query: &'a str,
     filter: LayerFilter,
-    th: &ThemeColors,
+    th: &'a ThemeColors,
     limit: usize,
-    matched_total: &mut usize,
-    out: &mut Vec<El>,
-) {
+    matched_total: usize,
+}
+
+fn paint_rows(ctx: &mut RowPaintCtx<'_>, items: &[LayerItem], out: &mut Vec<El>) {
+    let (s, query, filter, th, limit) = (ctx.s, ctx.query, ctx.filter, ctx.th, ctx.limit);
     for item in items {
         if !matches_filter(item, query, filter) {
             continue;
         }
-        *matched_total += 1;
+        ctx.matched_total += 1;
         if out.len() < limit {
             let selected = match &item.kind {
                 LayerKind::Node(ni) => s.scene.selected(*ni),
@@ -596,30 +597,29 @@ fn paint_rows(
         let show_kids = !item.children.is_empty()
             && (!item.folded || !query.is_empty() || filter == LayerFilter::Hidden);
         if show_kids {
-            paint_rows(s, &item.children, query, filter, th, limit, matched_total, out);
+            paint_rows(ctx, &item.children, out);
         }
     }
 }
 
 pub(super) fn view(s: &State, (_w, h): (f32, f32), ui: Layout) -> El {
     let th = s.theme();
-    let top = 20. + ui.height() + 8.;
+    let top = crate::tabs::TAB_BAR_H + 10. + ui.height() + 8.;
     let panel_h = (h - top - ui.margin - ui.height() - 12.).max(180.);
     let (roots, total, hidden_count) = build_tree(s, th);
     let query = s.layers_query.text.trim().to_lowercase();
     let mut rows = Vec::new();
-    let mut matched_total = 0usize;
     let limit = s.layers_limit.max(50);
-    paint_rows(
+    let mut ctx = RowPaintCtx {
         s,
-        &roots,
-        &query,
-        s.layers_filter,
+        query: &query,
+        filter: s.layers_filter,
         th,
         limit,
-        &mut matched_total,
-        &mut rows,
-    );
+        matched_total: 0,
+    };
+    paint_rows(&mut ctx, &roots, &mut rows);
+    let matched_total = ctx.matched_total;
 
     let mut head = row()
         .w_full()

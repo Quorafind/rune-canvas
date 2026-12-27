@@ -182,37 +182,57 @@ pub fn shared_note_stem(text: &str) -> String {
 }
 
 /// 在画布目录中新建笔记，绝不覆盖同名文件。
+#[cfg(test)]
 pub fn create_shared_note(dir: &Path, text: &str) -> Result<SharedNote, String> {
-    if dir.as_os_str().is_empty() || !dir.is_dir() {
-        return Err("请先保存画布，再转为共享笔记".into());
+    create_note_in_dir(dir, dir, None, None, text)
+}
+
+/// 按目标目录与可选标题新建 Markdown 笔记，不覆盖同名文件，并返回相对画布/附件根目录的引用路径。
+pub fn create_note_in_dir(
+    canvas_dir: &Path,
+    target_dir: &Path,
+    asset_root: Option<&Path>,
+    custom_stem: Option<&str>,
+    text: &str,
+) -> Result<SharedNote, String> {
+    if canvas_dir.as_os_str().is_empty() || !canvas_dir.is_dir() {
+        return Err("请先保存画布，再创建或转换笔记".into());
     }
-    let stem = shared_note_stem(text);
+    if target_dir.as_os_str().is_empty() || !target_dir.is_dir() {
+        return Err("目标笔记目录不存在".into());
+    }
+    let stem = custom_stem
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(shared_note_stem)
+        .unwrap_or_else(|| shared_note_stem(text));
     for serial in 1..=999 {
         let name = if serial == 1 {
             format!("{stem}.md")
         } else {
             format!("{stem}-{serial}.md")
         };
-        let path = dir.join(&name);
+        let path = target_dir.join(&name);
         match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 file.write_all(text.as_bytes())
                     .and_then(|()| file.sync_all())
-                    .map_err(|err| format!("写入共享笔记失败：{err}"))?;
+                    .map_err(|err| format!("写入笔记失败：{err}"))?;
                 let path = path
                     .canonicalize()
-                    .map_err(|err| format!("无法定位共享笔记：{err}"))?;
+                    .map_err(|err| format!("无法定位新建笔记：{err}"))?;
+                let rel = relative_reference(canvas_dir, asset_root, &path).unwrap_or(name);
                 return Ok(SharedNote {
-                    file: name,
+                    file: rel,
                     path,
                     text: text.to_owned(),
                 });
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(format!("创建共享笔记失败：{err}")),
+            Err(err) => return Err(format!("创建笔记失败：{err}")),
         }
     }
-    Err("同名共享笔记过多，请先整理画布目录".into())
+    Err("同名笔记过多，请先整理目录".into())
 }
 
 /// 反向链接条目：来源文件、命中片段与是否为画布。

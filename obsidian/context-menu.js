@@ -15,6 +15,7 @@ const OBSIDIAN_ICON_FALLBACK = {
   "edge-dash-dotted": "more-horizontal",
   "edge-thick": "equal",
   "edge-thicker": "menu",
+  minimap: "map",
 };
 const resolveObsidianIcon = (name) => OBSIDIAN_ICON_FALLBACK[name] || name;
 

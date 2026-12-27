@@ -131,92 +131,80 @@ fn blend_px(buf: &mut [u8], idx: usize, rgb: [u8; 3], alpha: u8) {
     buf[idx + 3] = out_a.min(255) as u8;
 }
 
-fn fill_rect_px(
-    buf: &mut [u8],
+struct Raster<'a> {
+    buf: &'a mut [u8],
     pw: i32,
     ph: i32,
-    x0: f64,
-    y0: f64,
-    w: f64,
-    h: f64,
-    rgb: [u8; 3],
-    alpha: u8,
-) {
-    let min_x = (x0.floor() as i32).clamp(0, pw);
-    let min_y = (y0.floor() as i32).clamp(0, ph);
-    let max_x = ((x0 + w).ceil() as i32).clamp(0, pw);
-    let max_y = ((y0 + h).ceil() as i32).clamp(0, ph);
-    if min_x >= max_x || min_y >= max_y {
-        return;
-    }
-    let stride = (pw as usize) * 4;
-    for y in min_y..max_y {
-        let row_off = (y as usize) * stride;
-        for x in min_x..max_x {
-            blend_px(buf, row_off + (x as usize) * 4, rgb, alpha);
-        }
-    }
 }
 
-fn stroke_rect_px(
-    buf: &mut [u8],
-    pw: i32,
-    ph: i32,
-    x0: f64,
-    y0: f64,
-    w: f64,
-    h: f64,
-    rgb: [u8; 3],
-    alpha: u8,
-) {
-    let min_x = (x0.floor() as i32).clamp(0, pw - 1);
-    let min_y = (y0.floor() as i32).clamp(0, ph - 1);
-    let max_x = ((x0 + w).ceil() as i32 - 1).clamp(0, pw - 1);
-    let max_y = ((y0 + h).ceil() as i32 - 1).clamp(0, ph - 1);
-    if min_x > max_x || min_y > max_y {
-        return;
-    }
-    let stride = (pw as usize) * 4;
-    for x in min_x..=max_x {
-        blend_px(buf, (min_y as usize) * stride + (x as usize) * 4, rgb, alpha);
-        if max_y != min_y {
-            blend_px(buf, (max_y as usize) * stride + (x as usize) * 4, rgb, alpha);
+impl Raster<'_> {
+    fn fill_rect(&mut self, rect: Rect, rgb: [u8; 3], alpha: u8) {
+        let min_x = (rect.x.floor() as i32).clamp(0, self.pw);
+        let min_y = (rect.y.floor() as i32).clamp(0, self.ph);
+        let max_x = ((rect.x + rect.width).ceil() as i32).clamp(0, self.pw);
+        let max_y = ((rect.y + rect.height).ceil() as i32).clamp(0, self.ph);
+        if min_x >= max_x || min_y >= max_y {
+            return;
+        }
+        let stride = (self.pw as usize) * 4;
+        for y in min_y..max_y {
+            let row_off = (y as usize) * stride;
+            for x in min_x..max_x {
+                blend_px(self.buf, row_off + (x as usize) * 4, rgb, alpha);
+            }
         }
     }
-    for y in (min_y + 1)..max_y {
-        let row_off = (y as usize) * stride;
-        blend_px(buf, row_off + (min_x as usize) * 4, rgb, alpha);
-        if max_x != min_x {
-            blend_px(buf, row_off + (max_x as usize) * 4, rgb, alpha);
-        }
-    }
-}
 
-fn draw_line_px(
-    buf: &mut [u8],
-    pw: i32,
-    ph: i32,
-    ax: f64,
-    ay: f64,
-    bx: f64,
-    by: f64,
-    rgb: [u8; 3],
-    alpha: u8,
-) {
-    let dx = bx - ax;
-    let dy = by - ay;
-    let steps = dx.abs().max(dy.abs()).ceil() as i32;
-    if steps <= 0 {
-        return;
+    fn stroke_rect(&mut self, rect: Rect, rgb: [u8; 3], alpha: u8) {
+        let min_x = (rect.x.floor() as i32).clamp(0, self.pw - 1);
+        let min_y = (rect.y.floor() as i32).clamp(0, self.ph - 1);
+        let max_x = ((rect.x + rect.width).ceil() as i32 - 1).clamp(0, self.pw - 1);
+        let max_y = ((rect.y + rect.height).ceil() as i32 - 1).clamp(0, self.ph - 1);
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+        let stride = (self.pw as usize) * 4;
+        for x in min_x..=max_x {
+            blend_px(
+                self.buf,
+                (min_y as usize) * stride + (x as usize) * 4,
+                rgb,
+                alpha,
+            );
+            if max_y != min_y {
+                blend_px(
+                    self.buf,
+                    (max_y as usize) * stride + (x as usize) * 4,
+                    rgb,
+                    alpha,
+                );
+            }
+        }
+        for y in (min_y + 1)..max_y {
+            let row_off = (y as usize) * stride;
+            blend_px(self.buf, row_off + (min_x as usize) * 4, rgb, alpha);
+            if max_x != min_x {
+                blend_px(self.buf, row_off + (max_x as usize) * 4, rgb, alpha);
+            }
+        }
     }
-    let stride = (pw as usize) * 4;
-    let inv = 1.0 / f64::from(steps);
-    for step in 0..=steps {
-        let t = f64::from(step) * inv;
-        let x = (ax + dx * t).round() as i32;
-        let y = (ay + dy * t).round() as i32;
-        if x >= 0 && x < pw && y >= 0 && y < ph {
-            blend_px(buf, (y as usize) * stride + (x as usize) * 4, rgb, alpha);
+
+    fn draw_line(&mut self, a: Point, b: Point, rgb: [u8; 3], alpha: u8) {
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let steps = dx.abs().max(dy.abs()).ceil() as i32;
+        if steps <= 0 {
+            return;
+        }
+        let stride = (self.pw as usize) * 4;
+        let inv = 1.0 / f64::from(steps);
+        for step in 0..=steps {
+            let t = f64::from(step) * inv;
+            let x = (a.x + dx * t).round() as i32;
+            let y = (a.y + dy * t).round() as i32;
+            if x >= 0 && x < self.pw && y >= 0 && y < self.ph {
+                blend_px(self.buf, (y as usize) * stride + (x as usize) * 4, rgb, alpha);
+            }
         }
     }
 }
@@ -280,8 +268,11 @@ fn rasterize_scene(s: &State, map: Mapping, pw: u32, ph: u32, buf: &mut Vec<u8>)
     let byte_len = (pw as usize) * (ph as usize) * 4;
     buf.clear();
     buf.resize(byte_len, 0);
-    let pw_i = pw as i32;
-    let ph_i = ph as i32;
+    let mut raster = Raster {
+        buf,
+        pw: pw as i32,
+        ph: ph as i32,
+    };
 
     let th = s.theme();
     let accent_rgb = rgb_of(th.accent);
@@ -303,21 +294,17 @@ fn rasterize_scene(s: &State, map: Mapping, pw: u32, ph: u32, buf: &mut Vec<u8>)
         if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
             continue;
         }
-        let x = r.x * scale + ox;
-        let y = r.y * scale + oy;
-        let rw = (r.width * scale).max(2.0 * RASTER_SCALE);
-        let rh = (r.height * scale).max(2.0 * RASTER_SCALE);
+        let dst = Rect::new(
+            r.x * scale + ox,
+            r.y * scale + oy,
+            (r.width * scale).max(2.0 * RASTER_SCALE),
+            (r.height * scale).max(2.0 * RASTER_SCALE),
+        );
         let selected = s.scene.selected(i);
         let tint = canvas_color_rgb(n.color.as_ref(), &th.palette, accent_rgb);
-        fill_rect_px(buf, pw_i, ph_i, x, y, rw, rh, tint, 36);
-        stroke_rect_px(
-            buf,
-            pw_i,
-            ph_i,
-            x,
-            y,
-            rw,
-            rh,
+        raster.fill_rect(dst, tint, 36);
+        raster.stroke_rect(
+            dst,
             if selected { accent_rgb } else { tint },
             if selected { 230 } else { 115 },
         );
@@ -341,14 +328,9 @@ fn rasterize_scene(s: &State, map: Mapping, pw: u32, ph: u32, buf: &mut Vec<u8>)
             }
             let ca = s.scene.visual_bounds(a_idx).center();
             let cb = s.scene.visual_bounds(b_idx).center();
-            draw_line_px(
-                buf,
-                pw_i,
-                ph_i,
-                ca.x * scale + ox,
-                ca.y * scale + oy,
-                cb.x * scale + ox,
-                cb.y * scale + oy,
+            raster.draw_line(
+                Point::new(ca.x * scale + ox, ca.y * scale + oy),
+                Point::new(cb.x * scale + ox, cb.y * scale + oy),
                 wire_rgb,
                 92,
             );
@@ -364,17 +346,19 @@ fn rasterize_scene(s: &State, map: Mapping, pw: u32, ph: u32, buf: &mut Vec<u8>)
         if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
             continue;
         }
-        let x = r.x * scale + ox;
-        let y = r.y * scale + oy;
-        let rw = (r.width * scale).max(1.5 * RASTER_SCALE);
-        let rh = (r.height * scale).max(1.5 * RASTER_SCALE);
+        let dst = Rect::new(
+            r.x * scale + ox,
+            r.y * scale + oy,
+            (r.width * scale).max(1.5 * RASTER_SCALE),
+            (r.height * scale).max(1.5 * RASTER_SCALE),
+        );
         let selected = s.ink.selected(i);
         let rgb = if selected {
             accent_rgb
         } else {
             stroke_rgb_from_hex(&stroke.color, accent_rgb)
         };
-        fill_rect_px(buf, pw_i, ph_i, x, y, rw, rh, rgb, if selected { 216 } else { 115 });
+        raster.fill_rect(dst, rgb, if selected { 216 } else { 115 });
     }
 
     // 4) 普通卡片与图形节点
@@ -386,10 +370,9 @@ fn rasterize_scene(s: &State, map: Mapping, pw: u32, ph: u32, buf: &mut Vec<u8>)
         if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
             continue;
         }
-        let x = r.x * scale + ox;
-        let y = r.y * scale + oy;
         let rw = (r.width * scale).max(2.0 * RASTER_SCALE);
         let rh = (r.height * scale).max(1.6 * RASTER_SCALE);
+        let dst = Rect::new(r.x * scale + ox, r.y * scale + oy, rw, rh);
         let selected = s.scene.selected(i);
         let (rgb, alpha) = if selected {
             (accent_rgb, 242)
@@ -398,9 +381,9 @@ fn rasterize_scene(s: &State, map: Mapping, pw: u32, ph: u32, buf: &mut Vec<u8>)
         } else {
             (card_default_rgb, 192)
         };
-        fill_rect_px(buf, pw_i, ph_i, x, y, rw, rh, rgb, alpha);
+        raster.fill_rect(dst, rgb, alpha);
         if !selected && rw >= 8.0 && rh >= 6.0 {
-            stroke_rect_px(buf, pw_i, ph_i, x, y, rw, rh, card_border_rgb, 46);
+            raster.stroke_rect(dst, card_border_rgb, 46);
         }
     }
 }

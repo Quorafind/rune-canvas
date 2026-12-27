@@ -1,6 +1,7 @@
 use crate::{
+    preferences::DropGroupMode,
     state::{State, Tool},
-    storage::{Attachment, Storage, is_board, is_canvas, is_excalidraw_md, is_pdf},
+    storage::{AttachBatch, Attachment, Storage, is_board, is_canvas, is_excalidraw_md, is_pdf},
 };
 use animation::Point;
 use canvas_schema::{Node, NodeKind};
@@ -21,11 +22,14 @@ impl State {
     }
 
     pub fn new_file(&mut self) {
-        if !self.can_switch() {
-            self.message = Some("请先结束录音、保存当前更改后再新建".into());
+        if self.can_switch() {
+            self.opening = Some((
+                "未命名".to_owned(),
+                Storage::empty_with_root(self.asset_root.clone()),
+            ));
             return;
         }
-        self.opening = Some(("未命名".to_owned(), Storage::empty_with_root(self.asset_root.clone())));
+        self.new_tab();
     }
 
     pub fn asset_root_dialog(&mut self, tx: &mut Tx) {
@@ -33,7 +37,8 @@ impl State {
             .asset_root
             .clone()
             .or_else(|| self.dir.parent().map(std::path::Path::to_owned))
-            .or_else(|| (!self.dir.as_os_str().is_empty()).then(|| self.dir.clone()));
+            .or_else(|| (!self.dir.as_os_str().is_empty()).then(|| self.dir.clone()))
+            .map(|p| crate::storage::clean_path(&p));
         let options = FileDialogOptions {
             title: "选择附件查找目录（如 Obsidian 库根目录）".into(),
             directory,
@@ -47,17 +52,13 @@ impl State {
     }
 
     pub fn open_dialog(&mut self, tx: &mut Tx) {
-        if !self.can_switch() {
-            self.message = Some("请先结束录音并保存当前更改".into());
-            return;
-        }
         let options = FileDialogOptions {
             title: "打开画布".into(),
             ..Default::default()
         }
         .filter("画布", &["canvas", "excalidraw", "excalidraw.md"]);
         tx.open_file(options, |s: &mut State, result, _| match result {
-            Ok(Some(p)) => s.open_next(&p),
+            Ok(Some(p)) => s.open_in_tab(&p),
             Ok(None) => {}
             Err(e) => s.message = Some(e.to_string()),
         });
@@ -163,38 +164,180 @@ impl State {
         }
     }
 
-    pub fn insert_files(&mut self, at: Point, files: Vec<Attachment>) {
+    pub fn reveal_current_file(&mut self, tx: &mut Tx) {
+        let Some(path) = self.path.clone() else {
+            self.message = Some("当前画布尚未保存到磁盘，请先保存（Ctrl+S）".into());
+            return;
+        };
+        if let Err(err) = tx.reveal_path(crate::storage::clean_path(&path)) {
+            self.message = Some(format!("打开文件位置失败：{err}"));
+        }
+    }
+
+    pub fn copy_current_path(&mut self, tx: &mut Tx) {
+        let Some(path) = self.path.clone() else {
+            self.message = Some("当前画布尚未保存到磁盘".into());
+            return;
+        };
+        let text = crate::storage::display_path(&path);
+        tx.copy_then(text, |s: &mut State, res, _| {
+            s.message = Some(match res {
+                Ok(()) => "已复制当前画布路径".into(),
+                Err(err) => format!("复制路径失败：{err}"),
+            });
+        });
+    }
+
+    pub fn reveal_selected_file(&mut self, tx: &mut Tx) {
+        let Some(idx) = self.single_selected_index() else {
+            self.message = Some("请先选中一张文件卡片".into());
+            return;
+        };
+        let Some(path) = self.attachment(idx).map(std::path::Path::to_owned) else {
+            self.message = Some("所选卡片没有对应的本地文件".into());
+            return;
+        };
+        if let Err(err) = tx.reveal_path(crate::storage::clean_path(&path)) {
+            self.message = Some(format!("在文件管理器中显示失败：{err}"));
+        }
+    }
+
+    pub fn open_selected_file(&mut self, tx: &mut Tx) {
+        let Some(idx) = self.single_selected_index() else {
+            self.message = Some("请先选中一张文件卡片".into());
+            return;
+        };
+        let Some(path) = self.attachment(idx).map(std::path::Path::to_owned) else {
+            self.message = Some("所选卡片没有对应的本地文件".into());
+            return;
+        };
+        if let Err(err) = tx.open_path(crate::storage::clean_path(&path)) {
+            self.message = Some(format!("使用系统默认应用打开失败：{err}"));
+        }
+    }
+
+    pub fn insert_batch(&mut self, at: Point, batch: AttachBatch) {
+        let files = batch.files;
+        if files.is_empty() {
+            return;
+        }
         self.change_tool(Tool::Select);
         self.ink.clear_selection();
-        let cols = (files.len() as f64).sqrt().ceil();
-        let spacing = if files.iter().any(|f| is_pdf(&f.path) || is_canvas(&f.path)) {
-            Point::new(480., 360.)
-        } else {
-            Point::new(380., 284.)
-        };
-        for (idx, file) in files.into_iter().enumerate() {
-            let p = at
-                + Point::new(
-                    (idx as f64 % cols) * spacing.x,
-                    (idx as f64 / cols).floor() * spacing.y,
-                );
-            let node = match attachment_node(self.next_id(), p, &file) {
+        let use_smart = files.len() > 1 || batch.folder_label.is_some();
+        if !use_smart {
+            let file = &files[0];
+            let node = match attachment_node(self.next_id(), at, file) {
+                Ok(node) => node,
+                Err(err) => {
+                    self.message = Some(err);
+                    return;
+                }
+            };
+            self.links.insert(file.file.clone(), file.path.clone());
+            if let Some(drawing) = &file.drawing {
+                self.drawings.insert(file.path.clone(), drawing.clone());
+            }
+            if let Some(content) = &file.markdown {
+                self.markdown
+                    .entry(file.path.clone())
+                    .or_insert_with(|| content.clone());
+            }
+            let i = self.add_node_maybe_wired(node, false);
+            self.parse(i);
+            self.commit(true, false);
+            return;
+        }
+
+        // 批量文件或拖入文件夹：单步原子插入并交由共享 `canvas_kit::smart_drop` 排版/分组/双链连线。
+        let mut next = self.scene.canvas.clone();
+        let mut existing_ids: std::collections::HashSet<String> =
+            next.nodes().iter().map(|n| n.id.clone()).collect();
+        let mut seq = next.nodes().len() + 1;
+        let mut inserted_ids = Vec::with_capacity(files.len());
+        let mut inserted_files = Vec::with_capacity(files.len());
+        for file in files {
+            let id = loop {
+                let candidate = format!("rune-{seq}");
+                seq += 1;
+                if existing_ids.insert(candidate.clone()) {
+                    break candidate;
+                }
+            };
+            let node = match attachment_node(id.clone(), at, &file) {
                 Ok(node) => node,
                 Err(err) => {
                     self.message = Some(err);
                     continue;
                 }
             };
-            self.links.insert(file.file, file.path.clone());
+            self.links.insert(file.file.clone(), file.path.clone());
             if let Some(drawing) = file.drawing {
                 self.drawings.insert(file.path.clone(), drawing);
             }
             if let Some(content) = file.markdown {
                 self.markdown.entry(file.path).or_insert(content);
             }
-            let i = self.add_node_maybe_wired(node, false);
-            self.parse(i);
+            next.nodes_mut().push(node);
+            inserted_ids.push(id);
+            inserted_files.push(file.file);
+        }
+        if inserted_ids.is_empty() {
+            return;
+        }
+        let group_label = match self.drop_group_mode {
+            DropGroupMode::None => None,
+            DropGroupMode::Folder => batch.folder_label.clone(),
+            DropGroupMode::Always => Some(
+                batch
+                    .folder_label
+                    .clone()
+                    .unwrap_or_else(|| format!("批量导入 ({})", inserted_ids.len())),
+            ),
+        };
+        let mut note_texts = self.note_text_map();
+        for (id, file_ref) in inserted_ids.iter().zip(&inserted_files) {
+            if let Some(path) = self.links.get(file_ref)
+                && let Some(raw) = self.markdown.get(path)
+            {
+                note_texts.insert(id.clone(), raw.clone());
+                note_texts.insert(file_ref.clone(), raw.clone());
+            }
+        }
+        let opts = canvas_kit::smart_drop::SmartDropOptions {
+            arrange_mode: self.drop_arrange_mode.code().to_owned(),
+            auto_link: self.drop_auto_link,
+            gap: self.arrange_options.gap,
+            columns: self.arrange_options.columns,
+            padding: self.arrange_options.padding,
+            group_label,
+            anchor_x: at.x.round() as i64,
+            anchor_y: at.y.round() as i64,
+        };
+        let (final_canvas, summary) = canvas_kit::smart_drop::smart_drop_layout(
+            &next,
+            &inserted_ids,
+            &note_texts,
+            &std::collections::HashMap::new(),
+            &opts,
+        )
+        .unwrap_or_else(|| (next, canvas_kit::smart_drop::SmartDropSummary::default()));
+        let mut selected = inserted_ids.clone();
+        if let Some(gid) = &summary.group_id {
+            selected = vec![gid.clone()];
+        }
+        if self
+            .scene
+            .replace_canvas_with_selection(final_canvas, &selected)
+        {
+            self.reset_indices();
             self.commit(true, false);
+            if summary.added_edges > 0 {
+                self.message = Some(format!(
+                    "已插入 {} 项并自动建立 {} 条双链连线",
+                    inserted_ids.len(),
+                    summary.added_edges
+                ));
+            }
         }
     }
 }

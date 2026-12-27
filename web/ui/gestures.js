@@ -1572,6 +1572,34 @@ export function installGestures(s, view, api, signal) {
     else api.edit(n,e)
   })
   let wheelSession={kind:'',scroller:null,at:-1e9,x:-1e9,y:-1e9}
+  const scrollHideTimers=new Map()
+  const markCardScrolling=el=>{
+    if(!el?.classList)return
+    if(!(el.scrollHeight>el.clientHeight+1||el.scrollWidth>el.clientWidth+1))return
+    el.classList.add('rc-scrolling')
+    const prev=scrollHideTimers.get(el)
+    if(prev!=null)stopDelay(doc,prev)
+    const timer=delayCall(doc,()=>{
+      scrollHideTimers.delete(el)
+      el.classList?.remove?.('rc-scrolling')
+    },900)
+    scrollHideTimers.set(el,timer)
+  }
+  if(signal?.addEventListener){
+    signal.addEventListener('abort',()=>{
+      for(const [el,timer] of scrollHideTimers){
+        stopDelay(doc,timer)
+        el.classList?.remove?.('rc-scrolling')
+      }
+      scrollHideTimers.clear()
+    },{once:true})
+  }
+  on('scroll',e=>{
+    const target=e?.target
+    const cl=target?.classList
+    if(!cl||!(cl.contains('rc-note')||cl.contains('cm-scroller')||cl.contains('markdown-preview-view')))return
+    markCardScrolling(target)
+  },{capture:true,passive:true})
   const softWheelPan=v=>{
     const a=Math.abs(v)
     return a<=320?v:Math.sign(v)*(320+(a-320)*.5)

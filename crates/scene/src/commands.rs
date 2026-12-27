@@ -93,13 +93,70 @@ impl Scene {
 
     /// 仅删除显式选中的对象。移除折叠容器时释放其成员，不隐式删除隐藏内容。
     pub fn delete_selected(&mut self) -> bool {
+        self.delete_selected_with_contents(false).0
+    }
+
+    /// 删除当前选区；`include_group_contents` 为 true 时，若选中分组则级联删除其内部卡片与子分组。
+    /// 返回 `(是否变更, 级联额外删除的组内节点数)`。
+    pub fn delete_selected_with_contents(&mut self, include_group_contents: bool) -> (bool, usize) {
         if let Some(index) = self.selected_edge {
-            return self.commit(Change::Edges {
-                edit: ListEdit::remove(vec![index]),
-                selected: None,
-            });
+            return (
+                self.commit(Change::Edges {
+                    edit: ListEdit::remove(vec![index]),
+                    selected: None,
+                }),
+                0,
+            );
         }
-        self.remove_nodes(self.selected_indices().collect(), Vec::new())
+        let explicit: Vec<usize> = self.selected_indices().collect();
+        if explicit.is_empty() {
+            return (false, 0);
+        }
+        if !include_group_contents {
+            return (self.remove_nodes(explicit, Vec::new()), 0);
+        }
+        let nodes = self.canvas.nodes();
+        let mut to_remove: HashSet<usize> = explicit.iter().copied().collect();
+        // 递归展开选中分组及其包含的所有后代（兼顾未折叠的几何包含与已折叠的父链归属）。
+        loop {
+            let before = to_remove.len();
+            let active_groups: Vec<usize> = to_remove
+                .iter()
+                .copied()
+                .filter(|&i| matches!(nodes[i].kind, NodeKind::Group { .. }))
+                .collect();
+            if active_groups.is_empty() {
+                break;
+            }
+            for i in 0..nodes.len() {
+                if to_remove.contains(&i) {
+                    continue;
+                }
+                let by_parent = self.parents.get(i).and_then(|p| *p).is_some_and(|p| to_remove.contains(&p));
+                let by_enclose = active_groups
+                    .iter()
+                    .any(|&g| !self.collapsed(g) && encloses(nodes, g, i));
+                if by_parent || by_enclose {
+                    to_remove.insert(i);
+                }
+            }
+            if to_remove.len() == before {
+                break;
+            }
+        }
+        let mut removed: Vec<usize> = to_remove.into_iter().collect();
+        removed.sort_unstable();
+        let cascaded = removed.len().saturating_sub(explicit.len());
+        (self.remove_nodes(removed, Vec::new()), cascaded)
+    }
+
+    /// 返回当前显式选中的分组（及其嵌套子分组）在世界坐标中的原始包围盒，供上层同步收集组内自由笔迹。
+    pub fn selected_group_bounds(&self) -> Vec<animation::Rect> {
+        let nodes = self.canvas.nodes();
+        self.selected_indices()
+            .filter(|&i| matches!(nodes[i].kind, NodeKind::Group { .. }))
+            .map(|i| raw_bounds(&nodes[i]))
+            .collect()
     }
 
     /// 只解除显式选中的组，释放出的同层内容留在选区。未选中的内层组保留折叠状态。

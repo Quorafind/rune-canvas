@@ -171,9 +171,9 @@ fn item_row(entry: &HistoryEntry) -> El {
 
 pub(super) fn view(s: &State, (w, h): (f32, f32), ui: Layout) -> El {
     let top = if s.audio.active() {
-        152.
+        crate::tabs::TAB_BAR_H + 132.
     } else {
-        30. + ui.height()
+        crate::tabs::TAB_BAR_H + 18. + ui.height()
     };
     let max_body = (h - top - ui.margin - ui.height() - 122.).clamp(120., 360.);
     let mut list = col().w_full().gap(6.);

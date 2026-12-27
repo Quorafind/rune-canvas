@@ -24,7 +24,8 @@ pub(super) fn parse(raw: &str) -> io::Result<Canvas> {
 pub(super) fn read_board(path: &Path) -> io::Result<(String, Canvas)> {
     let mut raw = String::new();
     source(path)?.read_to_string(&mut raw)?;
-    let board = parse(&raw).map_err(|e| io::Error::other(format!("{} · {e}", path.display())))?;
+    let board = parse(&raw)
+        .map_err(|e| io::Error::other(format!("{} · {e}", super::display_path(path))))?;
     Ok((raw, board))
 }
 

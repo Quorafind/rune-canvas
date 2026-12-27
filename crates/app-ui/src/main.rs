@@ -26,19 +26,22 @@ mod pages;
 mod paint;
 mod palette;
 mod pin;
+mod preferences;
 mod shapes;
 mod sound;
 mod state;
 mod storage;
+mod tabs;
 mod themes;
 #[cfg(test)]
 mod tests;
 
-use rune::{App, AppSpec, Cx, El, QuitResponse, el};
+use rune::{App, AppSpec, Cx, El, QuitResponse, Titlebar, el};
 use state::{SIZE, State};
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
+    let insets = cx.chrome_insets();
     let mut root = el()
         .key("root")
         .w_full()
@@ -60,6 +63,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.audio.active() {
         root = root.child(sound::recorder_bar(s, w, h));
     }
+    root = root.child(tabs::tab_bar(s, w, insets));
     root = controls::mount(root, s, (w, h));
     if let Some(bar) = nested_bar::view(s, w, h) {
         root = root.child(bar);
@@ -68,6 +72,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(menu);
     }
     if let Some(dialog) = actions::prompt_view(s, w, h) {
+        root = root.child(dialog);
+    }
+    if let Some(dialog) = tabs::confirm_close_tab_view(s, w, h) {
         root = root.child(dialog);
     }
     if let Some(editor) = actions::edge_label_view(s, w, h) {
@@ -115,7 +122,18 @@ fn can_close(s: &mut State) -> bool {
     if s.saving || !s.imports.is_empty() || s.landing.is_some() {
         return false;
     }
-    if s.dirty {
+    if let Some(dirty_idx) = s.any_dirty_tab() {
+        if dirty_idx != s.active_tab_index() {
+            s.switch_tab(dirty_idx);
+        }
+        if s.nesting.dirty_ancestor() {
+            s.message = Some("上层画布尚未保存，请逐层返回并保存更改".into());
+            return false;
+        }
+        if s.save_on_close && s.path.is_some() {
+            s.save(true);
+            return false;
+        }
         s.confirm_close = true;
         return false;
     }
@@ -129,6 +147,7 @@ fn main() {
         min_size: Some((720., 500.)),
         ..AppSpec::new("Rune Canvas", SIZE, State::init, view)
     })
+    .titlebar(Titlebar::new(tabs::TAB_BAR_H).own_frame(true))
     .on_quit_request(|s, _| {
         if can_close(s) {
             QuitResponse::Quit

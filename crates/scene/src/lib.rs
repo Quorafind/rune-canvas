@@ -34,6 +34,65 @@ pub const NODE_HIDDEN_KEY: &str = ext::RUNE_HIDDEN;
 pub const GROUP_FOLDED_KEY: &str = ext::RUNE_GROUP_FOLDED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ResizeMode {
+    #[default]
+    All,
+    Corner,
+}
+
+impl ResizeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "四边与四角自由缩放",
+            Self::Corner => "仅右下角手柄",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Corner => "corner",
+        }
+    }
+
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw {
+            "all" => Some(Self::All),
+            "corner" => Some(Self::Corner),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeEdge {
+    N,
+    S,
+    E,
+    W,
+    Nw,
+    Ne,
+    Sw,
+    Se,
+}
+
+impl ResizeEdge {
+    /// 返回 `(hx, hy)`：`-1` 表示移动左/上边，`1` 表示移动右/下边，`0` 表示该轴不变。
+    pub const fn axes(self) -> (i8, i8) {
+        match self {
+            Self::N => (0, -1),
+            Self::S => (0, 1),
+            Self::E => (1, 0),
+            Self::W => (-1, 0),
+            Self::Nw => (-1, -1),
+            Self::Ne => (1, -1),
+            Self::Sw => (-1, 1),
+            Self::Se => (1, 1),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum MarqueeMode {
     #[default]
     Contain,
@@ -113,7 +172,7 @@ struct Gesture {
 }
 
 enum Handle {
-    Corner(usize),
+    Resize(usize, ResizeEdge),
     Port(Anchor),
 }
 
@@ -131,6 +190,7 @@ pub struct Scene {
     pub canvas: Canvas,
     pub snap: SnapSettings,
     pub marquee_mode: MarqueeMode,
+    pub resize_mode: ResizeMode,
     indices: HashMap<String, usize>,
     selection: Selection,
     hovered: Option<usize>,
@@ -623,6 +683,71 @@ impl Scene {
         None
     }
 
+    fn resize_on_node(&self, i: usize, at: Point, zoom: f64) -> Option<ResizeEdge> {
+        let node = self.canvas.nodes().get(i)?;
+        if self.collapsed(i)
+            || node
+                .extra
+                .get(ext::RUNE_FOLDED)
+                .and_then(|v| v.as_bool())
+                == Some(true)
+        {
+            return None;
+        }
+        let r = self.rect(i);
+        let line = hit::linear(node);
+        let extent = if line {
+            r.width.max(r.height)
+        } else {
+            r.width.min(r.height)
+        };
+        let radius = (HANDLE_RADIUS / zoom).min(extent * 0.35);
+        // 先检查右下角（始终可用）
+        if at.distance(Point::new(r.x + r.width, r.y + r.height)) <= radius {
+            return Some(ResizeEdge::Se);
+        }
+        if self.resize_mode != ResizeMode::All || line {
+            return None;
+        }
+        let show_all_corners = r.width.min(r.height) * zoom >= 28.0;
+        if show_all_corners {
+            for (pt, edge) in [
+                (Point::new(r.x, r.y), ResizeEdge::Nw),
+                (Point::new(r.x + r.width, r.y), ResizeEdge::Ne),
+                (Point::new(r.x, r.y + r.height), ResizeEdge::Sw),
+            ] {
+                if at.distance(pt) <= radius {
+                    return Some(edge);
+                }
+            }
+        }
+        // 四条边缘缩放热区（避开四边中点的连线端口，由调用方优先判定端口）。
+        let band = (6.0 / zoom).min(r.width.min(r.height) * 0.22);
+        let in_x = at.x >= r.x - band && at.x <= r.x + r.width + band;
+        let in_y = at.y >= r.y - band && at.y <= r.y + r.height + band;
+        if in_x && (at.y - r.y).abs() <= band {
+            return Some(ResizeEdge::N);
+        }
+        if in_x && (at.y - (r.y + r.height)).abs() <= band {
+            return Some(ResizeEdge::S);
+        }
+        if in_y && (at.x - r.x).abs() <= band {
+            return Some(ResizeEdge::W);
+        }
+        if in_y && (at.x - (r.x + r.width)).abs() <= band {
+            return Some(ResizeEdge::E);
+        }
+        None
+    }
+
+    /// 检测给定世界坐标是否命中已选节点的缩放手柄，供桌面端切换系统缩放光标。
+    pub fn resize_handle_at(&self, at: Point, zoom: f64) -> Option<(usize, ResizeEdge)> {
+        match self.handle(at, zoom) {
+            Some(Handle::Resize(i, edge)) => Some((i, edge)),
+            _ => None,
+        }
+    }
+
     fn handle(&self, at: Point, zoom: f64) -> Option<Handle> {
         for &i in self.selection.iter().rev() {
             let r = self.rect(i);
@@ -634,15 +759,24 @@ impl Scene {
                 r.width.min(r.height)
             };
             let radius = (HANDLE_RADIUS / zoom).min(extent * 0.35);
+            // 优先匹配右下角与四个连线端口，避免四边缩放热区抢占端口拉线。
             if !self.collapsed(i)
+                && self.canvas.nodes()[i]
+                    .extra
+                    .get(ext::RUNE_FOLDED)
+                    .and_then(|v| v.as_bool())
+                    != Some(true)
                 && at.distance(Point::new(r.x + r.width, r.y + r.height)) <= radius
             {
-                return Some(Handle::Corner(i));
+                return Some(Handle::Resize(i, ResizeEdge::Se));
             }
             if let Some(side) = nearest_anchor(r, at, radius)
                 && (!line || r.center().distance(r.anchor(side)) > radius)
             {
                 return Some(Handle::Port((i, side)));
+            }
+            if let Some(edge) = self.resize_on_node(i, at, zoom) {
+                return Some(Handle::Resize(i, edge));
             }
         }
         if let Some(i) = self.hovered
@@ -758,7 +892,9 @@ impl Scene {
         let hit = self.hit_at(at, zoom);
         let mut toggle_on_click = None;
         let action = match (self.handle(at, zoom), hit) {
-            (Some(Handle::Corner(i)), _) => Action::Transform(Transform::new(self, i, true)),
+            (Some(Handle::Resize(i, edge)), _) => {
+                Action::Transform(Transform::new(self, i, Some(edge)))
+            }
             (Some(Handle::Port(pin)), _) => Action::Wire(Wire::new(self, pin, at, reconnect)),
             (None, node)
                 if node.is_none_or(|i| {
@@ -772,7 +908,7 @@ impl Scene {
                 Some(i) if additive && self.selected(i) => {
                     // 延后到松手未发生拖动时再反选，确保已选节点同样可直接 Shift/Ctrl 拖动。
                     toggle_on_click = Some(i);
-                    Action::Transform(Transform::new(self, i, false))
+                    Action::Transform(Transform::new(self, i, None))
                 }
                 Some(i) => {
                     if additive {
@@ -782,7 +918,7 @@ impl Scene {
                     } else if !self.selected(i) {
                         self.select(i);
                     }
-                    Action::Transform(Transform::new(self, i, false))
+                    Action::Transform(Transform::new(self, i, None))
                 }
                 None => {
                     if !additive {

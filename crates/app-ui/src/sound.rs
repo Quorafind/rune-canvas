@@ -205,7 +205,7 @@ pub fn recorder_bar(s: &State, w: f32, _h: f32) -> El {
     }
     let mut bar = row()
         .key("recorder-bar")
-        .absolute(w - 344., 80.)
+        .absolute(w - 344., crate::tabs::TAB_BAR_H + 62.)
         .size(322., 64.)
         .items_center()
         .px(14.)

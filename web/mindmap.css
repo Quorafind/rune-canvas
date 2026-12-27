@@ -47,6 +47,13 @@
   color: #ffffff;
 }
 
+/* 扩展按钮与节点边缘间的隐形悬停桥接区，防止指针从节点滑向按钮时丢失 :hover */
+.rc-studio .rc-mm-toggle::before {
+  content: "";
+  position: absolute;
+  inset: calc(-6 * var(--rc-unit, 1px));
+}
+
 .rc-studio .rc-mm-toggle[data-side="right"] {
   right: calc(-22 * var(--rc-unit, 1px));
   top: 50%;

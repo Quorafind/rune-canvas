@@ -139,6 +139,8 @@ test('Obsidian native-note 源码严格满足无 iframe、CM6 缩放检测与草
   assert.match(notesCss, /--editor-bottom-space\s*:\s*0px/, '必须归零编辑器半屏底部留白避免未超高卡片弹出滚动条')
   assert.match(notesCss, /\.cm-sizer\s*>\s*\.cm-contentContainer\s*>\s*\.cm-content/, '必须以高特异性归零 .cm-content 内边距压过 Obsidian app.css')
   assert.match(notesCss, /scrollbar-gutter\s*:\s*auto/, '预览态与编辑态必须统一 scrollbar-gutter 消除宽度挤压')
+  assert.match(notesCss, /\.rc-scrolling::-webkit-scrollbar-thumb/, '卡片滚动条必须默认透明，仅在滚动（.rc-scrolling）或悬停滑块时显现')
+  assert.match(notesCss, /@supports\s+not\s+selector\(::-webkit-scrollbar\)/, '标准 scrollbar-width:thin 仅限非 WebKit/Chromium 环境，避免覆盖 Obsidian 透明滚动条')
   assert.match(notesCss, /\.task-list-item-checkbox\s*\{[^}]*vertical-align\s*:\s*middle/, '预览态任务复选框必须与编辑态垂直对齐方式一致避免行高跳变')
   assert.match(notesCss, /\.cm-gutters\s*\{[^}]*display\s*:\s*none/, '卡片内必须隐藏行号与装订线栏避免编辑态右移')
   assert.match(notesCss, /--checkbox-margin-inline-start/, '任务复选框与列表缩进必须在预览态与编辑态零偏移对齐')
@@ -890,4 +892,101 @@ test('共享 CM6 烘炉冻结静态 HTML：浏览态零单卡实例、卸载保�
   assert.equal(activeWidgets.size, 1, '仅余共享烘炉，随视图关闭统一卸载')
   for (const w of [...activeWidgets]) view.removeChild(w)
   assert.equal(activeWidgets.size, 0)
+})
+
+test('Obsidian native-note 清理 CM6/烘炉写入的内联 min-height 与 padding-bottom，避免未超高卡片假溢出出现滚动条', () => {
+  const { doc } = makeMiniDoc()
+  const parent = doc.createElement('div')
+
+  class PaddedWidgetEditorView {
+    constructor(app, containerEl) {
+      this.app = app
+      this.containerEl = containerEl
+      this.text = ''
+      this.editorEl = doc.createElement('div')
+      this.editorEl.className = 'markdown-source-view mod-cm6'
+      this.scroller = doc.createElement('div')
+      this.scroller.className = 'cm-scroller'
+      this.scroller.style.minHeight = '360px'
+      this.sizer = doc.createElement('div')
+      this.sizer.className = 'cm-sizer'
+      this.sizer.style.minHeight = '360px'
+      this.sizer.style.paddingBottom = '220px'
+      this.content = doc.createElement('div')
+      this.content.className = 'cm-content'
+      this.content.style.minHeight = '328px'
+      this.content.style.paddingBottom = '180px'
+      this.sizer.append(this.content)
+      this.scroller.append(this.sizer)
+      this.editorEl.append(this.scroller)
+      this.containerEl.append(this.editorEl)
+      this.previewEl = doc.createElement('div')
+      this.previewEl.className = 'markdown-preview-view'
+      this.previewSizer = doc.createElement('div')
+      this.previewSizer.className = 'markdown-preview-sizer'
+      this.previewSizer.style.minHeight = '400px'
+      this.previewSizer.style.paddingBottom = '200px'
+      this.previewEl.append(this.previewSizer)
+      this.containerEl.append(this.previewEl)
+      this.previewMode = {
+        containerEl: this.previewEl,
+        set: () => {
+          this.previewSizer.style.minHeight = '400px'
+          this.previewSizer.style.paddingBottom = '200px'
+        },
+      }
+      this.editMode = null
+    }
+    set(val) {
+      this.text = val
+      this.previewMode.set(val)
+    }
+    showEditor() {
+      this.editMode = {
+        cm: {
+          scrollDOM: this.scroller,
+          contentDOM: this.content,
+          dom: this.editorEl,
+          scaleX: 1,
+          state: { doc: { toString: () => this.text } },
+          dispatch() {},
+          requestMeasure() {},
+        },
+        focus() {},
+      }
+    }
+    showPreview() {}
+    applyScope() {}
+    onunload() {}
+  }
+
+  const app = {
+    vault: { getMarkdownFiles: () => [] },
+    embedRegistry: { embedByExtension: { md: (ctx) => new PaddedWidgetEditorView(ctx.app, ctx.containerEl) } },
+    workspace: {},
+    keymap: { pushScope() {}, popScope() {} },
+  }
+  const view = {
+    app,
+    document: { source: { path: 'board.canvas' } },
+    addChild() {},
+    removeChild() {},
+  }
+  const note = mountNativeNote(view, parent, { id: 'short-card', type: 'text', width: 240, height: 120 }, '仅一行文字', {}, { freezeCmHtml: false })
+  const host = parent.childNodes[0]
+  const previewSizer = host.querySelector('.markdown-preview-sizer')
+  assert.equal(previewSizer.style.minHeight, undefined)
+  assert.equal(previewSizer.style.paddingBottom, undefined)
+
+  note.edit()
+  const sizer = host.querySelector('.cm-sizer')
+  const content = host.querySelector('.cm-content')
+  const scroller = host.querySelector('.cm-scroller')
+  assert.equal(sizer.style.minHeight, undefined)
+  assert.equal(sizer.style.paddingBottom, undefined)
+  assert.equal(content.style.minHeight, undefined)
+  assert.equal(content.style.paddingBottom, undefined)
+  assert.equal(scroller.style.minHeight, undefined)
+
+  note.destroy()
 })

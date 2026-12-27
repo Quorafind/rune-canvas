@@ -175,7 +175,8 @@ pub(super) fn pdf_header(bytes: &[u8]) -> io::Result<()> {
 
 pub(super) fn validate_attachment(path: PathBuf) -> io::Result<PathBuf> {
     if is_pdf(&path) {
-        source(&path).map_err(|err| io::Error::other(format!("{} · {err}", path.display())))?;
+        source(&path)
+            .map_err(|err| io::Error::other(format!("{} · {err}", super::display_path(&path))))?;
     }
     Ok(path)
 }
@@ -183,7 +184,10 @@ pub(super) fn validate_attachment(path: PathBuf) -> io::Result<PathBuf> {
 /// 只打开本会话已验证的规范路径。导出前重新检查，避免被换成目录或链接。
 pub(super) fn source(path: &Path) -> io::Result<fs::File> {
     if !checked_metadata(path)?.is_file() || path.canonicalize()? != path {
-        return Err(io::Error::other(format!("附件已变更 {}", path.display())));
+        return Err(io::Error::other(format!(
+            "附件已变更 {}",
+            super::display_path(path)
+        )));
     }
     let mut file = fs::File::open(path)?;
     if is_pdf(path) {
@@ -338,20 +342,57 @@ pub(super) fn store(
     Err(io::Error::other("同名附件过多，请先重命名"))
 }
 
+fn supported_attachment_path(path: &Path) -> bool {
+    is_canvas(path)
+        || is_draw_file(path)
+        || editable_text(path)
+        || MediaKind::of(path).is_some()
+        || recorder::is_audio(path)
+        || is_pdf(path)
+}
+
+fn collect_folder_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) -> io::Result<()> {
+    const MAX_DEPTH: usize = 6;
+    const MAX_FILES: usize = 200;
+    if depth > MAX_DEPTH || out.len() >= MAX_FILES {
+        return Ok(());
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if out.len() >= MAX_FILES {
+            break;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = checked_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_folder_files(&path, out, depth + 1)?;
+        } else if meta.is_file() && supported_attachment_path(&path) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
 fn dropped_file(path: &Path) -> io::Result<PathBuf> {
     check_local(path)?;
     if !path.is_absolute()
         || !checked_metadata(path)?.is_file()
-        || !(is_canvas(path)
-            || is_draw_file(path)
-            || editable_text(path)
-            || MediaKind::of(path).is_some()
-            || recorder::is_audio(path)
-            || is_pdf(path))
+        || !supported_attachment_path(path)
     {
         return Err(io::Error::other(format!(
             "请选择本地图片、音视频、PDF、Markdown、.base、.draw.json 或 .canvas 文件，收到 {}",
-            path.display()
+            super::display_path(path)
         )));
     }
     let path = path.canonicalize()?;
@@ -360,15 +401,58 @@ fn dropped_file(path: &Path) -> io::Result<PathBuf> {
 }
 
 impl Session {
+    #[cfg(test)]
     pub(super) fn attach(&mut self, paths: Vec<PathBuf>) -> io::Result<Vec<Attachment>> {
-        let checked = paths
-            .iter()
-            .map(|path| dropped_file(path))
-            .collect::<io::Result<Vec<_>>>()?;
-        checked
+        self.attach_batch(paths).map(|b| b.files)
+    }
+
+    pub(super) fn attach_batch(&mut self, paths: Vec<PathBuf>) -> io::Result<super::AttachBatch> {
+        let mut expanded = Vec::new();
+        let mut folder_names = Vec::new();
+        for path in paths {
+            check_local(&path)?;
+            if !path.is_absolute() {
+                return Err(io::Error::other(format!(
+                    "附件路径必须为绝对路径：{}",
+                    super::display_path(&path)
+                )));
+            }
+            let meta = checked_metadata(&path)?;
+            if meta.is_dir() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    folder_names.push(name.to_owned());
+                }
+                let mut collected = Vec::new();
+                collect_folder_files(&path, &mut collected, 0)?;
+                for file in collected {
+                    let canonical = file.canonicalize()?;
+                    check_local(&canonical)?;
+                    if self.path.as_ref() != Some(&canonical) {
+                        expanded.push(validate_attachment(canonical)?);
+                    }
+                }
+            } else {
+                expanded.push(dropped_file(&path)?);
+            }
+        }
+        if expanded.is_empty() {
+            return Err(io::Error::other("所选文件夹中没有可插入的笔记、画布或媒体文件"));
+        }
+        let files = expanded
             .into_iter()
             .map(|path| self.attach_one(path))
-            .collect()
+            .collect::<io::Result<Vec<_>>>()?;
+        let folder_label = if folder_names.len() == 1 {
+            folder_names.pop()
+        } else if folder_names.len() > 1 {
+            Some(format!("{} 等 {} 个文件夹", folder_names[0], folder_names.len()))
+        } else {
+            None
+        };
+        Ok(super::AttachBatch {
+            files,
+            folder_label,
+        })
     }
 
     fn attach_one(&mut self, original: PathBuf) -> io::Result<Attachment> {

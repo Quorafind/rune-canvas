@@ -2,7 +2,7 @@ use animation::{Point, Rect, Spring, snap_to_grid};
 use canvas_schema::{Canvas, Node, NodeKind};
 
 use crate::{
-    Change, Scene, SnapSettings, hit,
+    Change, ResizeEdge, Scene, SnapSettings, hit,
     snap::{self, Axis, GuideKind, GuideLine},
 };
 
@@ -62,7 +62,7 @@ pub(super) struct Transform {
     pub focus: Pose,
     footprint: Rect,
     targets: Option<Box<[Axis; 2]>>,
-    resize: bool,
+    resize: Option<ResizeEdge>,
     minimum: i64,
     snap: [Spring; 2],
     last_axes: [i64; 2],
@@ -73,7 +73,7 @@ impl Scene {
     pub fn moving_node_indices(&self) -> Option<Vec<usize>> {
         let drag = self.gesture.as_ref()?;
         match &drag.action {
-            crate::Action::Transform(t) if !t.resize => {
+            crate::Action::Transform(t) if t.resize.is_none() => {
                 Some(t.initial.iter().map(|p| p.index).collect())
             }
             _ => None,
@@ -84,7 +84,7 @@ impl Scene {
     pub fn moving_focus_index(&self) -> Option<usize> {
         let drag = self.gesture.as_ref()?;
         match &drag.action {
-            crate::Action::Transform(t) if !t.resize => Some(t.focus.index),
+            crate::Action::Transform(t) if t.resize.is_none() => Some(t.focus.index),
             _ => None,
         }
     }
@@ -93,14 +93,22 @@ impl Scene {
     pub fn resizing(&self) -> bool {
         matches!(
             self.action(),
-            Some(crate::Action::Transform(t)) if t.resize
+            Some(crate::Action::Transform(t)) if t.resize.is_some()
         )
+    }
+
+    /// 若正在缩放，返回当前拖拽的缩放边/角方向。
+    pub fn resizing_edge(&self) -> Option<ResizeEdge> {
+        match self.action() {
+            Some(crate::Action::Transform(t)) => t.resize,
+            _ => None,
+        }
     }
 
     /// 返回当前平移手势经过吸附与轴向锁定后的整数世界位移。
     pub fn moving_delta(&self) -> Point {
         match self.action() {
-            Some(crate::Action::Transform(t)) if !t.resize => {
+            Some(crate::Action::Transform(t)) if t.resize.is_none() => {
                 Point::new(t.last_axes[0] as f64, t.last_axes[1] as f64)
             }
             _ => Point::ZERO,
@@ -112,7 +120,7 @@ impl Scene {
         let Some(crate::Action::Transform(t)) = self.action() else {
             return None;
         };
-        if t.resize {
+        if t.resize.is_some() {
             return None;
         }
         let pos = t.initial.binary_search_by_key(&index, |p| p.index).ok()?;
@@ -130,7 +138,7 @@ impl Scene {
             return;
         };
         if let crate::Action::Transform(t) = &mut drag.action
-            && !t.resize
+            && t.resize.is_none()
         {
             t.set_extra_nodes(self, extra);
         }
@@ -198,11 +206,11 @@ impl Scene {
 }
 
 impl Transform {
-    pub fn new(scene: &Scene, index: usize, resize: bool) -> Self {
+    pub fn new(scene: &Scene, index: usize, resize: Option<ResizeEdge>) -> Self {
         let nodes = scene.canvas.nodes();
         let focus = Pose::capture(index, &nodes[index]);
         // 按下时冻结分组关系。遍历文档一次，选中父组与子节点时也只移动一次。
-        let initial = if resize {
+        let initial = if resize.is_some() {
             vec![focus]
         } else {
             scene
@@ -211,8 +219,8 @@ impl Transform {
                 .map(|i| Pose::capture(i, &nodes[i]))
                 .collect()
         };
-        // 多选时使用整个可见选区的包围盒。右下缩放手柄以未旋转的节点框为准。
-        let footprint = if resize {
+        // 多选时使用整个可见选区的包围盒。缩放手柄以未旋转的节点框为准。
+        let footprint = if resize.is_some() {
             bounds(&nodes[index])
         } else {
             initial
@@ -286,12 +294,26 @@ impl Transform {
 
     fn displaced(&self, delta: Point) -> Rect {
         let mut r = self.footprint;
-        if self.resize {
-            r.width += delta.x;
-            r.height += delta.y;
-        } else {
-            r.x += delta.x;
-            r.y += delta.y;
+        match self.resize {
+            None => {
+                r.x += delta.x;
+                r.y += delta.y;
+            }
+            Some(edge) => {
+                let (hx, hy) = edge.axes();
+                if hx < 0 {
+                    r.x += delta.x;
+                    r.width -= delta.x;
+                } else if hx > 0 {
+                    r.width += delta.x;
+                }
+                if hy < 0 {
+                    r.y += delta.y;
+                    r.height -= delta.y;
+                } else if hy > 0 {
+                    r.height += delta.y;
+                }
+            }
         }
         r
     }
@@ -305,29 +327,44 @@ impl Transform {
         axis_lock: bool,
         keep_aspect: bool,
     ) {
-        if !self.resize && axis_lock {
+        let edge_axes = self.resize.map(ResizeEdge::axes);
+        if let Some((hx, hy)) = edge_axes {
+            if hx == 0 {
+                delta.x = 0.0;
+            }
+            if hy == 0 {
+                delta.y = 0.0;
+            }
+        } else if axis_lock {
             if delta.x.abs() >= delta.y.abs() {
                 delta.y = 0.0;
             } else {
                 delta.x = 0.0;
             }
         }
-        let aspect = if self.resize && keep_aspect && self.focus.width > 0 && self.focus.height > 0
+        let aspect = if let Some((hx, hy)) = edge_axes
+            && hx != 0
+            && hy != 0
+            && keep_aspect
+            && self.focus.width > 0
+            && self.focus.height > 0
         {
             let fw = self.focus.width as f64;
             let fh = self.focus.height as f64;
-            let rx = ((fw + delta.x) / fw - 1.0).abs();
-            let ry = ((fh + delta.y) / fh - 1.0).abs();
+            let sx = f64::from(hx);
+            let sy = f64::from(hy);
+            let rx = ((fw + sx * delta.x) / fw - 1.0).abs();
+            let ry = ((fh + sy * delta.y) / fh - 1.0).abs();
             let x_primary = rx >= ry;
             let factor = if x_primary {
-                (fw + delta.x) / fw
+                (fw + sx * delta.x) / fw
             } else {
-                (fh + delta.y) / fh
+                (fh + sy * delta.y) / fh
             };
             let min_factor = (self.minimum as f64 / fw).max(self.minimum as f64 / fh);
             let clamped = factor.max(min_factor);
-            delta = Point::new(fw * clamped - fw, fh * clamped - fh);
-            Some((fw, fh, x_primary, min_factor))
+            delta = Point::new(sx * (fw * clamped - fw), sy * (fh * clamped - fh));
+            Some((fw, fh, hx, hy, x_primary, min_factor))
         } else {
             None
         };
@@ -345,10 +382,13 @@ impl Transform {
             )));
         }
         let p = self.focus;
-        let mut start = Point::new(self.footprint.x, self.footprint.y);
-        if self.resize {
-            start += Point::new(p.width as f64, p.height as f64);
-        }
+        let start = match edge_axes {
+            None => Point::new(self.footprint.x, self.footprint.y),
+            Some((hx, hy)) => Point::new(
+                self.footprint.x + if hx > 0 { p.width as f64 } else { 0.0 },
+                self.footprint.y + if hy > 0 { p.height as f64 } else { 0.0 },
+            ),
+        };
         let raw = start + delta;
         let step = settings.grid_size as f64;
         let grid = snap_to_grid(raw, step, (5.0 / zoom).min(step * 0.45));
@@ -357,6 +397,10 @@ impl Transform {
         let mut grid_guides = [None; 2];
         let mut axes = [0_i64; 2];
         let mut limited_axes = [false; 2];
+        let dir_signs = match edge_axes {
+            None => [0_i8, 0_i8],
+            Some((hx, hy)) => [hx, hy],
+        };
         for (i, (distance, snapped, unsnapped, size)) in [
             (delta.x, grid.x, raw.x, p.width),
             (delta.y, grid.y, raw.y, p.height),
@@ -364,6 +408,12 @@ impl Transform {
         .into_iter()
         .enumerate()
         {
+            let resize_sign = dir_signs[i];
+            if self.resize.is_some() && resize_sign == 0 {
+                self.snap[i].snap(0.);
+                continue;
+            }
+            let resize_side = self.resize.map(|_| resize_sign > 0);
             // 垂直拖拽不改变 x，点击也不会令非对齐节点跳到网格。
             let active = distance.abs() >= 0.5;
             let on_grid = active && settings.grid_snap && (snapped % step).abs() < 1e-6;
@@ -371,9 +421,13 @@ impl Transform {
             if aligning && let Some(targets) = &self.targets {
                 let mut span = snap::interval(proposed, i == 0);
                 if !settings.snap_objects {
-                    span[1] += correction;
-                    if !self.resize {
-                        span[0] += correction;
+                    match resize_side {
+                        None => {
+                            span[0] += correction;
+                            span[1] += correction;
+                        }
+                        Some(false) => span[0] += correction,
+                        Some(true) => span[1] += correction,
                     }
                 }
                 let tolerance = if active {
@@ -384,7 +438,7 @@ impl Transform {
                 let center = proposed.center();
                 let cross = if i == 0 { center.y } else { center.x };
                 if let Some((offset, _, _)) =
-                    targets[i].nearest(span, cross, self.resize, tolerance)
+                    targets[i].nearest(span, cross, resize_side, tolerance)
                 {
                     // 明确的对象对齐优先于网格，参考线开关不改变吸附结果。
                     if settings.snap_objects && active {
@@ -394,13 +448,33 @@ impl Transform {
                 }
             }
             let amount = (distance + correction).round() as i64;
-            let limited = self.resize && size.saturating_add(amount) < self.minimum && amount != 0;
-            limited_axes[i] = limited;
-            axes[i] = if limited {
-                self.minimum.saturating_sub(size)
+            let (clamped_amount, limited) = if let Some(high) = resize_side {
+                if high {
+                    let lim = size.saturating_add(amount) < self.minimum && amount != 0;
+                    (
+                        if lim {
+                            self.minimum.saturating_sub(size)
+                        } else {
+                            amount
+                        },
+                        lim,
+                    )
+                } else {
+                    let lim = size.saturating_sub(amount) < self.minimum && amount != 0;
+                    (
+                        if lim {
+                            size.saturating_sub(self.minimum)
+                        } else {
+                            amount
+                        },
+                        lim,
+                    )
+                }
             } else {
-                amount
+                (amount, false)
             };
+            limited_axes[i] = limited;
+            axes[i] = clamped_amount;
             if !limited && on_grid && !object_hit[i] {
                 grid_guides[i] = Some(snapped);
             }
@@ -410,14 +484,26 @@ impl Transform {
                 self.snap[i].set_target(correction);
             }
         }
-        if let Some((fw, fh, x_primary, min_factor)) = aspect {
+        if let Some((fw, fh, hx, hy, x_primary, min_factor)) = aspect {
+            let sx = f64::from(hx);
+            let sy = f64::from(hy);
             let factor = if x_primary {
-                ((fw + axes[0] as f64) / fw).max(min_factor)
+                ((fw + sx * axes[0] as f64) / fw).max(min_factor)
             } else {
-                ((fh + axes[1] as f64) / fh).max(min_factor)
+                ((fh + sy * axes[1] as f64) / fh).max(min_factor)
             };
-            axes[0] = ((fw * factor).round() as i64).max(self.minimum) - p.width;
-            axes[1] = ((fh * factor).round() as i64).max(self.minimum) - p.height;
+            let next_w = ((fw * factor).round() as i64).max(self.minimum);
+            let next_h = ((fh * factor).round() as i64).max(self.minimum);
+            axes[0] = if hx > 0 {
+                next_w - p.width
+            } else {
+                p.width - next_w
+            };
+            axes[1] = if hy > 0 {
+                next_h - p.height
+            } else {
+                p.height - next_h
+            };
         }
         self.last_axes = axes;
         let moved = self.displaced(Point::new(axes[0] as f64, axes[1] as f64));
@@ -426,6 +512,10 @@ impl Transform {
             if !settings.smart_guides || limited_axes[i] {
                 return out;
             }
+            if self.resize.is_some() && dir_signs[i] == 0 {
+                return out;
+            }
+            let resize_side = self.resize.map(|_| dir_signs[i] > 0);
             let vertical = i == 0;
             let distance = if vertical { delta.x } else { delta.y };
             let active = distance.abs() >= 0.5;
@@ -436,8 +526,8 @@ impl Transform {
                 let tol = settings.guide_tolerance as f64 / zoom;
                 let edge_tol = if active { tol } else { 1e-6 };
                 let center_tol = if active { tol.max(0.501) } else { 0.501 };
-                let edge = targets[i].nearest_edge(span, cross, self.resize, edge_tol);
-                let ctr = targets[i].nearest_center(span, cross, self.resize, center_tol);
+                let edge = targets[i].nearest_edge(span, cross, resize_side, edge_tol);
+                let ctr = targets[i].nearest_center(span, cross, self.resize.is_some(), center_tol);
                 match (edge, ctr) {
                     (Some((ed, el)), Some((cd, cl))) => {
                         let edge_first = ed.abs() <= cd.abs();
@@ -474,12 +564,25 @@ impl Transform {
         });
         for pose in &self.initial {
             let n = &mut scene.canvas.nodes_mut()[pose.index];
-            if self.resize {
-                n.width = pose.width.saturating_add(axes[0]);
-                n.height = pose.height.saturating_add(axes[1]);
-            } else {
-                n.x = pose.x.saturating_add(axes[0]);
-                n.y = pose.y.saturating_add(axes[1]);
+            match edge_axes {
+                None => {
+                    n.x = pose.x.saturating_add(axes[0]);
+                    n.y = pose.y.saturating_add(axes[1]);
+                }
+                Some((hx, hy)) => {
+                    if hx < 0 {
+                        n.x = pose.x.saturating_add(axes[0]);
+                        n.width = pose.width.saturating_sub(axes[0]);
+                    } else if hx > 0 {
+                        n.width = pose.width.saturating_add(axes[0]);
+                    }
+                    if hy < 0 {
+                        n.y = pose.y.saturating_add(axes[1]);
+                        n.height = pose.height.saturating_sub(axes[1]);
+                    } else if hy > 0 {
+                        n.height = pose.height.saturating_add(axes[1]);
+                    }
+                }
             }
         }
     }
@@ -494,12 +597,25 @@ impl Transform {
             return;
         }
         let [dx, dy] = self.snap.map(|s| s.value() - s.target());
-        if self.resize {
-            rect.width = (rect.width + dx).max(0.0);
-            rect.height = (rect.height + dy).max(0.0);
-        } else {
-            rect.x += dx;
-            rect.y += dy;
+        match self.resize.map(ResizeEdge::axes) {
+            None => {
+                rect.x += dx;
+                rect.y += dy;
+            }
+            Some((hx, hy)) => {
+                if hx < 0 {
+                    rect.x += dx;
+                    rect.width = (rect.width - dx).max(0.0);
+                } else if hx > 0 {
+                    rect.width = (rect.width + dx).max(0.0);
+                }
+                if hy < 0 {
+                    rect.y += dy;
+                    rect.height = (rect.height - dy).max(0.0);
+                } else if hy > 0 {
+                    rect.height = (rect.height + dy).max(0.0);
+                }
+            }
         }
     }
 

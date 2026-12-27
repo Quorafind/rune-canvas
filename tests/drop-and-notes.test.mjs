@@ -361,16 +361,26 @@ test("左上角文档菜单经 Obsidian host.contextMenu 锚定弹出且具备�
   assert.equal(ev.clientX, 24);
   assert.equal(ev.clientY, 58, "菜单应锚定在左上角触发按钮正下方");
 
+  const fileSub = items.find((i) => i?.title === "文件");
   const insertSub = items.find((i) => i?.title === "插入");
   const exportSub = items.find((i) => i?.title === "导出与另存为");
+  const viewSub = items.find((i) => i?.title === "视图与面板");
   const toolsSub = items.find((i) => i?.title === "画布工具");
-  const externalSub = items.find((i) => i?.title === "使用其他视图打开");
+  const externalSub = fileSub?.submenu?.find((i) => i?.title === "使用其他视图打开");
+  const embedSub = insertSub?.submenu?.find((i) => i?.title === "嵌入对象");
+  const mindmapSub = viewSub?.submenu?.find((i) => i?.title === "脑图模式");
+  const batchSub = toolsSub?.submenu?.find((i) => i?.title === "卡片批处理");
+  assert.ok(Array.isArray(fileSub?.submenu));
   assert.ok(Array.isArray(insertSub?.submenu));
   assert.ok(insertSub.submenu.some((i) => i?.title === "新建 Markdown 笔记…"));
+  assert.ok(Array.isArray(embedSub?.submenu));
   assert.ok(Array.isArray(exportSub?.submenu));
   assert.ok(exportSub.submenu.some((i) => i?.title?.includes("JSON Canvas")));
   assert.ok(exportSub.submenu.some((i) => i?.title?.includes("Excalidraw MD")));
+  assert.ok(Array.isArray(viewSub?.submenu));
+  assert.ok(Array.isArray(mindmapSub?.submenu));
   assert.ok(Array.isArray(toolsSub?.submenu));
+  assert.ok(Array.isArray(batchSub?.submenu));
   assert.ok(Array.isArray(externalSub?.submenu));
 
   studio.destroy();

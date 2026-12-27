@@ -156,13 +156,13 @@ impl Axis {
         &self,
         [low, high]: [f64; 2],
         cross: f64,
-        resize: bool,
+        resize_side: Option<bool>,
         tolerance: f64,
     ) -> Option<(f64, Line)> {
-        if resize {
-            Self::nearest_in(&self.edges, &[high], cross, tolerance)
-        } else {
-            Self::nearest_in(&self.edges, &[low, high], cross, tolerance)
+        match resize_side {
+            Some(false) => Self::nearest_in(&self.edges, &[low], cross, tolerance),
+            Some(true) => Self::nearest_in(&self.edges, &[high], cross, tolerance),
+            None => Self::nearest_in(&self.edges, &[low, high], cross, tolerance),
         }
     }
 
@@ -180,16 +180,16 @@ impl Axis {
         }
     }
 
-    /// 边缘对齐另一边缘，中心只对齐中心。缩放时仅移动右边或下边。
+    /// 边缘对齐另一边缘，中心只对齐中心。缩放时仅移动被拖拽的一侧边。
     pub fn nearest(
         &self,
         span: [f64; 2],
         cross: f64,
-        resize: bool,
+        resize_side: Option<bool>,
         tolerance: f64,
     ) -> Option<(f64, Line, GuideKind)> {
-        let edge = self.nearest_edge(span, cross, resize, tolerance);
-        let center = self.nearest_center(span, cross, resize, tolerance);
+        let edge = self.nearest_edge(span, cross, resize_side, tolerance);
+        let center = self.nearest_center(span, cross, resize_side.is_some(), tolerance);
         match (edge, center) {
             (Some((ed, el)), Some((cd, cl))) => {
                 let es = (ed.abs(), (el.cross() - cross).abs());

@@ -672,3 +672,30 @@ test('背景纹理切换同步 dataset.gridStyle、主副格尺寸与网格原�
   view.draw()
   assert.equal(view.stage.style.backgroundImage,'')
 })
+
+test('卡片滚动条仅在实际滚动时添加 rc-scrolling 类，未溢出卡片与纯点击选中不显露滚动条',async()=>{
+  const {fire}=scene()
+  const makeScroller=(scrollHeight,clientHeight)=>{
+    const cls=new Set(['cm-scroller'])
+    return {
+      scrollHeight,clientHeight,scrollWidth:200,clientWidth:200,
+      classList:{
+        add:c=>cls.add(c),
+        remove:c=>cls.delete(c),
+        contains:c=>cls.has(c),
+      },
+    }
+  }
+  // 1) 未溢出卡片即使派发 scroll 也不添加 rc-scrolling
+  const shortScroller=makeScroller(120,180)
+  fire('scroll',0,0,{},{target:shortScroller})
+  assert.equal(shortScroller.classList.contains('rc-scrolling'),false)
+
+  // 2) 溢出卡片滚动时立即添加 rc-scrolling，停止滚动后自动清除
+  const longScroller=makeScroller(480,180)
+  assert.equal(longScroller.classList.contains('rc-scrolling'),false)
+  fire('scroll',0,0,{},{target:longScroller})
+  assert.equal(longScroller.classList.contains('rc-scrolling'),true)
+  await new Promise(r=>setTimeout(r,960))
+  assert.equal(longScroller.classList.contains('rc-scrolling'),false)
+})

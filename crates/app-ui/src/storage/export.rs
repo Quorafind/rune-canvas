@@ -259,7 +259,10 @@ impl Session {
         file.as_file().sync_all()?;
         file.persist_noclobber(&target).map_err(|err| err.error)?;
         let (next, document) = Self::load_with_root(&target, self.asset_root.clone()).map_err(|err| {
-            io::Error::other(format!("已另存 {}，重新打开失败 · {err}", target.display()))
+            io::Error::other(format!(
+                "已另存 {}，重新打开失败 · {err}",
+                super::display_path(&target)
+            ))
         })?;
         *self = next;
         Ok(document)

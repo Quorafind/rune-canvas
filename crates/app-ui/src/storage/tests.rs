@@ -763,9 +763,10 @@ fn new_document_reuses_imports_and_carries_recordings_without_overwrite() {
     storage
         .attach(vec![note.clone(), note.clone(), recording.clone()])
         .unwrap();
-    let Event::Attached(Ok(added)) = next(&mut storage) else {
+    let Event::Attached(Ok(batch)) = next(&mut storage) else {
         panic!()
     };
+    let added = batch.files;
     assert_eq!(added[0].file, added[1].file);
     assert_eq!(added[0].markdown.as_deref(), Some("原始"));
     assert_eq!(added[2].path, recording);
@@ -957,4 +958,35 @@ fn custom_asset_root_resolves_vault_relative_files_and_keeps_traversal_blocked()
         })
         .unwrap();
     assert_eq!(fs::read_to_string(notes.join("构思.md")).unwrap(), "# 已更新\n");
+}
+
+#[test]
+fn display_path_and_clean_path_strip_windows_verbatim_prefix() {
+    assert_eq!(
+        display_path(Path::new(r"\\?\F:\工作区\Studio.canvas")),
+        r"F:\工作区\Studio.canvas"
+    );
+    assert_eq!(
+        clean_path(Path::new(r"\\?\C:\Users\bon\notes.md")),
+        PathBuf::from(r"C:\Users\bon\notes.md")
+    );
+    assert_eq!(display_path(Path::new(r"\\?\d:")), r"d:");
+    assert_eq!(
+        display_path(Path::new(r"\\?\UNC\fileserver\share\board.canvas")),
+        r"\\fileserver\share\board.canvas"
+    );
+    // 设备/卷 GUID 路径必须保持原样
+    assert_eq!(
+        display_path(Path::new(r"\\?\Volume{1234}\Studio.canvas")),
+        r"\\?\Volume{1234}\Studio.canvas"
+    );
+    // 常规路径原样返回
+    assert_eq!(
+        display_path(Path::new(r"F:\工作区\Studio.canvas")),
+        r"F:\工作区\Studio.canvas"
+    );
+    assert_eq!(
+        display_path(Path::new("/Users/bon/Studio.canvas")),
+        "/Users/bon/Studio.canvas"
+    );
 }

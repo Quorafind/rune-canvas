@@ -656,3 +656,97 @@ fn axis_lock_aspect_resize_marquee_modes_and_port_reconnect_mods() {
     assert!(s.undo());
     assert_eq!(s.canvas.edges().len(), 1);
 }
+
+#[test]
+fn eight_way_resize_supports_edges_and_corners_and_respects_mode() {
+    let mut s = Scene::new(
+        Canvas::from_json(
+            r#"{
+        "nodes":[
+            {"id":"a","type":"text","x":100,"y":100,"width":200,"height":120,"text":"A"}
+        ],
+        "edges":[]
+    }"#,
+        )
+        .unwrap(),
+    );
+    s.snap.grid_snap = false;
+    s.snap.snap_objects = false;
+    s.select(0);
+    assert_eq!(s.resize_mode, scene::ResizeMode::All);
+
+    // 拖动左上角 (100,100) 向左上移 (-40, -20) -> x=60, y=80, w=240, h=140
+    assert_eq!(
+        s.resize_handle_at(Point::new(100., 100.), 1.),
+        Some((0, scene::ResizeEdge::Nw))
+    );
+    s.down(Point::new(100., 100.), 1., false);
+    assert!(s.up(Point::new(60., 80.), 1.));
+    let n = &s.canvas.nodes()[0];
+    assert_eq!((n.x, n.y, n.width, n.height), (60, 80, 240, 140));
+    assert!(s.undo());
+    let n = &s.canvas.nodes()[0];
+    assert_eq!((n.x, n.y, n.width, n.height), (100, 100, 200, 120));
+
+    // 拖动上边非中点处 (130, 100) 向上移 30 -> y=70, h=150, x/w 不变
+    assert_eq!(
+        s.resize_handle_at(Point::new(130., 100.), 1.),
+        Some((0, scene::ResizeEdge::N))
+    );
+    s.down(Point::new(130., 100.), 1., false);
+    assert!(s.up(Point::new(150., 70.), 1.));
+    let n = &s.canvas.nodes()[0];
+    assert_eq!((n.x, n.y, n.width, n.height), (100, 70, 200, 150));
+
+    // 拖动左边非中点处 (100, 95) 向右超过最小值 -> 钳制在 MIN_SIZE=16 且右边锚定 300
+    s.down(Point::new(100., 95.), 1., false);
+    assert!(s.up(Point::new(340., 95.), 1.));
+    let n = &s.canvas.nodes()[0];
+    assert_eq!((n.x, n.width), (284, 16));
+    assert!(s.undo());
+
+    // 四边中点仍优先作为连线端口，不被四边缩放抢占
+    assert_eq!(s.resize_handle_at(Point::new(200., 70.), 1.), None);
+
+    // 切换到 Corner 模式后，仅右下角可缩放
+    s.resize_mode = scene::ResizeMode::Corner;
+    assert_eq!(s.resize_handle_at(Point::new(100., 70.), 1.), None);
+    assert_eq!(s.resize_handle_at(Point::new(130., 70.), 1.), None);
+    assert_eq!(
+        s.resize_handle_at(Point::new(300., 220.), 1.),
+        Some((0, scene::ResizeEdge::Se))
+    );
+}
+
+#[test]
+fn delete_selected_with_contents_cascades_and_undoes_atomically() {
+    let mut s = original();
+    let before = s.canvas.clone();
+    // 选中外层分组 g（包含子组 h、txt、file，不含外部 pre/post）
+    let g = s.index_of("g").unwrap();
+    s.select(g);
+    let (changed, cascaded) = s.delete_selected_with_contents(true);
+    assert!(changed);
+    assert_eq!(cascaded, 3, "应级联删除 h、txt、file 共 3 个内部节点");
+    assert_eq!(order(&s), ["pre", "post"]);
+    assert!(s.canvas.edges().is_empty());
+    assert!(s.undo());
+    assert_eq!(s.canvas, before);
+
+    // 关闭级联删除时仅删除分组框本身
+    s.select(g);
+    let (changed, cascaded) = s.delete_selected_with_contents(false);
+    assert!(changed);
+    assert_eq!(cascaded, 0);
+    assert_eq!(order(&s), ["pre", "h", "txt", "file", "post"]);
+    assert!(s.undo());
+
+    // 已折叠的嵌套分组级联删除同样一并移除内部成员且可撤销
+    let mut folded = nested();
+    let (changed, cascaded) = folded.delete_selected_with_contents(true);
+    assert!(changed && cascaded == 3);
+    assert_eq!(order(&folded), ["pre", "post"]);
+    assert!(folded.undo());
+    assert_eq!(order(&folded), ["pre", "g", "h", "txt", "file", "post"]);
+    assert!(folded.collapsed(1));
+}

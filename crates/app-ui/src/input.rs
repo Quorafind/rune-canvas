@@ -60,7 +60,7 @@ impl State {
         let world = self.camera.screen_to_world(p);
         let zoom = self.camera.zoom();
         let mut hit = self.scene.hit_at(world, zoom);
-        // 指针滑向边缘连线端口时，在端口容差范围内保持原悬停节点，防止端口闪烁抓不到。
+        // 指针滑向边缘连线端口或脑图折叠按钮时，在容差与桥接走廊内保持原悬停节点，防止按钮闪烁消失。
         if hit.is_none()
             && let Some(prev) = self.input.hovered
             && prev < self.scene.canvas.nodes().len()
@@ -74,9 +74,13 @@ impl State {
                 r.width + pad * 2.,
                 r.height + pad * 2.,
             );
-            if padded.contains(world) {
+            if padded.contains(world) || crate::paint::mindmap_toggle_hover_contains(self, prev, p)
+            {
                 hit = Some(prev);
             }
+        }
+        if hit.is_none() {
+            hit = crate::paint::mindmap_toggle_at(self, p);
         }
         self.scene.set_hovered(hit);
         if self.input.hovered == hit {
@@ -176,6 +180,15 @@ impl State {
             self.context_menu = None;
             self.pending_wire = None;
             self.pending_region = None;
+            if tx.button() == PointerButton::Primary
+                && !self.input.space
+                && self.input.tool == Tool::Select
+                && crate::paint::mindmap_toggle_at(self, p).is_some()
+            {
+                self.input.click_candidate = false;
+                self.input.last_click = None;
+                return;
+            }
             self.input.click_candidate = self.input.tool == Tool::Select
                 && tx.button() == PointerButton::Primary
                 && !self.input.space
@@ -620,18 +633,59 @@ impl State {
             return false;
         }
         if self.confirm_close
+            || self.tabs.confirm_close_tab.is_some()
             || self.exporting
             || self.prompt.is_some()
             || self.embed_editor.is_some()
-            || matches!(tx.focused(), Some("ink-hex" | "canvas-search-input"))
+            || matches!(
+                tx.focused(),
+                Some(
+                    "ink-hex"
+                        | "canvas-search-input"
+                        | "layers-search"
+                        | "settings-note-subfolder"
+                        | "settings-note-folder"
+                )
+            )
         {
             return false;
         }
         let action = match &e.key {
+            Key::Command(',') if !e.mods.shift && !e.mods.alt => {
+                if self.settings_open {
+                    self.settings_open = false;
+                    self.open_dropdown = None;
+                } else {
+                    self.close_popovers();
+                    self.backlinks.close();
+                    self.settings_open = true;
+                }
+                return true;
+            }
+            Key::Command('r') if e.mods.shift && !e.mods.alt => Action::RevealCurrentFile,
+            Key::Command('t') if !e.mods.shift && !e.mods.alt => Action::NewTab,
+            Key::Command('w') if !e.mods.shift && !e.mods.alt => Action::CloseTab,
+            Key::Tab if e.mods.cmd && !e.mods.alt => {
+                self.cycle_tab(if e.mods.shift { -1 } else { 1 });
+                return true;
+            }
+            Key::Command(ch @ '1'..='9') if !e.mods.shift && !e.mods.alt => {
+                let idx = (*ch as u8 - b'1') as usize;
+                if idx < self.tab_count() {
+                    self.switch_tab(idx);
+                }
+                return true;
+            }
             Key::Command('s') if e.mods.shift => Action::SaveAsCanvas,
             Key::Command('s') => Action::Save,
             Key::Escape => {
-                if self.search_open {
+                if self.open_dropdown.is_some() {
+                    self.open_dropdown = None;
+                } else if self.active_choice_group.is_some() {
+                    self.active_choice_group = None;
+                } else if !self.open_doc_menu_path.is_empty() {
+                    self.open_doc_menu_path.pop();
+                } else if self.search_open {
                     self.close_search(tx);
                 } else if self.shape_pop_open || self.connector_pop_open || self.brush_pop_open {
                     self.shape_pop_open = false;
@@ -642,12 +696,13 @@ impl State {
                     self.message = Some("已退出连续刷色模式".into());
                 } else if self.settings_open || self.arrange_open || self.history_open {
                     self.settings_open = false;
+                    self.open_dropdown = None;
                     self.arrange_open = false;
                     self.history_open = false;
                 } else if self.help {
                     self.help = false;
                 } else if self.menu_open {
-                    self.menu_open = false;
+                    self.close_doc_menu();
                 } else if self.editing.index.is_some()
                     || self.editing_edge.is_some()
                     || self.editing_shape.is_some()
@@ -871,8 +926,29 @@ impl State {
     }
 }
 
+fn resize_cursor(edge: scene::ResizeEdge) -> Cursor {
+    match edge {
+        scene::ResizeEdge::N | scene::ResizeEdge::S => Cursor::ResizeNs,
+        scene::ResizeEdge::E | scene::ResizeEdge::W => Cursor::ResizeEw,
+        scene::ResizeEdge::Nw | scene::ResizeEdge::Se => Cursor::ResizeNwse,
+        scene::ResizeEdge::Ne | scene::ResizeEdge::Sw => Cursor::ResizeNesw,
+    }
+}
+
 pub fn bind(view: El, state: &State) -> El {
-    let cursor = if state.input.pan.is_some()
+    let hover_resize = if state.input.tool == Tool::Select
+        && !state.input.space
+        && !state.scene.dragging()
+        && let Some(p) = state.input.pointer
+    {
+        let world = state.camera.screen_to_world(p);
+        state.scene.resize_handle_at(world, state.camera.zoom())
+    } else {
+        None
+    };
+    let cursor = if let Some(edge) = state.scene.resizing_edge() {
+        resize_cursor(edge)
+    } else if state.input.pan.is_some()
         || state.scene.dragging()
         || state.ink.moving_strokes()
         || state.extracting.is_some()
@@ -886,6 +962,8 @@ pub fn bind(view: El, state: &State) -> El {
         Cursor::Hidden
     } else if state.input.tool.brush() || state.input.tool.shape().is_some() {
         Cursor::Crosshair
+    } else if let Some((_, edge)) = hover_resize {
+        resize_cursor(edge)
     } else if state.input.hovered.is_some() {
         Cursor::Move
     } else {
@@ -953,18 +1031,24 @@ pub fn bind(view: El, state: &State) -> El {
                 } else {
                     f64::from(e.dy)
                 };
+                let speed = (s.wheel_speed.clamp(40, 250) as f64) / 100.0;
                 let (dx, dy) = if e.mods.shift && e.dx == 0.0 {
-                    (soft_pan(raw_dy), 0.0)
+                    (soft_pan(raw_dy * speed), 0.0)
                 } else {
-                    (soft_pan(f64::from(e.dx)), soft_pan(raw_dy))
+                    (
+                        soft_pan(f64::from(e.dx) * speed),
+                        soft_pan(raw_dy * speed),
+                    )
                 };
                 s.manual();
                 s.camera.pan_by(Point::new(dx, dy), 0.);
                 s.camera.end_pan();
             } else {
+                let speed = (s.wheel_speed.clamp(40, 250) as f64) / 100.0;
                 let raw = e
                     .ticks
-                    .map_or(f64::from(e.dy) * 0.003, |t| f64::from(t) * 0.17);
+                    .map_or(f64::from(e.dy) * 0.003, |t| f64::from(t) * 0.17)
+                    * speed;
                 let delta = 1.4 * (raw / 1.4).tanh();
                 s.wheel_zoom(Point::new(e.x.into(), e.y.into()), delta.exp());
             }

@@ -148,16 +148,18 @@ pub(super) fn position(s: &State, w: f32, h: f32, ui: Layout, count: usize) -> O
     let x = (center.x - width * 0.5).clamp(GUTTER, right);
     let y = (center.y - height * 0.5).clamp(GUTTER, bottom);
     let toolbar = |x, y| Rect::new(x, y, width, height);
-    let header_height = 20. + height + GUTTER;
+    let top_bar_y = f64::from(crate::tabs::TAB_BAR_H) + 10.;
+    let header_height = top_bar_y + height;
     let doc_width = f64::from(ui.title_limit(w) + ui.margin + if w < 900. { 112. } else { 180. });
     let actions_width = f64::from(ui.actions_width(w) + ui.margin) + GUTTER;
     let blockers = [
+        Some(Rect::new(0., 0., viewport.width, f64::from(crate::tabs::TAB_BAR_H))),
         Some(Rect::new(0., 0., doc_width, header_height)),
         Some(Rect::new(
             viewport.width * 0.5 - if w < 920. { 44. } else { 82. },
-            14.,
+            top_bar_y - 4.,
             if w < 920. { 88. } else { 164. },
-            header_height,
+            height + 4.,
         )),
         Some(Rect::new(
             viewport.width - actions_width,
@@ -167,16 +169,16 @@ pub(super) fn position(s: &State, w: f32, h: f32, ui: Layout, count: usize) -> O
         )),
         s.mindmap_config().enabled.then(|| {
             Rect::new(
-                viewport.width * 0.5 - 166.,
-                header_height,
-                332.,
-                header_height,
+                viewport.width * 0.5 - 178.,
+                header_height + 4.,
+                356.,
+                height,
             )
         }),
         s.search_open.then(|| {
             Rect::new(
                 viewport.width - 366.,
-                header_height,
+                header_height + 4.,
                 356.,
                 84.,
             )
@@ -184,7 +186,7 @@ pub(super) fn position(s: &State, w: f32, h: f32, ui: Layout, count: usize) -> O
         s.layers_open.then(|| {
             Rect::new(
                 f64::from(ui.margin),
-                header_height,
+                header_height + 4.,
                 f64::from(super::layers_panel::WIDTH) + 8.,
                 (viewport.height - header_height - f64::from(ui.margin + ui.height())).max(120.),
             )
@@ -193,11 +195,15 @@ pub(super) fn position(s: &State, w: f32, h: f32, ui: Layout, count: usize) -> O
             .then(|| Rect::new(12., 70., 264., if h < 580. { 333. } else { 411. })),
         s.audio
             .active()
-            .then(|| Rect::new(viewport.width - 354., 70., 342., 84.)),
+            .then(|| Rect::new(viewport.width - 354., header_height + 4., 342., 84.)),
         s.message.as_ref().map(|_| {
             Rect::new(
                 viewport.width * 0.5 - 240.,
-                if s.audio.active() { 141. } else { 67. },
+                if s.audio.active() {
+                    header_height + 76.
+                } else {
+                    header_height + 6.
+                },
                 480.,
                 90.,
             )
@@ -276,7 +282,7 @@ pub(super) fn panel_bounds(
     let right = (viewport.width - panel.x - GUTTER).max(left);
     let bottom =
         (viewport.height - f64::from(ui.margin + ui.height()) - panel.y - GUTTER).max(GUTTER);
-    let top = (20. + f64::from(ui.height()) + GUTTER).min(bottom);
+    let top = (f64::from(crate::tabs::TAB_BAR_H) + 10. + f64::from(ui.height()) + 6.).min(bottom);
     let popup =
         |x: f64, y: f64| Rect::new(x.clamp(left, right), y.clamp(top, bottom), panel.x, panel.y);
     let trigger = Point::new(
@@ -387,7 +393,7 @@ mod tests {
             "#22675e",
             2.,
             1.,
-            vec![Sample::new(Point::new(652., 156.), None, 0.)],
+            vec![Sample::new(Point::new(652., 166.), None, 0.)],
         )]);
         s.ink.select_all();
         let mixed = bar(&s);

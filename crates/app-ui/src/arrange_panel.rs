@@ -322,18 +322,32 @@ fn footer(fit: bool, group: bool) -> El {
         .h(28.)
         .w_full()
         .items_center()
+        .gap(4.)
         .child(checkbox)
-        .child(el().grow(1.));
+        .child(el().grow(1.))
+        .child(
+            surface("arrange-optimize", "优化布局（自动避障并重排连线）")
+                .h(28.)
+                .gap(4.)
+                .px(7.)
+                .on_press(State::optimize_selected_layout)
+                .child(icon(&icons::SPARKLES, 14.).color(accent()))
+                .child(
+                    text("优化布局")
+                        .font(TextStyle::new(12., 550.))
+                        .color(accent()),
+                ),
+        );
     if group {
         foot = foot.child(
             surface("arrange-select-contents", "选择组内对象")
                 .h(28.)
-                .gap(5.)
-                .px(7.)
+                .gap(4.)
+                .px(6.)
                 .on_press(State::select_contents)
-                .child(icon(&icons::ALL, 15.).color(accent()))
+                .child(icon(&icons::ALL, 14.).color(accent()))
                 .child(
-                    text("选择组内对象")
+                    text("组内对象")
                         .font(TextStyle::new(12., 550.))
                         .color(accent()),
                 ),

@@ -551,13 +551,26 @@ fn right_click_keeps_existing_multi_selection_then_targets_wire_or_single_node()
         .world_to_screen(rt.state.scene.edge(0).unwrap().sample(0.5));
     context_at(&mut rt, wire.x as f32, wire.y as f32);
     assert_eq!(rt.state.scene.selected_edge(), Some(0));
+    assert!(rt.find("context-sub-edge-arrows").is_some());
+    click(&mut rt, "context-sub-edge-arrows");
     assert!(rt.find("context-arrow-start").is_some());
+    // 第一次 Esc 收起二级子菜单，第二次 Esc 关闭整个右键菜单
     key(&mut rt, Key::Escape);
+    assert!(rt.state.open_context_submenu.is_none());
+    assert!(rt.state.context_menu.is_some());
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.context_menu.is_none());
     context_at(&mut rt, x, y);
     assert!(rt.state.scene.selected(0));
     assert_eq!(rt.state.scene.selected_edge(), None);
     assert!(rt.find("context-edit").is_some());
-    tap_at(&mut rt, 90., 135.);
+    let menu_rect = rt.presented("context-menu").unwrap().0;
+    let outside_x = if menu_rect[0] > 40. {
+        menu_rect[0] - 20.
+    } else {
+        menu_rect[0] + menu_rect[2] + 20.
+    };
+    tap_at(&mut rt, outside_x, menu_rect[1] + 20.);
     assert!(rt.state.context_menu.is_none());
     assert!(!rt.state.dirty);
 }
@@ -1103,9 +1116,10 @@ fn board_color_theme_persists_undoes_and_recolors_presets() {
     rt.state.act(Action::Redo, &mut tx);
     assert_eq!(rt.state.board_theme(), Some(ThemeId::Blueprint));
 
-    // 通过快捷设置面板点击「羊皮暖纸」色卡与「跟随默认」按钮
+    // 通过分 Tab 偏好设置弹窗（外观与网格 Tab）点击「羊皮暖纸」色卡与「恢复跟随全局」按钮
     rt.state.settings_open = true;
     rt.frame(1. / 60.);
+    click(&mut rt, "settings-tab-appearance");
     click(&mut rt, "settings-theme-parchment");
     assert_eq!(rt.state.board_theme(), Some(ThemeId::Parchment));
     assert_eq!(rt.state.active_theme_id(), ThemeId::Parchment);
@@ -1232,9 +1246,10 @@ fn edge_double_click_inline_edit_and_shape_dash_styles() {
         Some("直接双击标签")
     );
 
-    // 2. 通过悬浮条按钮切换折线、波浪线与虚线/点线，并验证序列化往返与撤销
+    // 2. 通过二次浮动下拉子栏切换折线、波浪线与虚线/加粗，并验证序列化往返与撤销
     rt.state.scene.select_edge(0);
     rt.frame(1. / 60.);
+    click(&mut rt, "edge-shape-group");
     click(&mut rt, "edge-shape-elbow");
     assert_eq!(
         EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).shape,
@@ -1247,6 +1262,7 @@ fn edge_double_click_inline_edit_and_shape_dash_styles() {
         .unwrap();
     assert!(elbow_pts.len() >= 2);
 
+    click(&mut rt, "edge-shape-group");
     click(&mut rt, "edge-shape-wavy");
     assert_eq!(
         EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).shape,
@@ -1259,12 +1275,14 @@ fn edge_double_click_inline_edit_and_shape_dash_styles() {
         .unwrap();
     assert!(wavy_pts.len() > 20, "波浪线路由应包含充足波峰采样点");
 
-    click(&mut rt, "edge-dash");
+    click(&mut rt, "edge-dash-group");
+    click(&mut rt, "edge-dash-dashed");
     assert_eq!(
         EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).dash,
         EdgeDash::Dashed
     );
-    click(&mut rt, "edge-thickness");
+    click(&mut rt, "edge-thickness-group");
+    click(&mut rt, "edge-thick-thick");
     assert_eq!(
         EdgeStyle::of(&rt.state.scene.canvas.edges()[0]).thickness,
         scene::EdgeThickness::Thick
@@ -1294,14 +1312,15 @@ fn edge_double_click_inline_edit_and_shape_dash_styles() {
         Some(&serde_json::Value::String("cs-line-thick".into()))
     );
 
-    // 切回默认曲线 + 实线 + 标准粗细应干净删除扩展键
+    // 经特粗切回默认曲线 + 实线 + 标准粗细应干净删除扩展键
+    click(&mut rt, "edge-shape-group");
     click(&mut rt, "edge-shape-curve");
-    click(&mut rt, "edge-dash"); // dashed-round
-    click(&mut rt, "edge-dash"); // dotted
-    click(&mut rt, "edge-dash"); // dotted-line
-    click(&mut rt, "edge-dash"); // solid
-    click(&mut rt, "edge-thickness"); // thicker
-    click(&mut rt, "edge-thickness"); // normal
+    click(&mut rt, "edge-dash-group");
+    click(&mut rt, "edge-dash-solid");
+    click(&mut rt, "edge-thickness-group");
+    click(&mut rt, "edge-thick-thicker");
+    click(&mut rt, "edge-thickness-group");
+    click(&mut rt, "edge-thick-normal");
     assert_eq!(
         rt.state.scene.canvas.edges()[0]
             .extra
@@ -1874,9 +1893,11 @@ fn wheel_modes_pan_shift_horizontal_ctrl_zoom_and_quick_settings_toggle() {
     }
     assert!(rt.state.camera.zoom() > z0 * 1.1);
 
-    // 4) 快捷设置切换为 Zoom 模式后：直接滚轮缩放，Alt+滚轮上下平移；恢复默认回到 Pan
+    // 4) 分 Tab 设置弹窗通过下拉菜单切换为 Zoom 模式后：直接滚轮缩放，Alt+滚轮上下平移；恢复默认回到 Pan
     click(&mut rt, "settings");
+    click(&mut rt, "settings-tab-interaction");
     click(&mut rt, "settings-wheel-mode");
+    click(&mut rt, "settings-wheel-mode-zoom");
     assert_eq!(rt.state.wheel_mode, crate::state::WheelMode::Zoom);
     click(&mut rt, "settings-close");
     let z1 = rt.state.camera.zoom();
@@ -1905,4 +1926,425 @@ fn wheel_modes_pan_shift_horizontal_ctrl_zoom_and_quick_settings_toggle() {
     click(&mut rt, "settings");
     click(&mut rt, "settings-reset");
     assert_eq!(rt.state.wheel_mode, crate::state::WheelMode::Pan);
+}
+
+#[test]
+fn preferences_persist_across_reloads_and_control_wheel_speed_blur_save_and_backdrop_close() {
+    use crate::preferences::{GridStyle, NewCanvasFormat, PreferenceStore, SaveMode};
+
+    let (dir, mut rt) = ready();
+    let pref_dir = tempfile::tempdir().unwrap();
+    let pref_path = pref_dir.path().join("preferences.json");
+    rt.state.set_pref_store_path(pref_path.clone());
+
+    // 1. 打开分 Tab 偏好设置弹窗，跨 Tab 通过下拉菜单/步进器/开关修改多项偏好
+    click(&mut rt, "settings");
+    assert!(rt.state.settings_open);
+
+    let click_setting = |rt: &mut Runtime<State>, key: &str| {
+        for _ in 0..10 {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("找不到 {key}"));
+            if let Some(([sx, sy, sw, sh], _)) = rt.presented("settings-scroll")
+                && x >= sx
+                && x <= sx + sw
+            {
+                if y > sy + sh - 12. {
+                    rt.wheel_event(
+                        rune::WheelEvent::new(0., -180.)
+                            .at(sx + sw * 0.5, sy + sh * 0.5)
+                            .precise(true),
+                    );
+                    rt.wheel_event(
+                        rune::WheelEvent::new(0., 0.)
+                            .at(sx + sw * 0.5, sy + sh * 0.5)
+                            .precise(true)
+                            .phase(rune::GesturePhase::Ended),
+                    );
+                    rt.frame(1. / 60.);
+                    continue;
+                }
+                if y < sy + 12. {
+                    rt.wheel_event(
+                        rune::WheelEvent::new(0., 180.)
+                            .at(sx + sw * 0.5, sy + sh * 0.5)
+                            .precise(true),
+                    );
+                    rt.wheel_event(
+                        rune::WheelEvent::new(0., 0.)
+                            .at(sx + sw * 0.5, sy + sh * 0.5)
+                            .precise(true)
+                            .phase(rune::GesturePhase::Ended),
+                    );
+                    rt.frame(1. / 60.);
+                    continue;
+                }
+            }
+            tap_at(rt, x, y);
+            return;
+        }
+        click(rt, key);
+    };
+
+    // 常规与保存 Tab：格式 -> Excalidraw，保存方式 -> 切出窗口时自动保存，关闭自动保存 -> 关
+    click_setting(&mut rt, "settings-new-format");
+    click_setting(&mut rt, "settings-new-format-excalidraw");
+    click_setting(&mut rt, "settings-save-mode");
+    click_setting(&mut rt, "settings-save-mode-blur");
+    click_setting(&mut rt, "settings-save-on-close");
+
+    // 外观与网格 Tab：网格纹理 -> Blueprint
+    click(&mut rt, "settings-tab-appearance");
+    click_setting(&mut rt, "settings-grid-style");
+    click_setting(&mut rt, "settings-grid-style-blueprint");
+
+    // 视图与交互 Tab：滚轮灵敏度调高，缩放手柄 -> 仅右下角，折叠长连线标签 -> 开
+    click(&mut rt, "settings-tab-interaction");
+    for _ in 0..4 {
+        click_setting(&mut rt, "settings-wheel-speed-plus");
+    }
+    click_setting(&mut rt, "settings-resize-mode");
+    click_setting(&mut rt, "settings-resize-mode-corner");
+    click_setting(&mut rt, "settings-compact-edge-labels");
+    assert!(rt.state.settings_open, "滚动后点击底端开关不应误关弹窗");
+
+    // 2. 点击弹窗外部半透明遮罩应立即关闭偏好设置弹窗
+    tap_at(&mut rt, 8., 8.);
+    assert!(
+        !rt.state.settings_open,
+        "点击设置弹窗外部半透明遮罩应关闭弹窗"
+    );
+
+    // 3. 验证持久化文件完整落盘并可被新的 PreferenceStore 准确读回
+    let reloaded = PreferenceStore::at(pref_path).load();
+    assert_eq!(reloaded.new_format, NewCanvasFormat::Excalidraw);
+    assert_eq!(reloaded.save_mode, SaveMode::Blur);
+    assert!(!reloaded.save_on_close);
+    assert_eq!(reloaded.grid_style, GridStyle::Blueprint);
+    assert_eq!(reloaded.wheel_speed, 140);
+    assert_eq!(reloaded.resize_mode, scene::ResizeMode::Corner);
+    assert!(reloaded.compact_edge_labels);
+
+    // 4. 验证滚轮灵敏度（140%）真实按比例放大滚轮平移量
+    rt.state.camera.stop();
+    let y0 = rt.state.camera.offset().y;
+    rt.wheel_event(
+        rune::WheelEvent::new(0., -100.)
+            .at(400., 300.)
+            .precise(false)
+            .notch(true),
+    );
+    rt.frame(1. / 60.);
+    assert!((rt.state.camera.offset().y - (y0 - 140.)).abs() < 1e-3);
+
+    // 5. 验证 SaveMode::Blur：窗口失焦时立即自动保存画布到磁盘
+    rt.state.write_source(0, "# 失焦保存验证".into());
+    assert!(rt.state.dirty);
+    rt.frame(3.0);
+    assert!(
+        rt.state.dirty && !rt.state.saving,
+        "Blur 模式下不应由空闲定时器保存"
+    );
+    rt.update(|s, _| s.on_window_focus(false));
+    wait_for(&mut rt, |s| !s.saving && !s.dirty);
+    let disk = fs::read_to_string(dir.path().join("测试.canvas")).unwrap();
+    assert!(disk.contains("失焦保存验证"));
+}
+
+#[test]
+fn reveal_and_open_file_paths_work_for_canvas_and_file_cards() {
+    use crate::state::Action;
+    use rune::PathAction;
+
+    let (dir, mut rt) = ready();
+    let canvas_path = dir.path().join("测试.canvas").canonicalize().unwrap();
+    let note_path = dir.path().join("手记.md").canonicalize().unwrap();
+
+    // 1. 文档菜单顶部「打开所在位置」和「复制路径」+ 快捷键 Ctrl+Shift+R
+    rt.update(|s, tx| s.act(Action::RevealCurrentFile, tx));
+    let reqs = rt.take_path_requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].action, PathAction::Reveal);
+    assert!(
+        !reqs[0].path.to_string_lossy().starts_with(r"\\?\"),
+        "定位路径不应带 Windows \\\\?\\ 前缀: {:?}",
+        reqs[0].path
+    );
+    assert_eq!(reqs[0].path.canonicalize().unwrap(), canvas_path);
+
+    rt.update(|s, tx| s.act(Action::CopyCurrentPath, tx));
+    let copied = rt.take_copy_request().expect("复制路径应写入剪贴板");
+    assert!(
+        !copied.starts_with(r"\\?\"),
+        "复制的路径不应带 Windows \\\\?\\ 前缀: {}",
+        &*copied
+    );
+    assert_eq!(
+        std::path::PathBuf::from(&*copied).canonicalize().unwrap(),
+        canvas_path
+    );
+
+    // 2. 选中文件卡片后触发「在文件管理器中显示」与「用系统默认应用打开」
+    let right = rt.state.scene.index_of("right").unwrap();
+    rt.state.scene.select(right);
+    rt.update(|s, tx| {
+        s.act(Action::RevealSelectedFile, tx);
+        s.act(Action::OpenSelectedFile, tx);
+    });
+    let reqs = rt.take_path_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].action, PathAction::Reveal);
+    assert!(!reqs[0].path.to_string_lossy().starts_with(r"\\?\"));
+    assert_eq!(reqs[0].path.canonicalize().unwrap(), note_path);
+    assert_eq!(reqs[1].action, PathAction::Open);
+    assert!(!reqs[1].path.to_string_lossy().starts_with(r"\\?\"));
+    assert_eq!(reqs[1].path.canonicalize().unwrap(), note_path);
+}
+
+#[test]
+fn multi_tab_lifecycle_isolation_dedup_and_close_protection() {
+    use crate::state::Action;
+
+    let (dir, mut rt) = ready();
+    let path_a = dir.path().join("测试.canvas");
+    let path_b = dir.path().join("第二张.canvas");
+    fs::write(
+        &path_b,
+        r#"{"nodes":[{"id":"b1","type":"text","x":0,"y":0,"width":220,"height":120,"text":"第二画布"}],"edges":[]}"#,
+    )
+    .unwrap();
+
+    assert_eq!(rt.state.tab_count(), 1);
+    assert_eq!(rt.state.title, "测试");
+
+    // 1. 点击顶部 + 新建空白标签页并写入独立内容
+    click(&mut rt, "tab-new");
+    wait_for(&mut rt, |s| s.ready && s.path.is_none());
+    assert_eq!(rt.state.tab_count(), 2);
+    assert_eq!(rt.state.active_tab_index(), 1);
+    rt.state.scene.add(canvas_schema::Node::new(
+        "tab2-card",
+        10,
+        10,
+        180,
+        100,
+        canvas_schema::NodeKind::Text {
+            text: "仅在二号标签".into(),
+        },
+    ));
+    rt.state.commit(true, false);
+    assert!(rt.state.dirty);
+
+    // 2. 切回一号标签页，确认文档内容与脏状态完全隔离
+    click(&mut rt, "tab-1");
+    assert_eq!(rt.state.active_tab_index(), 0);
+    assert_eq!(rt.state.title, "测试");
+    assert!(!rt.state.dirty);
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 2);
+
+    // 3. 在新标签页打开第二张画布，再次打开测试.canvas 时应去重并聚焦一号标签页
+    rt.update(|s, _| s.open_in_tab(&path_b));
+    wait_for(&mut rt, |s| s.ready && s.title == "第二张");
+    assert_eq!(rt.state.tab_count(), 3);
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 1);
+
+    rt.update(|s, _| s.open_in_tab(&path_a));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.tab_count(), 3, "已打开的文件不应重复创建标签页");
+    assert_eq!(rt.state.active_tab_index(), 0);
+
+    // 4. 关闭未保存的未命名二号标签页（save_on_close = false）-> 弹出确认框，支持取消和放弃关闭
+    rt.state.save_on_close = false;
+    rt.update(|s, _| {
+        s.switch_tab(1);
+    });
+    rt.frame(1. / 60.);
+    rt.update(|s, tx| s.act(Action::CloseTab, tx));
+    rt.frame(1. / 60.);
+    assert!(rt.find("tab-close-confirm").is_some());
+    click(&mut rt, "tab-cancel-close");
+    assert_eq!(rt.state.tab_count(), 3);
+    rt.update(|s, tx| s.act(Action::CloseTab, tx));
+    rt.frame(1. / 60.);
+    click(&mut rt, "tab-discard-close");
+    assert_eq!(rt.state.tab_count(), 2);
+
+    // 5. 开启 save_on_close 后关闭修改过的磁盘标签页「第二张」-> 自动保存落盘并关闭标签
+    rt.state.save_on_close = true;
+    rt.update(|s, _| {
+        s.switch_tab(1);
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.title, "第二张");
+    rt.state.write_source(0, "关闭前自动保存成功".into());
+    assert!(rt.state.dirty);
+    rt.update(|s, tx| s.act(Action::CloseTab, tx));
+    wait_for(&mut rt, |s| s.tab_count() == 1);
+    assert_eq!(rt.state.title, "测试");
+    assert!(
+        fs::read_to_string(&path_b)
+            .unwrap()
+            .contains("关闭前自动保存成功")
+    );
+}
+
+#[test]
+fn delete_group_cascades_contents_and_ink_atomically_and_respects_preference() {
+    use crate::state::Action;
+    use ink::{Brush, Ink, Sample, Stroke};
+
+    let (_dir, mut rt) = ready();
+    let json = r#"{
+        "nodes": [
+            {"id":"grp","type":"group","label":"测试组","x":0,"y":0,"width":400,"height":300},
+            {"id":"inside","type":"text","text":"组内卡","x":30,"y":50,"width":160,"height":100},
+            {"id":"outside","type":"text","text":"组外卡","x":520,"y":50,"width":160,"height":100}
+        ],
+        "edges": []
+    }"#;
+    rt.state.scene = scene::Scene::new(canvas_schema::Canvas::from_json(json).unwrap());
+    rt.state.ink = Ink::new(vec![
+        Stroke::new(
+            "s-in",
+            Brush::Pen,
+            "#22675e",
+            4.,
+            1.,
+            vec![
+                Sample::new(Point::new(50., 210.), None, 0.),
+                Sample::new(Point::new(150., 210.), None, 0.1),
+            ],
+        ),
+        Stroke::new(
+            "s-out",
+            Brush::Pen,
+            "#22675e",
+            4.,
+            1.,
+            vec![
+                Sample::new(Point::new(540., 210.), None, 0.),
+                Sample::new(Point::new(640., 210.), None, 0.1),
+            ],
+        ),
+    ]);
+
+    // 1. 默认 delete_group_contents = true：删分组连同组内卡片与组内笔迹一并移除，组外完好
+    assert!(rt.state.delete_group_contents);
+    rt.state.scene.select(0);
+    rt.update(|s, tx| s.act(Action::Delete, tx));
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 1);
+    assert_eq!(rt.state.scene.canvas.nodes()[0].id, "outside");
+    assert_eq!(rt.state.ink.strokes().len(), 1);
+    assert_eq!(rt.state.ink.strokes()[0].id, "s-out");
+
+    // 单步 Ctrl+Z 原子恢复分组、组内卡与组内笔迹
+    rt.update(|s, tx| s.act(Action::Undo, tx));
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 3);
+    assert_eq!(rt.state.ink.strokes().len(), 2);
+
+    // 2. 关闭 delete_group_contents 后删分组仅移除分组框，保留组内卡片和笔迹
+    rt.state.delete_group_contents = false;
+    rt.state.scene.select(0);
+    rt.update(|s, tx| s.act(Action::Delete, tx));
+    assert_eq!(rt.state.scene.canvas.nodes().len(), 2);
+    assert_eq!(rt.state.ink.strokes().len(), 2);
+}
+
+#[test]
+fn auto_resize_optimize_layout_mindmap_export_and_folder_smart_drop() {
+    use crate::state::Action;
+
+    let (dir, mut rt) = ready();
+    rt.state.auto_save = false;
+
+    // 1. 编辑卡片时自动适应高度（默认关闭以对齐插件默认设置；开启后 220ms 防抖触发）
+    assert!(!rt.state.auto_resize_nodes);
+    rt.state.auto_resize_nodes = true;
+    let initial_h = rt.state.scene.canvas.nodes()[0].height;
+    click(&mut rt, "node-left");
+    click(&mut rt, "node-left");
+    assert_eq!(rt.state.editing.index, Some(0));
+    key(&mut rt, Key::Text(format!("\n{}", "正文自动增高行\n".repeat(16))));
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert!(
+        rt.state.scene.canvas.nodes()[0].height > initial_h,
+        "输入长文本后卡片高度应自动增长: initial_h={initial_h}, now_h={}",
+        rt.state.scene.canvas.nodes()[0].height,
+    );
+    key(&mut rt, Key::Escape);
+
+    // 2. 脑图导出 Markdown 大纲到剪贴板
+    rt.state.scene.select(0);
+    rt.update(|s, tx| s.act(Action::MindmapExportMd, tx));
+    let outline = rt
+        .take_copy_request()
+        .expect("脑图导出大纲应写入系统剪贴板");
+    assert!(
+        outline.contains("日出") || outline.contains("手记"),
+        "导出的大纲应包含节点内容: {}",
+        &*outline
+    );
+
+    // 3. 优化布局动作：对重叠节点重排并支持撤销
+    let mut crowded = canvas_schema::Canvas::default();
+    for (id, x, y) in [("n1", 0, 0), ("n2", 20, 10), ("n3", 40, 20)] {
+        crowded.nodes_mut().push(canvas_schema::Node::new(
+            id,
+            x,
+            y,
+            200,
+            120,
+            canvas_schema::NodeKind::Text { text: id.into() },
+        ));
+    }
+    crowded
+        .edges_mut()
+        .push(canvas_schema::Edge::new("e1", "n1", "n2"));
+    crowded
+        .edges_mut()
+        .push(canvas_schema::Edge::new("e2", "n2", "n3"));
+    rt.state.scene = scene::Scene::new(crowded);
+    let before_positions: Vec<_> = rt
+        .state
+        .scene
+        .canvas
+        .nodes()
+        .iter()
+        .map(|n| (n.x, n.y))
+        .collect();
+    rt.state.scene.select_all();
+    rt.update(|s, tx| s.act(Action::OptimizeLayout, tx));
+    let after_positions: Vec<_> = rt
+        .state
+        .scene
+        .canvas
+        .nodes()
+        .iter()
+        .map(|n| (n.x, n.y))
+        .collect();
+    assert_ne!(before_positions, after_positions, "优化布局应消除堆叠重叠");
+
+    // 4. 拖入包含双链笔记的文件夹 -> 自动展开、自动按文件夹名建分组、自动建双链连线
+    let folder = dir.path().join("知识专题");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("概念A.md"), "# 概念A\n关联 [[概念B]]").unwrap();
+    fs::write(folder.join("概念B.md"), "# 概念B\n明细说明").unwrap();
+    let nodes_before = rt.state.scene.canvas.nodes().len();
+    let edges_before = rt.state.scene.canvas.edges().len();
+    rt.state.drop_files(&[folder], Point::new(800., 300.));
+    wait_for(&mut rt, |s| {
+        s.scene.canvas.nodes().len() >= nodes_before + 3
+    });
+    assert!(
+        rt.state.scene.canvas.nodes().iter().any(|n| matches!(
+            &n.kind,
+            canvas_schema::NodeKind::Group { label: Some(l), .. } if l == "知识专题"
+        )),
+        "拖入文件夹应自动以文件夹名创建分组框"
+    );
+    assert!(
+        rt.state.scene.canvas.edges().len() > edges_before,
+        "拖入含双链的文件夹应自动建立双链连线"
+    );
 }

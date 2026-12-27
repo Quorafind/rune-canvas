@@ -301,6 +301,40 @@ impl State {
         }
     }
 
+    /// 导出整棵脑图或当前子树为 Markdown 缩进大纲并写入系统剪贴板。
+    pub fn mindmap_export_markdown(&mut self, subtree_only: bool, tx: &mut Tx) {
+        if !self.ready {
+            return;
+        }
+        let root_id = if subtree_only {
+            self.single_selected_index()
+                .map(|i| self.scene.canvas.nodes()[i].id.clone())
+        } else {
+            None
+        };
+        if subtree_only && root_id.is_none() {
+            self.message = Some("请先选中一个脑图节点再导出子树大纲".into());
+            return;
+        }
+        let notes = self.note_text_map();
+        let outline = canvas_kit::mindmap::export_markdown_outline(
+            &self.scene.canvas,
+            root_id.as_deref(),
+            &notes,
+        );
+        if outline.trim().is_empty() {
+            self.message = Some("当前画布没有可导出的脑图节点".into());
+            return;
+        }
+        let scope = if subtree_only { "子树" } else { "脑图" };
+        tx.copy_then(outline, move |s: &mut State, res, _| {
+            s.message = Some(match res {
+                Ok(()) => format!("已将{scope} Markdown 大纲复制到剪贴板"),
+                Err(err) => format!("复制 Markdown 大纲失败：{err}"),
+            });
+        });
+    }
+
     /// 收集当前已加载的所有文本/笔记快照供 `canvas_kit` 搜索、贴合尺寸与双链分析使用。
     pub(crate) fn note_text_map(&self) -> HashMap<String, String> {
         let mut out = HashMap::new();
@@ -717,5 +751,101 @@ mod tests {
         rt.state.fit_selected_nodes();
         let node_a = rt.state.scene.canvas.nodes().iter().find(|n| n.id == "a").unwrap();
         assert!(node_a.height > 180);
+    }
+
+    #[test]
+    fn hovering_node_and_moving_to_mindmap_toggle_stays_clickable() {
+        let mut state = State::open(crate::state::DEMO.into());
+        state.ready = true;
+        state.auto_fit = false;
+        state.mindmap.enabled = false;
+        state.scene = scene::Scene::new(Canvas {
+            nodes: Some(vec![
+                Node::new(
+                    "parent",
+                    160,
+                    220,
+                    220,
+                    120,
+                    NodeKind::Text {
+                        text: "父节点".into(),
+                    },
+                ),
+                Node::new(
+                    "child",
+                    480,
+                    220,
+                    220,
+                    120,
+                    NodeKind::Text {
+                        text: "子节点".into(),
+                    },
+                ),
+            ]),
+            edges: Some(vec![Edge::new("e1", "parent", "child")]),
+            extra: Default::default(),
+        });
+        let mut rt = Runtime::new(state, crate::view, (1280., 800.), Env::new(false, 1.0));
+        rt.frame(1. / 60.);
+
+        // 未选中且未开启脑图模式时，悬停父节点出现紧贴右侧的折叠按钮
+        let parent_rect = rt.state.screen_rect(0);
+        let inside_x = (parent_rect.x + parent_rect.width - 10.) as f32;
+        let center_y = (parent_rect.y + parent_rect.height * 0.5) as f32;
+        rt.pointer_move(inside_x, center_y);
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.input.hovered, Some(0));
+
+        let toggle_rect = rt
+            .presented("mm-toggle-parent-Right")
+            .expect("悬停父节点后应显示右侧折叠按钮")
+            .0;
+        let edge_x = (parent_rect.x + parent_rect.width) as f32;
+        assert!(
+            toggle_rect[0] - edge_x <= 5.0,
+            "折叠按钮应紧贴节点边缘，不应离节点过远: edge={edge_x}, toggle={toggle_rect:?}"
+        );
+
+        // 光标逐步离开节点边缘并移入折叠按钮中心，按钮不得在途中消失
+        let btn_cx = toggle_rect[0] + toggle_rect[2] * 0.5;
+        let btn_cy = toggle_rect[1] + toggle_rect[3] * 0.5;
+        for step in [2.0_f32, 6.0, 10.0, 14.0] {
+            let x = (edge_x + step).min(btn_cx);
+            rt.pointer_move(x, btn_cy);
+            rt.frame(1. / 60.);
+            assert_eq!(
+                rt.state.input.hovered,
+                Some(0),
+                "光标移向折叠按钮途中 (x={x}) 应保持悬停状态"
+            );
+            assert!(
+                rt.presented("mm-toggle-parent-Right").is_some(),
+                "光标移向折叠按钮途中 (x={x}) 按钮不应消失"
+            );
+        }
+        rt.pointer_move(btn_cx, btn_cy);
+        rt.frame(1. / 60.);
+        assert!(rt.presented("mm-toggle-parent-Right").is_some());
+
+        // 点击按钮靠近端口的内侧边缘也应触发折叠，不误启动连线拖拽
+        let near_edge_x = toggle_rect[0] + 1.5;
+        rt.pointer_down(near_edge_x, btn_cy);
+        rt.pointer_up(near_edge_x, btn_cy);
+        rt.frame(1. / 60.);
+        assert!(
+            rt.state.scene.mindmap_collapsed(0),
+            "点击折叠按钮后应折叠父节点的子树"
+        );
+        assert!(rt.state.scene.hidden(1));
+        assert!(!rt.state.scene.dragging());
+
+        let (tx2, ty2) = rt
+            .find("mm-toggle-parent-Right")
+            .expect("折叠态应持续显示 +1 展开按钮");
+        rt.pointer_down(tx2, ty2);
+        rt.pointer_up(tx2, ty2);
+        rt.frame(1. / 60.);
+        assert!(!rt.state.scene.mindmap_collapsed(0));
+        assert!(!rt.state.scene.hidden(1));
     }
 }

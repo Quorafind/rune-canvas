@@ -191,4 +191,52 @@ impl State {
         }
         self.commit(nodes, ink);
     }
+
+    /// 复用共享内核 `canvas_kit::smart_drop::optimize_layout` 优化选中节点/分组布局并避障重排连线。
+    pub fn optimize_selected_layout(&mut self) {
+        self.arrange_open = false;
+        if self.dragging() || self.exporting || !self.ready || self.arranging.is_some() {
+            return;
+        }
+        self.finish_edit();
+        self.message = None;
+        let ids: Vec<String> = self
+            .scene
+            .selected_indices()
+            .map(|i| self.scene.canvas.nodes()[i].id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let order = match self.arrange_options.order {
+            arrange::Order::Visual => "visual",
+            arrange::Order::Layer => "layer",
+            arrange::Order::Reverse => "reverse",
+        };
+        let opts = canvas_kit::smart_drop::OptimizeLayoutOptions {
+            gap: self.arrange_options.gap,
+            padding: self.arrange_options.padding,
+            columns: self.arrange_options.columns,
+            fit: self.arrange_options.fit,
+            order: order.to_owned(),
+        };
+        let Some((next, summary)) =
+            canvas_kit::smart_drop::optimize_layout(&self.scene.canvas, &ids, &opts)
+        else {
+            self.message = Some("当前布局与连线已处于较优状态".into());
+            return;
+        };
+        if summary.moved_nodes == 0 && summary.rerouted_edges == 0 {
+            self.message = Some("当前布局与连线已处于较优状态".into());
+            return;
+        }
+        if self.scene.replace_canvas_with_selection(next, &ids) {
+            self.reset_indices();
+            self.commit(true, false);
+            self.message = Some(format!(
+                "已优化布局：调整 {} 张卡片、重排 {} 条连线",
+                summary.moved_nodes, summary.rerouted_edges
+            ));
+        }
+    }
 }

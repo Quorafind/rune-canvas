@@ -12,7 +12,7 @@ const aliases = {
   'edge-dash-solid':'edge-dash-solid','edge-dash-dashed':'edge-dash-dashed','edge-dash-dotted':'edge-dash-dotted',
   'edge-thick':'edge-thick','edge-thicker':'edge-thicker',
   camera:'camera',download:'download','folder-open':'open',save:'save',history:'history',
-  'help-circle':'help','external-link':'drag-out',
+  'help-circle':'help','external-link':'drag-out',minimap:'minimap',
   'eye-off':'eye-off',
   sparkles:'sparkles',
 }
@@ -71,10 +71,24 @@ export function showContextMenu(root,event,items,signal,onClose) {
   }
   const returnTo=doc.activeElement
   const controller=new win.AbortController()
+  const timers=new Set()
+  const schedule=(fn,ms)=>{
+    if(typeof win?.setTimeout!=='function'){fn();return null}
+    const id=win.setTimeout(()=>{timers.delete(id);fn()},ms)
+    timers.add(id)
+    return id
+  }
+  const unschedule=id=>{
+    if(id==null)return
+    timers.delete(id)
+    win?.clearTimeout?.(id)
+  }
   const panels=[]
   const close=()=>{
     if(controller.signal.aborted)return
     controller.abort()
+    for(const id of timers)win?.clearTimeout?.(id)
+    timers.clear()
     if(active.get(doc)===close)active.delete(doc)
     signal?.removeEventListener('abort',close)
     while(panels.length)panels.pop().remove()
@@ -95,17 +109,25 @@ export function showContextMenu(root,event,items,signal,onClose) {
   const kx=rect.width?(root.offsetWidth||viewportWidth)/rect.width:1
   const ky=rect.height?(root.offsetHeight||viewportHeight)/rect.height:1
 
-  function buildPanel(list, label, parentTrigger = null, onBack = null) {
+  function buildPanel(list, label, parentTrigger = null, onBack = null, depth = 0, onHoverSubmenu = null) {
     const menu=append(root, parentTrigger ? 'rc-context-menu rc-context-submenu' : 'rc-context-menu', null, 'div')
     panels.push(menu)
     menu.dataset.interactive=''
+    menu.dataset.depth=String(depth)
+    menu.style.zIndex=String(18+depth)
     menu.tabIndex=-1
     menu.setAttribute('role','menu')
     menu.setAttribute('aria-label',label)
     const enabled=[]
-    let current=-1, divider=false, childClose=null, childTrigger=null
+    let current=-1, divider=false, childClose=null, childTrigger=null, hoverCloseTimer=null
+
+    function cancelHoverClose() {
+      unschedule(hoverCloseTimer)
+      hoverCloseTimer=null
+    }
 
     function closeChild(refocus = false) {
+      cancelHoverClose()
       if (!childClose) return
       const trigger = childTrigger
       const fn = childClose
@@ -114,6 +136,19 @@ export function showContextMenu(root,event,items,signal,onClose) {
       trigger?.setAttribute('aria-expanded','false')
       fn()
       if (refocus) trigger?.focus({preventScroll:true})
+    }
+
+    function scheduleCloseChild() {
+      if (!childClose) return
+      cancelHoverClose()
+      hoverCloseTimer = schedule(() => {
+        hoverCloseTimer = null
+        closeChild(false)
+      }, 140)
+    }
+
+    menu.onpointerenter = () => {
+      onHoverSubmenu?.()
     }
 
     function choose(index,scroll=true) {
@@ -131,12 +166,17 @@ export function showContextMenu(root,event,items,signal,onClose) {
     }
 
     function openSubmenu(trigger, item, focusFirst = false) {
+      cancelHoverClose()
       if (childTrigger === trigger && childClose) {
         if (focusFirst) childClose.focusFirst?.()
         return
       }
       closeChild(false)
-      const sub = buildPanel(item.submenu, item.title, trigger, () => closeChild(true))
+      const notifyParentHover = () => {
+        cancelHoverClose()
+        onHoverSubmenu?.()
+      }
+      const sub = buildPanel(item.submenu, item.title, trigger, () => closeChild(true), depth + 1, notifyParentHover)
       const parentLeft = Number.parseFloat(menu.style.left) || 0
       const parentTop = Number.parseFloat(menu.style.top) || 0
       const margin = Math.min(8, viewportWidth / 8)
@@ -187,10 +227,11 @@ export function showContextMenu(root,event,items,signal,onClose) {
       if(button.disabled)continue
       const index=enabled.push(button)-1
       button.onpointermove=e=>{
+        onHoverSubmenu?.()
         if(e.pointerType!=='touch' && index!==current)choose(index,false)
         if(e.pointerType!=='touch') {
           if (isSubmenu) openSubmenu(button, item, false)
-          else closeChild(false)
+          else scheduleCloseChild()
         }
       }
       button.onclick=e=>{

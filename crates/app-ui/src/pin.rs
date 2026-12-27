@@ -77,6 +77,9 @@ pub fn run(app: App<State>) {
             s.main_window = Some(window);
         });
     })
+    .on_focus(|s, focused, _| {
+        s.on_window_focus(focused);
+    })
     .on_close_request(|s, _| {
         if crate::can_close(s) {
             CloseResponse::Close

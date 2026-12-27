@@ -83,7 +83,7 @@ pub struct Editing {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct MediaView {
+pub(crate) struct MediaView {
     offset: Point,
     zoom: f64,
     size: Point,
@@ -91,7 +91,7 @@ struct MediaView {
 }
 
 #[derive(Clone, Copy, Default)]
-enum AutoSaveMark {
+pub(crate) enum AutoSaveMark {
     #[default]
     Idle,
     Pending,
@@ -115,6 +115,7 @@ pub enum EditEnterMode {
 }
 
 impl EditEnterMode {
+    #[cfg(test)]
     pub fn next(self) -> Self {
         match self {
             Self::Newline => Self::MindmapFinish,
@@ -124,6 +125,14 @@ impl EditEnterMode {
     }
 
     pub fn label(self) -> &'static str {
+        match self {
+            Self::Newline => "Enter 换行，Ctrl/Cmd+Enter 或 Esc 结束",
+            Self::MindmapFinish => "仅脑图模式 Enter 结束，Shift+Enter 换行",
+            Self::Finish => "始终 Enter 结束，Shift+Enter 换行",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
         match self {
             Self::Newline => "换行",
             Self::MindmapFinish => "脑图结束",
@@ -141,15 +150,15 @@ pub enum WheelMode {
 }
 
 impl WheelMode {
-    pub fn next(self) -> Self {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Pan => Self::Zoom,
-            Self::Zoom => Self::Auto,
-            Self::Auto => Self::Pan,
+            Self::Pan => "上下滚动平移（Ctrl 缩放 · Shift 左右）",
+            Self::Zoom => "滚轮直接缩放（Shift 左右 · Alt 上下）",
+            Self::Auto => "自动区分（滚轮缩放 · 触控板平移）",
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn short_label(self) -> &'static str {
         match self {
             Self::Pan => "滚动平移",
             Self::Zoom => "滚轮缩放",
@@ -233,6 +242,17 @@ pub struct State {
     pub search_include_groups: bool,
     pub search_include_edges: bool,
     pub settings_open: bool,
+    pub settings_tab: crate::controls::SettingsTab,
+    pub open_dropdown: Option<crate::controls::DropdownId>,
+    pub active_choice_group: Option<crate::controls::ChoiceGroup>,
+    pub open_context_submenu: Option<&'static str>,
+    pub open_doc_menu_path: Vec<&'static str>,
+    pub note_subfolder_input: TextEdit,
+    pub note_folder_input: TextEdit,
+    pub prefs: crate::preferences::Preferences,
+    pub(crate) pref_store: crate::preferences::PreferenceStore,
+    pub tabs: crate::tabs::TabManager,
+    pub(crate) waker: Option<Waker>,
     pub layers_open: bool,
     pub layers_query: TextEdit,
     pub layers_filter: LayerFilter,
@@ -241,17 +261,30 @@ pub struct State {
     pub history_entries: Vec<HistoryEntry>,
     pub(crate) history_store: HistoryStore,
     pub grid_visible: bool,
+    pub grid_style: crate::preferences::GridStyle,
     pub zoom_to_pointer: bool,
+    pub wheel_speed: i64,
     pub minimap_visible: bool,
     pub minimap_drag: Option<MinimapDrag>,
     pub(crate) minimap_cache: std::cell::RefCell<crate::controls::MinimapCache>,
     pub default_theme: crate::themes::ThemeId,
     grid_theme_dot: u32,
+    grid_cached_style: crate::preferences::GridStyle,
     pub auto_save: bool,
+    pub save_mode: crate::preferences::SaveMode,
+    pub save_on_close: bool,
+    pub new_format: crate::preferences::NewCanvasFormat,
     pub auto_save_delay: i64,
-    auto_save_mark: AutoSaveMark,
-    auto_save_paused: bool,
-    auto_saving: bool,
+    pub auto_resize_nodes: bool,
+    pub compact_edge_labels: bool,
+    pub delete_group_contents: bool,
+    pub drop_arrange_mode: crate::preferences::DropArrangeMode,
+    pub drop_group_mode: crate::preferences::DropGroupMode,
+    pub drop_auto_link: bool,
+    pub(crate) auto_resize_deadline: Option<(usize, f64)>,
+    pub(crate) auto_save_mark: AutoSaveMark,
+    pub(crate) auto_save_paused: bool,
+    pub(crate) auto_saving: bool,
     has_time: bool,
     pub arrange_open: bool,
     pub arrange_options: arrange::Options,
@@ -292,8 +325,9 @@ pub struct State {
     pub editing_shape: Option<ShapeTextEdit>,
     pub previews: HashMap<String, Preview>,
     pub media: Media,
-    media_view: Option<MediaView>,
+    pub(crate) media_view: Option<MediaView>,
     pub grid: rune::Pixels,
+    pub grid_major: rune::Pixels,
     pub ready: bool,
     pub message: Option<String>,
     pub help: bool,
@@ -304,14 +338,14 @@ pub struct State {
     pub(crate) markdown: HashMap<PathBuf, String>,
     pub(crate) drawings: HashMap<PathBuf, Arc<crate::draw_file::Drawing>>,
     parser: PreviewPool,
-    pending: HashMap<String, u64>,
+    pub(crate) pending: HashMap<String, u64>,
     pub(crate) storage: Storage,
     pub(crate) opening: Option<(String, Storage)>,
     pub(crate) last_time: f64,
     pub(crate) save_then_quit: bool,
     pub(crate) revision: u64,
-    requested: u64,
-    auto_fit: bool,
+    pub(crate) requested: u64,
+    pub(crate) auto_fit: bool,
 }
 
 impl State {
@@ -359,10 +393,31 @@ impl State {
     }
 
     pub fn open_with_root(path: PathBuf, asset_root: Option<PathBuf>) -> Self {
+        let pref_store = crate::preferences::PreferenceStore::default();
+        let prefs = pref_store.load();
         let title = crate::storage::display_title(&path);
-        let validated_root = asset_root
+        let effective_root = asset_root.or_else(|| prefs.asset_root.clone());
+        let validated_root = effective_root
             .as_deref()
             .and_then(|p| crate::storage::validate_asset_root(p).ok());
+        let mut scene = Scene::new(Canvas::default());
+        scene.snap = prefs.snap_settings();
+        scene.marquee_mode = prefs.marquee_mode;
+        scene.resize_mode = prefs.resize_mode;
+        let arrange_options = arrange::Options {
+            gap: prefs.arrange_gap,
+            padding: prefs.arrange_padding,
+            columns: prefs.arrange_columns,
+            fit: prefs.arrange_fit,
+            order: prefs.arrange_order,
+            ..Default::default()
+        };
+        let mindmap = prefs.mindmap_config();
+        let theme_dot = prefs.color_theme.colors().dot;
+        let grid = crate::paint::grid_tile(prefs.grid_style, theme_dot);
+        let grid_major = crate::paint::blueprint_major_tile(theme_dot);
+        let note_subfolder_input = TextEdit::new(&prefs.new_note_subfolder);
+        let note_folder_input = TextEdit::new(&prefs.new_note_folder);
         Self {
             title,
             nesting: Default::default(),
@@ -374,8 +429,8 @@ impl State {
             drag_link: DragLinkState::default(),
             drag_duplicate: false,
             marquee_ink_base: BTreeSet::new(),
-            edit_enter_mode: EditEnterMode::Newline,
-            wheel_mode: WheelMode::Pan,
+            edit_enter_mode: prefs.edit_enter_mode,
+            wheel_mode: prefs.wheel_mode,
             pending_wire: None,
             pending_region: None,
             embed_editor: None,
@@ -397,7 +452,7 @@ impl State {
             connector_pop_open: false,
             brush_pop_open: false,
             color_brush: false,
-            highlight_connected: true,
+            highlight_connected: prefs.highlight_connected,
             search_open: false,
             search_query: TextEdit::default(),
             search_hits: Vec::new(),
@@ -405,6 +460,13 @@ impl State {
             search_include_groups: true,
             search_include_edges: true,
             settings_open: false,
+            settings_tab: Default::default(),
+            open_dropdown: None,
+            active_choice_group: None,
+            open_context_submenu: None,
+            open_doc_menu_path: Vec::new(),
+            note_subfolder_input,
+            note_folder_input,
             layers_open: false,
             layers_query: TextEdit::default(),
             layers_filter: LayerFilter::All,
@@ -412,23 +474,36 @@ impl State {
             history_open: false,
             history_entries: Vec::new(),
             history_store: HistoryStore::default(),
-            grid_visible: true,
-            zoom_to_pointer: true,
-            minimap_visible: true,
+            grid_visible: prefs.grid_visible,
+            grid_style: prefs.grid_style,
+            zoom_to_pointer: prefs.zoom_to_pointer,
+            wheel_speed: prefs.wheel_speed,
+            minimap_visible: prefs.minimap_visible,
             minimap_drag: None,
             minimap_cache: Default::default(),
-            default_theme: crate::themes::ThemeId::Default,
-            grid_theme_dot: crate::themes::ThemeId::Default.colors().dot,
-            auto_save: true,
-            auto_save_delay: 2,
+            default_theme: prefs.color_theme,
+            grid_theme_dot: theme_dot,
+            grid_cached_style: prefs.grid_style,
+            auto_save: prefs.save_mode != crate::preferences::SaveMode::Manual,
+            save_mode: prefs.save_mode,
+            save_on_close: prefs.save_on_close,
+            new_format: prefs.new_format,
+            auto_save_delay: prefs.save_delay,
+            auto_resize_nodes: prefs.auto_resize_nodes,
+            compact_edge_labels: prefs.compact_edge_labels,
+            delete_group_contents: prefs.delete_group_contents,
+            drop_arrange_mode: prefs.drop_arrange_mode,
+            drop_group_mode: prefs.drop_group_mode,
+            drop_auto_link: prefs.drop_auto_link,
+            auto_resize_deadline: None,
             auto_save_mark: AutoSaveMark::Idle,
             auto_save_paused: false,
             auto_saving: false,
             has_time: false,
             arrange_open: false,
-            arrange_options: Default::default(),
+            arrange_options,
             arranging: None,
-            mindmap: Default::default(),
+            mindmap,
             menu_open: false,
             context_menu: None,
             stroke_width: 4.,
@@ -450,7 +525,7 @@ impl State {
             exporting: false,
             imports: VecDeque::new(),
             landing: None,
-            scene: Scene::new(Canvas::default()),
+            scene,
             viewport: Point::new(SIZE.0 as f64, SIZE.1 as f64),
             camera: Camera::default(),
             input: Input::default(),
@@ -463,11 +538,12 @@ impl State {
             links: HashMap::new(),
             markdown: HashMap::new(),
             drawings: HashMap::new(),
-            storage: Storage::open_with_root(path, asset_root),
+            storage: Storage::open_with_root(path, validated_root),
             opening: None,
             media: Media::default(),
             media_view: None,
-            grid: crate::paint::dot(),
+            grid,
+            grid_major,
             last_time: 0.0,
             ready: false,
             message: None,
@@ -479,10 +555,15 @@ impl State {
             revision: 0,
             requested: 0,
             auto_fit: true,
+            prefs,
+            pref_store,
+            tabs: crate::tabs::TabManager::default(),
+            waker: None,
         }
     }
 
     pub fn setup(&mut self, wake: Waker) {
+        self.waker = Some(wake.clone());
         self.images = Some(Arc::new(rune::ImageCache::new(wake.clone())));
         self.nesting.setup(wake.clone());
         self.pages.set_waker(wake.clone());
@@ -517,7 +598,9 @@ impl State {
         if self.asset_root == checked {
             return;
         }
-        self.asset_root = checked;
+        self.asset_root = checked.clone();
+        self.prefs.asset_root = checked;
+        let _ = self.pref_store.save(&self.prefs);
         if let Some(path) = self.path.clone() {
             if self.can_switch() {
                 self.finish_edit();
@@ -528,7 +611,7 @@ impl State {
             }
         } else {
             self.message = Some(match &self.asset_root {
-                Some(dir) => format!("附件查找目录：{}", dir.display()),
+                Some(dir) => format!("附件查找目录：{}", crate::storage::display_path(dir)),
                 None => "已恢复默认（画布所在目录）".into(),
             });
         }
@@ -566,12 +649,149 @@ impl State {
         self.help = false;
         self.menu_open = false;
         self.settings_open = false;
+        self.open_dropdown = None;
+        self.active_choice_group = None;
+        self.open_context_submenu = None;
+        self.open_doc_menu_path.clear();
         self.history_open = false;
         self.arrange_open = false;
         self.palette_open = false;
         self.shape_pop_open = false;
         self.connector_pop_open = false;
         self.brush_pop_open = false;
+    }
+
+    /// 设置左上角文档级联菜单在指定层级的展开子菜单（`None` 表示收起该层级以下所有子菜单）。
+    pub fn set_doc_menu_at(&mut self, depth: usize, key: Option<&'static str>) {
+        self.open_doc_menu_path.truncate(depth);
+        if let Some(k) = key {
+            self.open_doc_menu_path.push(k);
+        }
+    }
+
+    /// 关闭左上角文档菜单并清空全部级联子菜单路径。
+    pub fn close_doc_menu(&mut self) {
+        self.menu_open = false;
+        self.open_doc_menu_path.clear();
+    }
+
+    /// 将所有运行态字段回写到 `self.prefs` 并原子落盘。
+    pub fn persist_preferences(&mut self) {
+        let snap = self.scene.snap;
+        self.prefs.new_format = self.new_format;
+        self.prefs.save_mode = self.save_mode;
+        self.prefs.save_delay = self.auto_save_delay.clamp(2, 120);
+        self.prefs.save_on_close = self.save_on_close;
+        self.prefs.asset_root = self.asset_root.clone();
+        self.prefs.color_theme = self.default_theme;
+        self.prefs.grid_visible = self.grid_visible;
+        self.prefs.grid_style = self.grid_style;
+        self.prefs.grid_snap = snap.grid_snap;
+        self.prefs.grid_size = snap.grid_size.clamp(4, 160);
+        self.prefs.minimap_visible = self.minimap_visible;
+        self.prefs.zoom_to_pointer = self.zoom_to_pointer;
+        self.prefs.wheel_mode = self.wheel_mode;
+        self.prefs.wheel_speed = self.wheel_speed.clamp(40, 250);
+        self.prefs.marquee_mode = self.scene.marquee_mode;
+        self.prefs.resize_mode = self.scene.resize_mode;
+        self.prefs.edit_enter_mode = self.edit_enter_mode;
+        self.prefs.highlight_connected = self.highlight_connected;
+        self.prefs.auto_resize_nodes = self.auto_resize_nodes;
+        self.prefs.compact_edge_labels = self.compact_edge_labels;
+        self.prefs.smart_guides = snap.smart_guides;
+        self.prefs.snap_objects = snap.snap_objects;
+        self.prefs.guide_tolerance = snap.guide_tolerance.clamp(2, 24);
+        self.prefs.snap_ports = snap.snap_ports;
+        self.prefs.arrange_order = self.arrange_options.order;
+        self.prefs.arrange_gap = self.arrange_options.gap.clamp(0, 512);
+        self.prefs.arrange_columns = self.arrange_options.columns.min(100);
+        self.prefs.arrange_fit = self.arrange_options.fit;
+        self.prefs.arrange_padding = self.arrange_options.padding.clamp(0, 512);
+        self.prefs.delete_group_contents = self.delete_group_contents;
+        self.prefs.drop_arrange_mode = self.drop_arrange_mode;
+        self.prefs.drop_group_mode = self.drop_group_mode;
+        self.prefs.drop_auto_link = self.drop_auto_link;
+        self.prefs.mindmap_mode = self.mindmap.enabled;
+        self.prefs.mindmap_direction = self.mindmap.direction;
+        self.prefs.mindmap_auto_layout = self.mindmap.auto_layout;
+        self.prefs.mindmap_inherit_color = self.mindmap.inherit_color;
+        self.prefs.mindmap_horizontal_gap = self.mindmap.horizontal_gap.clamp(40, 480);
+        self.prefs.mindmap_vertical_gap = self.mindmap.vertical_gap.clamp(12, 240);
+        self.prefs.mindmap_node_width = self.mindmap.node_width.clamp(120, 640);
+        self.prefs.mindmap_node_height = self.mindmap.node_height.clamp(48, 420);
+        self.prefs = self.prefs.clone().normalized();
+        let _ = self.pref_store.save(&self.prefs);
+    }
+
+    /// 整体应用一份偏好（用于恢复默认或加载持久化配置），可选同步落盘。
+    pub fn apply_preferences(&mut self, prefs: crate::preferences::Preferences, persist: bool) {
+        let prefs = prefs.normalized();
+        self.new_format = prefs.new_format;
+        self.save_mode = prefs.save_mode;
+        self.auto_save = prefs.save_mode != crate::preferences::SaveMode::Manual;
+        self.auto_save_delay = prefs.save_delay;
+        self.save_on_close = prefs.save_on_close;
+        self.default_theme = prefs.color_theme;
+        self.grid_visible = prefs.grid_visible;
+        self.grid_style = prefs.grid_style;
+        self.minimap_visible = prefs.minimap_visible;
+        self.zoom_to_pointer = prefs.zoom_to_pointer;
+        self.wheel_mode = prefs.wheel_mode;
+        self.wheel_speed = prefs.wheel_speed;
+        self.scene.snap = prefs.snap_settings();
+        self.scene.marquee_mode = prefs.marquee_mode;
+        self.scene.resize_mode = prefs.resize_mode;
+        self.edit_enter_mode = prefs.edit_enter_mode;
+        self.highlight_connected = prefs.highlight_connected;
+        self.auto_resize_nodes = prefs.auto_resize_nodes;
+        self.compact_edge_labels = prefs.compact_edge_labels;
+        self.arrange_options.order = prefs.arrange_order;
+        self.arrange_options.gap = prefs.arrange_gap;
+        self.arrange_options.columns = prefs.arrange_columns;
+        self.arrange_options.fit = prefs.arrange_fit;
+        self.arrange_options.padding = prefs.arrange_padding;
+        self.delete_group_contents = prefs.delete_group_contents;
+        self.drop_arrange_mode = prefs.drop_arrange_mode;
+        self.drop_group_mode = prefs.drop_group_mode;
+        self.drop_auto_link = prefs.drop_auto_link;
+        self.mindmap = prefs.mindmap_config();
+        self.note_subfolder_input = TextEdit::new(&prefs.new_note_subfolder);
+        self.note_folder_input = TextEdit::new(&prefs.new_note_folder);
+        self.prefs = prefs;
+        self.cancel_auto_save();
+        self.sync_theme_grid();
+        if persist {
+            let _ = self.pref_store.save(&self.prefs);
+        }
+    }
+
+    pub fn set_save_mode(&mut self, mode: crate::preferences::SaveMode) {
+        self.save_mode = mode;
+        self.auto_save = mode != crate::preferences::SaveMode::Manual;
+        self.cancel_auto_save();
+        self.persist_preferences();
+    }
+
+    pub fn on_window_focus(&mut self, focused: bool) {
+        if !focused
+            && self.save_mode == crate::preferences::SaveMode::Blur
+            && self.dirty
+            && self.path.is_some()
+            && self.ready
+            && !self.saving
+            && !self.exporting
+            && !self.dragging()
+            && !self.audio.active()
+            && self.imports.is_empty()
+            && self.landing.is_none()
+        {
+            self.save_internal(false, true);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_pref_store_path(&mut self, path: PathBuf) {
+        self.pref_store = crate::preferences::PreferenceStore::at(path);
     }
 
     pub(crate) fn clear_document(&mut self) {
@@ -633,10 +853,12 @@ impl State {
         self.ink = doc.ink;
         let snap = self.scene.snap;
         let marquee_mode = self.scene.marquee_mode;
+        let resize_mode = self.scene.resize_mode;
         self.scene = Scene::new(doc.canvas);
         self.scene.snap = snap;
         self.scene.marquee_mode = marquee_mode;
-        self.mindmap = crate::mindmap::Config::from_canvas(&self.scene.canvas, self.mindmap);
+        self.scene.resize_mode = resize_mode;
+        self.mindmap = crate::mindmap::Config::from_canvas(&self.scene.canvas, self.prefs.mindmap_config());
         self.sync_theme_grid();
         self.links = doc.attachments;
         self.markdown = doc.markdown;
@@ -979,6 +1201,14 @@ impl State {
             {
                 self.record(true, false);
             }
+            if self
+                .auto_resize_deadline
+                .take()
+                .is_some_and(|(idx, _)| idx == index)
+                && self.auto_resize_nodes
+            {
+                self.apply_auto_resize_if_needed(index);
+            }
             self.editing.line = None;
             if let Some(track) = self.editing.emphasis.get_mut(&index) {
                 track.set_target(0.);
@@ -1000,9 +1230,63 @@ impl State {
         self.editing.line = Some(line);
         if changed {
             self.write_source(index, self.editing.buffer.text.clone());
+            if self.auto_resize_nodes {
+                let due = if self.has_time { self.last_time + 0.22 } else { 0.0 };
+                self.auto_resize_deadline = Some((index, due));
+            }
         } else {
             self.parse(index);
         }
+    }
+
+    fn apply_auto_resize_if_needed(&mut self, index: usize) -> bool {
+        let Some(node) = self.scene.canvas.nodes().get(index) else {
+            return false;
+        };
+        if !matches!(node.kind, NodeKind::Text { .. })
+            || node.extra.contains_key("excalidraw")
+            || canvas_kit::fold::is_card_folded(node)
+        {
+            return false;
+        }
+        let id = node.id.clone();
+        let notes = self.note_text_map();
+        let opts = canvas_kit::resize::ResizeOptions {
+            adjust_width: false,
+            push_neighbors: true,
+            ..Default::default()
+        };
+        let Some((next, changed)) = canvas_kit::resize::fit_nodes_to_content(
+            &self.scene.canvas,
+            std::slice::from_ref(&id),
+            &notes,
+            opts,
+        ) else {
+            return false;
+        };
+        if changed == 0 {
+            return false;
+        }
+        let mut geom = Vec::new();
+        for (i, (old_n, new_n)) in self
+            .scene
+            .canvas
+            .nodes()
+            .iter()
+            .zip(next.nodes().iter())
+            .enumerate()
+        {
+            if (old_n.x, old_n.y, old_n.width, old_n.height)
+                != (new_n.x, new_n.y, new_n.width, new_n.height)
+            {
+                geom.push((i, [new_n.x, new_n.y, new_n.width, new_n.height]));
+            }
+        }
+        if !geom.is_empty() && self.scene.apply_geometry(&geom) {
+            self.commit(true, false);
+            return true;
+        }
+        false
     }
 
     pub fn write_source(&mut self, index: usize, value: String) {
@@ -1491,12 +1775,14 @@ impl State {
         self.active_theme_id().colors()
     }
 
-    /// 当生效主题变化（加载文档、切主题或撤销重做）时刷新背景网格点纹理。
+    /// 当生效主题或背景网格纹理变化（加载文档、切主题、换网格或撤销重做）时刷新背景网格纹理。
     pub fn sync_theme_grid(&mut self) {
         let dot = self.theme().dot;
-        if self.grid_theme_dot != dot {
-            self.grid = crate::paint::dot_with_color(dot);
+        if self.grid_theme_dot != dot || self.grid_cached_style != self.grid_style {
+            self.grid = crate::paint::grid_tile(self.grid_style, dot);
+            self.grid_major = crate::paint::blueprint_major_tile(dot);
             self.grid_theme_dot = dot;
+            self.grid_cached_style = self.grid_style;
         }
     }
 
@@ -1532,10 +1818,14 @@ impl State {
         self.sync_theme_grid();
     }
 
+    #[cfg(test)]
     pub fn toggle_auto_save(&mut self) {
-        self.auto_save = !self.auto_save;
-        self.auto_save_mark = AutoSaveMark::Idle;
-        self.auto_save_paused = false;
+        let next = if self.auto_save {
+            crate::preferences::SaveMode::Manual
+        } else {
+            crate::preferences::SaveMode::Idle
+        };
+        self.set_save_mode(next);
     }
 
     pub fn cancel_auto_save(&mut self) {
@@ -1679,32 +1969,56 @@ impl State {
         while let Some(ev) = self.storage.try_recv() {
             changed = true;
             match ev {
-                Event::Opened(Ok(doc)) => self.loaded(*doc),
+                Event::Opened(Ok(doc)) => {
+                    // 新建空白标签在后台目录就绪前若用户已开始操作，保留画布内容只吸收工作目录。
+                    if !self.ready
+                        && doc.path.is_none()
+                        && self.path.is_none()
+                        && (self.revision > 0 || !self.scene.canvas.nodes().is_empty())
+                    {
+                        self.dir = doc.dir;
+                        self.asset_root = doc.asset_root;
+                        self.ready = true;
+                    } else {
+                        self.loaded(*doc);
+                    }
+                }
                 Event::Opened(Err(error)) => self.message = Some(error),
                 Event::Attached(result) => {
                     let at = self.landing.take().unwrap_or_else(|| self.center());
                     match result {
-                        Ok(files) => self.insert_files(at, files),
+                        Ok(batch) => self.insert_batch(at, batch),
                         Err(error) => self.message = Some(error),
                     }
                 }
                 Event::SavedAs(result) => {
                     self.saving = false;
                     self.exporting = false;
+                    let active_id = self.tabs.active_id();
                     match result {
                         Ok(doc) => {
                             self.loaded(*doc);
                             self.record_history(HistorySource::Manual);
-                            if self.save_then_quit {
+                            if self.tabs.close_tab_after_save == Some(active_id) {
+                                self.tabs.close_tab_after_save = None;
+                                let idx = self.tabs.active;
+                                self.force_close_tab(idx);
+                            } else if self.save_then_quit {
                                 tx.quit();
                             }
                         }
-                        Err(error) => self.message = Some(error),
+                        Err(error) => {
+                            if self.tabs.close_tab_after_save == Some(active_id) {
+                                self.tabs.close_tab_after_save = None;
+                            }
+                            self.message = Some(error);
+                        }
                     }
                     self.save_then_quit = false;
                 }
                 Event::Saved(result) => {
                     let was_auto = self.auto_saving;
+                    let active_id = self.tabs.active_id();
                     self.saving = false;
                     self.auto_saving = false;
                     match result {
@@ -1724,13 +2038,29 @@ impl State {
                                     AutoSaveMark::Pending
                                 };
                             }
-                            if self.save_then_quit && !self.dirty {
-                                tx.quit();
+                            if !self.dirty && self.tabs.close_tab_after_save == Some(active_id) {
+                                self.tabs.close_tab_after_save = None;
+                                let idx = self.tabs.active;
+                                self.force_close_tab(idx);
+                            } else if self.save_then_quit && !self.dirty {
+                                if let Some(next_dirty) = self.any_dirty_tab() {
+                                    self.switch_tab(next_dirty);
+                                    if self.save_on_close && self.path.is_some() {
+                                        self.save(true);
+                                    } else {
+                                        self.confirm_close = true;
+                                    }
+                                } else {
+                                    tx.quit();
+                                }
                             }
                         }
                         Err(error) => {
                             if was_auto {
                                 self.auto_save_paused = true;
+                            }
+                            if self.tabs.close_tab_after_save == Some(active_id) {
+                                self.tabs.close_tab_after_save = None;
                             }
                             self.message = Some(error);
                         }
@@ -1751,10 +2081,24 @@ impl State {
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut update = self.poll_io(tx);
+        update |= self.poll_background_tabs();
         update |= self.poll_entry(now, tx);
         update |= self.poll_backlinks();
         update |= self.nesting.expire_portal(now);
+        if let Some((idx, deadline)) = self.auto_resize_deadline {
+            if !self.auto_resize_nodes || self.editing.index != Some(idx) {
+                self.auto_resize_deadline = None;
+            } else if now >= deadline {
+                self.auto_resize_deadline = None;
+                if self.apply_auto_resize_if_needed(idx) {
+                    update = true;
+                }
+            } else {
+                tx.wake_after(Duration::from_secs_f64((deadline - now).clamp(0.05, 0.25)));
+            }
+        }
         if self.auto_save
+            && self.save_mode == crate::preferences::SaveMode::Idle
             && self.dirty
             && self.path.is_some()
             && !self.auto_save_paused

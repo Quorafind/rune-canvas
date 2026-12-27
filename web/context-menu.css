@@ -14,7 +14,7 @@
   top:0;
   display:flex;
   flex-direction:column;
-  width:min(226px,calc(100% - 16px));
+  width:min(248px,calc(100% - 16px));
   max-height:calc(100% - 16px);
   overflow:auto;
   overscroll-behavior:contain;
@@ -104,11 +104,13 @@
 .rc-studio .rc-context-menu.rc-context-submenu {
   z-index:19;
 }
-.rc-studio .rc-context-menu .rc-context-item:focus {
+.rc-studio .rc-context-menu .rc-context-item:focus,
+.rc-studio .rc-context-menu .rc-context-item[aria-expanded=true] {
   background:var(--ctx-hover);
   color:var(--ctx-accent);
 }
-.rc-studio .rc-context-menu .rc-context-item:focus svg {color:inherit}
+.rc-studio .rc-context-menu .rc-context-item:focus svg,
+.rc-studio .rc-context-menu .rc-context-item[aria-expanded=true] svg {color:inherit}
 .rc-studio .rc-context-menu .rc-context-item[data-danger=true],
 .rc-studio .rc-context-menu .rc-context-item[data-danger=true] svg {color:var(--ctx-danger)}
 .rc-studio .rc-context-menu .rc-context-item[data-danger=true]:focus {background:var(--ctx-warning)}

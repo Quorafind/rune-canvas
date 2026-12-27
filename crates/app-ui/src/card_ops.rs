@@ -223,7 +223,25 @@ impl State {
             self.message = Some("只有普通文本卡片可以转为共享笔记".into());
             return;
         };
-        let note = match cards::create_shared_note(&self.dir, &text) {
+        let target_dir = match crate::preferences::resolve_note_dir(
+            &self.dir,
+            &self.title,
+            self.asset_root.as_deref(),
+            &self.prefs,
+        ) {
+            Ok(dir) => dir,
+            Err(err) => {
+                self.message = Some(err);
+                return;
+            }
+        };
+        let note = match cards::create_note_in_dir(
+            &self.dir,
+            &target_dir,
+            self.asset_root.as_deref(),
+            None,
+            &text,
+        ) {
             Ok(note) => note,
             Err(err) => {
                 self.message = Some(err);
@@ -581,5 +599,60 @@ impl State {
     /// 反链面板是异步扫描，轮询到结果时返回 true 触发重绘。
     pub fn poll_backlinks(&mut self) -> bool {
         self.backlinks.poll()
+    }
+
+    /// 在偏好设置的目录新建 Markdown 笔记并作为文件卡片插入画布。
+    pub fn create_markdown_note_at(&mut self, name: &str, at: Point, tx: &mut Tx) {
+        let title = name.trim();
+        if title.is_empty() {
+            return;
+        }
+        let target_dir = match crate::preferences::resolve_note_dir(
+            &self.dir,
+            &self.title,
+            self.asset_root.as_deref(),
+            &self.prefs,
+        ) {
+            Ok(dir) => dir,
+            Err(err) => {
+                self.message = Some(err);
+                return;
+            }
+        };
+        let initial = format!("# {title}\n\n");
+        let note = match cards::create_note_in_dir(
+            &self.dir,
+            &target_dir,
+            self.asset_root.as_deref(),
+            Some(title),
+            &initial,
+        ) {
+            Ok(note) => note,
+            Err(err) => {
+                self.message = Some(err);
+                return;
+            }
+        };
+        let width = 320;
+        let height = 220;
+        let node = Node::new(
+            self.next_id(),
+            (at.x - width as f64 / 2.).round() as i64,
+            (at.y - height as f64 / 2.).round() as i64,
+            width,
+            height,
+            NodeKind::File {
+                file: note.file.clone(),
+                subpath: None,
+            },
+        );
+        self.links.insert(note.file.clone(), note.path.clone());
+        self.markdown.insert(note.path.clone(), note.text.clone());
+        self.adopted_notes.insert(note.path.clone(), note.text);
+        let idx = self.add_node_maybe_wired(node, false);
+        self.parse(idx);
+        self.commit(true, false);
+        self.begin_edit(idx, 2, tx);
+        self.message = Some(format!("已新建笔记 {}", note.file));
     }
 }

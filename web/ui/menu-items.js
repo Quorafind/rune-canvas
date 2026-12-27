@@ -220,7 +220,7 @@ export function regionBoxMenuItems({ vault = false, canCreateNote = false }, inv
   ]
 }
 
-// 左上角文档菜单（多级分层结构，Obsidian 下由原生 Menu API 渲染，Web/Morz 下由自绘菜单渲染）。
+// 左上角文档菜单（多级级联结构，桌面端 / Obsidian / Web / Morz 四端同步对齐）。
 export function documentMenuItems({
   isMac = false,
   nested = false,
@@ -230,6 +230,9 @@ export function documentMenuItems({
   canPackage = false,
   hasHistory = false,
   hasGlobalSettings = false,
+  layersOpen = false,
+  minimapVisible = true,
+  mindmapEnabled = false,
   externalViews = [],
 } = {}, invoke) {
   const fmt = title => (isMac ? formatShortcut(title, true) : title)
@@ -241,63 +244,97 @@ export function documentMenuItems({
   })
   const group = (title, icon, submenu) => ({ title: fmt(title), icon, submenu })
 
-  const items = [
+  // 1) 文件 ▸（含 Obsidian 三级「使用其他视图打开 ▸」）
+  const fileItems = [
     item('新建画布 (Ctrl+N)', 'file-plus-2', 'new', { disabled: nested }),
     item('打开画布… (Ctrl+O)', 'folder-open', 'open', { disabled: nested }),
+    null,
     item('保存画布 (Ctrl+S)', 'save', 'save'),
   ]
   if (canReveal) {
-    items.push(item('在文件列表中显示', 'folder-search', 'reveal-file'))
+    fileItems.push(item('在文件列表中显示', 'folder-search', 'reveal-file'))
   }
   if (Array.isArray(externalViews) && externalViews.length) {
-    items.push(group(
-      '使用其他视图打开',
-      'external-link',
-      externalViews.map(v => ({ title: fmt(v.title), icon: v.icon || 'external-link', run: v.run })),
-    ))
+    fileItems.push(
+      null,
+      group(
+        '使用其他视图打开',
+        'external-link',
+        externalViews.map(v => ({ title: fmt(v.title), icon: v.icon || 'external-link', run: v.run })),
+      ),
+    )
   }
 
-  items.push(
+  // 2) 插入 ▸（含三级「嵌入对象 ▸」）
+  const insertItems = [
+    item('新建文本卡片 (T)', 'file-plus-2', 'note'),
+    ...(canCreateNote ? [item('新建 Markdown 笔记…', 'file-plus', 'markdown-note')] : []),
+    item('新建分组 (G)', 'square-dashed', 'group'),
     null,
-    group('插入', 'plus', [
-      item('新建文本卡片', 'file-plus-2', 'note'),
-      ...(canCreateNote ? [item('新建 Markdown 笔记…', 'file-plus', 'markdown-note')] : []),
-      item('新建分组', 'square-dashed', 'group'),
-      null,
-      ...(vault ? [
-        item('引入库内文件…', 'paperclip', 'vault-file'),
-        item('引入 Bases 数据库…', 'database', 'base'),
-      ] : []),
-      item('导入外部附件… (Ctrl+I)', 'image', 'import'),
-      item('添加网页链接… (Ctrl+K)', 'link', 'link'),
-      null,
+    ...(vault ? [
+      item('引入库内文件…', 'paperclip', 'vault-file'),
+      item('引入 Bases 数据库…', 'database', 'base'),
+    ] : []),
+    item('导入外部附件… (Ctrl+I)', 'image', 'import'),
+    item('添加网页链接… (Ctrl+K)', 'link', 'link'),
+    null,
+    group('嵌入对象', 'layers', [
       item('LaTeX 公式', 'sigma', 'formula'),
       item('Mermaid 图表', 'workflow', 'mermaid'),
       item('PDF 页面', 'file-text', 'pdf'),
     ]),
-    group('导出与另存为', 'download', [
-      item('另存为 JSON Canvas (.canvas)', 'file', 'save-canvas', { disabled: nested }),
-      item('另存为 Excalidraw (.excalidraw)', 'file', 'save-excalidraw', { disabled: nested }),
-      item('另存为 Excalidraw MD (.excalidraw.md)', 'file-text', 'save-excalidraw.md', { disabled: nested }),
-      ...(canPackage ? [item('下载含附件的 ZIP (.zip)', 'download', 'package', { disabled: nested })] : []),
-      null,
-      item('导出脑图为 Markdown 大纲', 'git-fork', 'mindmap-export-md'),
+  ]
+
+  // 3) 导出与另存为 ▸
+  const exportItems = [
+    item('另存为 JSON Canvas (.canvas)', 'file', 'save-canvas', { disabled: nested }),
+    item('另存为 Excalidraw (.excalidraw)', 'file', 'save-excalidraw', { disabled: nested }),
+    item('另存为 Excalidraw MD (.excalidraw.md)', 'file-text', 'save-excalidraw.md', { disabled: nested }),
+    ...(canPackage ? [item('下载含附件的 ZIP (.zip)', 'download', 'package', { disabled: nested })] : []),
+    null,
+    item('导出脑图为 Markdown 大纲', 'git-fork', 'mindmap-export-md'),
+  ]
+
+  // 4) 视图与面板 ▸（含三级「脑图模式 ▸」）
+  const viewItems = [
+    item('适合窗口 (F)', 'maximize', 'fit'),
+    item('回到 100% (0)', 'maximize', 'one'),
+    null,
+    item(minimapVisible ? '收起小地图' : '显示小地图', 'minimap', 'minimap'),
+    item(layersOpen ? '收起图层面板 (Alt+L)' : '打开图层面板 (Alt+L)', 'layers', 'layers'),
+    item('反向链接与关联卡片 (Alt+B)', 'link', 'backlinks'),
+    ...(hasHistory ? [item('版本历史记录', 'history', 'history')] : []),
+    null,
+    group('脑图模式', 'git-fork', [
+      item(mindmapEnabled ? '关闭脑图模式 (Alt+M)' : '开启脑图模式 (Alt+M)', 'git-fork', 'mindmap-toggle'),
+      item('一键整理脑图布局', 'workflow', 'mindmap-layout'),
+      item('导出脑图为 Markdown 大纲', 'file-text', 'mindmap-export-md'),
     ]),
-    group('画布工具', 'layers', [
-      item('画布内搜索 (Ctrl+F)', 'scan', 'search'),
-      item('按双链自动连线', 'link', 'auto-link'),
-      item('反向链接与关联卡片 (Alt+B)', 'link', 'backlinks'),
-      item('图层与分层面板 (Alt+L)', 'layers', 'layers'),
-      ...(hasHistory ? [item('版本历史记录', 'history', 'history')] : []),
-      null,
+  ]
+
+  // 5) 画布工具 ▸（含三级「卡片批处理 ▸」）
+  const toolItems = [
+    item('画布内搜索 (Ctrl+F)', 'scan', 'search'),
+    item('按双链自动连线', 'link', 'auto-link'),
+    item('优化布局（避障与重排连线）', 'sparkles', 'arrange-optimize'),
+    null,
+    group('卡片批处理', 'list-checks', [
       item('折叠全部卡片', 'list-checks', 'card-fold-all'),
       item('展开全部卡片', 'list-checks', 'card-expand-all'),
+      null,
+      item('全部选择 (Ctrl+A)', 'scan', 'select-all'),
     ]),
+  ]
+
+  return [
+    group('文件', 'file', fileItems),
+    group('插入', 'plus', insertItems),
+    group('导出与另存为', 'download', exportItems),
+    group('视图与面板', 'eye', viewItems),
+    group('画布工具', 'layers', toolItems),
     null,
     item('画板快捷设置', 'settings', 'settings'),
     ...(hasGlobalSettings ? [item('全局插件设置…', 'sliders-horizontal', 'global-settings')] : []),
     item('操作指南 (?)', 'help-circle', 'help'),
-  )
-
-  return items
+  ]
 }
