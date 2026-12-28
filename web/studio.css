@@ -728,3 +728,35 @@
   font-family:var(--font-monospace,Consolas,monospace);
   font-size:12px;line-height:1.5;resize:vertical;
 }
+.rc-studio .rc-ui-restore {
+  position:absolute;right:18px;bottom:18px;z-index:20;
+  width:auto;height:32px;padding:0 11px;gap:6px;border-radius:999px;
+  font-size:12px;font-weight:560;color:var(--rc-ink);
+  opacity:.24;transition:opacity .18s ease,transform .18s ease,box-shadow .18s ease;
+}
+.rc-studio .rc-ui-restore[hidden] {display:none}
+.rc-studio .rc-ui-restore:hover,
+.rc-studio .rc-ui-restore:focus-visible {opacity:1;transform:translateY(-1px)}
+.rc-studio .rc-ui-restore svg {width:16px;height:16px;flex:none}
+.rc-studio.rc-studio.rc-ui-hidden .rc-document,
+.rc-studio.rc-studio.rc-ui-hidden .rc-mode-switch,
+.rc-studio.rc-studio.rc-ui-hidden .rc-mm-bar,
+.rc-studio.rc-studio.rc-ui-hidden .rc-brush-banner,
+.rc-studio.rc-studio.rc-ui-hidden .rc-admin,
+.rc-studio.rc-studio.rc-ui-hidden .rc-history-island,
+.rc-studio.rc-studio.rc-ui-hidden .rc-tools,
+.rc-studio.rc-studio.rc-ui-hidden .rc-zoom,
+.rc-studio.rc-studio.rc-ui-hidden .rc-count,
+.rc-studio.rc-studio.rc-ui-hidden .rc-minimap,
+.rc-studio.rc-studio.rc-ui-hidden .rc-choice,
+.rc-studio.rc-studio.rc-ui-hidden .rc-colors,
+.rc-studio.rc-studio.rc-ui-hidden .rc-shapes,
+.rc-studio.rc-studio.rc-ui-hidden .rc-connectors,
+.rc-studio.rc-studio.rc-ui-hidden .rc-brush-pop,
+.rc-studio.rc-studio.rc-ui-hidden .rc-csm-pop,
+.rc-studio.rc-studio.rc-ui-hidden .rc-arrange,
+.rc-studio.rc-studio.rc-ui-hidden .rc-layers,
+.rc-studio.rc-studio.rc-ui-hidden .rc-backlinks,
+.rc-studio.rc-studio.rc-ui-hidden .rc-search-panel {
+  display:none;
+}

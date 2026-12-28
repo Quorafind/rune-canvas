@@ -627,7 +627,7 @@ impl State {
         self.reset_indices();
     }
 
-    pub fn wheel_zoom(&mut self, at: Point, factor: f64) {
+    pub fn wheel_zoom_with_immediate(&mut self, at: Point, factor: f64, immediate: bool) {
         if !factor.is_finite()
             || factor <= 0.
             || self.dragging()
@@ -636,11 +636,8 @@ impl State {
         {
             return;
         }
-        // 以弹簧的最终倍率判断阈值，防止同一帧收到多次滚轮输入时丢掉最后一次意图。
-        let mut projected = self.camera.clone();
-        projected.zoom_at(at, factor);
-        projected.tick(2.);
-        let target = projected.zoom();
+        // 以目标倍率判断进出子画布阈值，防止同一帧收到多次滚轮输入时丢掉最后一次意图。
+        let target = (self.camera.target_zoom() * factor).clamp(Camera::MIN_ZOOM, Camera::MAX_ZOOM);
         if factor > 1.
             && let Some(i) = self
                 .scene
@@ -680,7 +677,7 @@ impl State {
                     last_time: now,
                     hint: cover >= PORTAL_HINT_COVER && gain >= PORTAL_HINT_GAIN,
                 });
-                self.zoom(at, factor);
+                self.zoom_with_immediate(at, factor, immediate);
                 return;
             }
         }
@@ -692,7 +689,7 @@ impl State {
             self.leave_nested();
             return;
         }
-        self.zoom(at, factor);
+        self.zoom_with_immediate(at, factor, immediate);
     }
 
     /// 按住 Ctrl/Cmd+Alt 悬停子画布卡片或笔迹时更新高亮投影矩形与状态，拖动中修饰键变更也同步更新移入预览。

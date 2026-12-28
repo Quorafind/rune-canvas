@@ -21,6 +21,10 @@ struct MindmapOp {
     #[serde(default)]
     node_id: Option<String>,
     #[serde(default)]
+    node_ids: Vec<String>,
+    #[serde(default)]
+    reparented: bool,
+    #[serde(default)]
     side: Option<String>,
     #[serde(default)]
     direction: Option<String>,
@@ -572,6 +576,16 @@ impl KitSession {
                 let token = self.stage_next(next);
                 to_json(&json!({ "token": token, "delta": delta }))
             }
+            "sync-drag" => {
+                match mindmap::sync_after_drag(canvas, &req.node_ids, cfg, req.reparented) {
+                    Some(next) => {
+                        let delta = diff_canvas(canvas, &next);
+                        let token = self.stage_next(next);
+                        to_json(&json!({ "changed": true, "token": token, "delta": delta }))
+                    }
+                    None => to_json(&json!({ "changed": false })),
+                }
+            }
             other => Err(format!("未知的脑图操作: {other}")),
         }
     }
@@ -932,6 +946,10 @@ pub fn kit_mindmap_op(canvas_input: &str, request_json: &str) -> Result<String, 
             mindmap::layout_all(&mut next, next_cfg, false);
             to_json(&json!({ "canvas": next }))
         }
+        "sync-drag" => match mindmap::sync_after_drag(&canvas, &req.node_ids, cfg, req.reparented) {
+            Some(next) => to_json(&json!({ "canvas": next, "changed": true })),
+            None => to_json(&json!({ "canvas": canvas, "changed": false })),
+        },
         other => Err(format!("未知的脑图操作: {other}")),
     }
 }

@@ -2,7 +2,7 @@
 import { DEFAULT_CSM_EDGE_CONFIG, edgeAttrValue } from '../edge-style-menu.js'
 import { formatShortcut } from '../input/modifiers.js'
 
-export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,selectedNodes=0,selectedInk=0,selectedInkGroup=false,canGroupInk=false,hasHidden=false,layersOpen=false,groupFolded=false,groups,deleteGroupContents=true,canPaste,canEdit,vault,canCreateNote=false,canConvertToNote=false,canReveal,canReference,readOnly=false,mindmap,dynamicCard=null,aiActions=null,isMac=false},invoke) {
+export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,selectedNodes=0,selectedInk=0,selectedInkGroup=false,canGroupInk=false,hasHidden=false,layersOpen=false,uiHidden=false,groupFolded=false,groups,deleteGroupContents=true,canPaste,canEdit,vault,canCreateNote=false,canConvertToNote=false,canReveal,canReference,readOnly=false,mindmap,dynamicCard=null,aiActions=null,isMac=false},invoke) {
   const fmt=title=>isMac?formatShortcut(title,true):title
   const item=(title,icon,key,flags={})=>({title:fmt(title),icon,run:()=>invoke(key,flags.value),...flags})
   const group=(title,icon,submenu)=>({title:fmt(title),icon,submenu})
@@ -64,6 +64,7 @@ export function canvasMenuItems({edge,edgeStyle,edgeMenuConfig,target,count,sele
       item('导出脑图为 Markdown 大纲','file-text','mindmap-export-md'),
     ]),
     group('画布工具','layers',[
+      item(uiHidden?'显示画布界面 (Ctrl+\\)':'隐藏画布界面 (Ctrl+\\)',uiHidden?'eye':'eye-off','toggle-ui'),
       item(layersOpen?'收起图层面板 (Alt+L)':'打开图层与分层面板 (Alt+L)','layers','layers'),
       ...(hasHidden?[item('显示全部隐藏图层','eye','show-all-hidden')]:[]),
       null,
@@ -233,6 +234,7 @@ export function documentMenuItems({
   layersOpen = false,
   minimapVisible = true,
   mindmapEnabled = false,
+  uiHidden = false,
   externalViews = [],
 } = {}, invoke) {
   const fmt = title => (isMac ? formatShortcut(title, true) : title)
@@ -299,6 +301,7 @@ export function documentMenuItems({
   const viewItems = [
     item('适合窗口 (F)', 'maximize', 'fit'),
     item('回到 100% (0)', 'maximize', 'one'),
+    item(uiHidden ? '显示画布界面 (Ctrl+\\)' : '隐藏画布界面 (Ctrl+\\)', uiHidden ? 'eye' : 'eye-off', 'toggle-ui'),
     null,
     item(minimapVisible ? '收起小地图' : '显示小地图', 'minimap', 'minimap'),
     item(layersOpen ? '收起图层面板 (Alt+L)' : '打开图层面板 (Alt+L)', 'layers', 'layers'),

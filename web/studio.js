@@ -5,7 +5,7 @@ import { layersPanel, nodeTitle } from './ui/layers-panel.js'
 import { backlinksPanel, buildInternalLinks } from './ui/backlinks-panel.js'
 import { delayCall, stopDelay } from './timers.js'
 import { normalizeHost } from './host/contract.js'
-import { detectMac } from './input/modifiers.js'
+import { detectMac, formatShortcut } from './input/modifiers.js'
 import { canTriggerShortcut, resolveCanvasKeydown } from './input/keymap.js'
 import { createStudioState } from './studio/state.js'
 import { createFoldsController } from './studio/folds.js'
@@ -33,7 +33,8 @@ import {
   MINDMAP_DIRECTIONS, collectSubtreeIds, createChildNode,
   createFloatingNode, createSiblingNode, deleteMindmapNode, exportMindmapToMarkdown,
   findRootId, hasMindmapParent, layoutAllMindmaps, layoutMindmapTree, navigateMindmap,
-  normalizeMindmap, reorderSibling, splitMarkdownToMindmap, toggleNodeCollapse,
+  normalizeMindmap, reorderSibling, splitMarkdownToMindmap, syncMindmapAfterDrag,
+  toggleNodeCollapse,
 } from './mindmap.js'
 
 const clone = value => structuredClone(value)
@@ -71,7 +72,7 @@ export function mount(root,rawHost,core,navigation={}) {
   let layoutRequest=0,historyRequest=0,defaults=normalizePreferences(host.preferences),overrides={}
   let restored=false,composing=false
   let saveError=null,activeSavePromise=null,assetVersion=0
-  let closeQuickLink=null,autoResizeTimer=null,connKey='',pendingLink=null,importWire=null,pendingRegionBox=null,importRegion=null
+  let closeQuickLink=null,quickSettingsModal=null,autoResizeTimer=null,connKey='',pendingLink=null,importWire=null,pendingRegionBox=null,importRegion=null
   const {depth=0,ancestors=[],leave,inline=false,preview=false}=navigation
   let expanded=null,returnScale=0,enteredAt=0,assetDirty=false,previewMode=Boolean(preview),nestedZoomSession=null
   if(inline)root.classList.add('rc-inline-view')
@@ -96,6 +97,20 @@ export function mount(root,rawHost,core,navigation={}) {
     return cfg
   }
   currentEdgeMenuConfig()
+  function closeQuickSettingsModal() {
+    const handle = quickSettingsModal
+    if (!handle) return
+    quickSettingsModal = null
+    ui.setSettingsOpen?.(false)
+    handle.close?.()
+  }
+  function syncQuickSettingsModal() {
+    if (!quickSettingsModal) return
+    quickSettingsModal.update?.(s.preferences, {
+      themeId: s.themeId,
+      boardTheme: typeof s.board?.runeTheme === 'string' ? s.board.runeTheme : null,
+    })
+  }
   function updatePreferences(values){
     const previous=s.preferences
     defaults=normalizePreferences(values)
@@ -104,6 +119,7 @@ export function mount(root,rawHost,core,navigation={}) {
     const themeChanged=syncTheme()
     view.updateChildren(s.preferences)
     host.onPreferencesChange?.({...s.preferences},previous)
+    syncQuickSettingsModal()
     if(themeChanged)view.refreshTheme()
     else repaint()
   }
@@ -131,7 +147,7 @@ export function mount(root,rawHost,core,navigation={}) {
       },
       activate(card){
         if(s.locked||expanded||s.gesture||recorder||s.saving||inline)return false
-        ui.toggle('');view.blur();s.camera.stop();expanded=card;host.onNestedChange?.(true);return true
+        closeQuickSettingsModal();ui.toggle('');view.blur();s.camera.stop();expanded=card;host.onNestedChange?.(true);return true
       },
       deactivate(card){
         if(expanded!==card)return
@@ -444,6 +460,7 @@ export function mount(root,rawHost,core,navigation={}) {
     })
   }
   const ui=chrome(root,action,Boolean(host.pin),typeof host.package==='function',{
+    external:typeof host.openQuickSettings==='function',
     global:host.openSettings,
     nested:Boolean(leave||host.nested),
     change(patch){
@@ -456,6 +473,49 @@ export function mount(root,rawHost,core,navigation={}) {
   }, historyHooks, Boolean(host.revealFile), [searchUi.element, layersUi.element, backlinksUi.element],
     typeof host.startDrag === 'function' ? ev => host.startDrag(ev, selectedNodes()) : null,
     Boolean(host.ai))
+  function toggleHostQuickSettings(){
+    if(typeof host.openQuickSettings!=='function')return false
+    if(quickSettingsModal){
+      closeQuickSettingsModal()
+      return true
+    }
+    hideMenu()
+    ui.toggle('')
+    view.blur()
+    let handle=null
+    const session={
+      preferences:{...s.preferences},
+      themeMeta:{
+        themeId:s.themeId,
+        boardTheme:typeof s.board?.runeTheme==='string'?s.board.runeTheme:null,
+      },
+      nested:Boolean(leave||host.nested),
+      isDark:()=>Boolean(s.dark),
+      change(patch){
+        const values=normalizePreferences({...s.preferences,...patch})
+        for(const key of Object.keys(patch))if(Object.hasOwn(defaults,key))overrides[key]=values[key]
+        updatePreferences(defaults)
+      },
+      boardTheme(nextTheme){ void action('board-theme', nextTheme) },
+      reset(){
+        ui.resetArrangementPreferences?.()
+        overrides={}
+        updatePreferences(defaults)
+      },
+      openGlobalSettings:typeof host.openSettings==='function'?()=>{ host.openSettings() }:null,
+      onClose(){
+        if(quickSettingsModal===handle)quickSettingsModal=null
+        ui.setSettingsOpen?.(false)
+        if(!signal.aborted&&!s.locked)view.stage.focus?.({preventScroll:true})
+      },
+    }
+    handle=host.openQuickSettings(session)
+    if(handle){
+      quickSettingsModal=handle
+      ui.setSettingsOpen?.(true)
+    }
+    return Boolean(handle)
+  }
   async function refreshHistory(showLoading=false){
     if(!host.history||!ui.history||signal.aborted)return
     const req=++historyRequest, token=docGeneration
@@ -631,8 +691,13 @@ export function mount(root,rawHost,core,navigation={}) {
     if (isTextBoxShape(node)) return true
     return !isShape(node) && (node.type === 'text' || (markdown(node) && !node.subpath && !host.readOnly))
   }
+  function syncMindmapDrag(memberIds, opts) {
+    const cfg = mindmapConfig()
+    const next = syncMindmapAfterDrag(core, s.board, memberIds, cfg, opts)
+    if (next && next !== s.board) s.board = next
+  }
   let docMenuOpen = false
-  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,brushSelection,toggleMindmapCollapse,mindmapEnabled:()=>mindmapConfig().enabled,subtreeIds,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,dropRegionBox,touchFeedback,touchUndo,touchRedo,canSingleClickEdit,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
+  const gestures=installGestures(s,view,{clear,hideMenu,fold,toggleCardFold,brushTarget,brushSelection,toggleMindmapCollapse,mindmapEnabled:()=>mindmapConfig().enabled,mindmapDirection:()=>mindmapConfig().direction,syncMindmapDrag,subtreeIds,probeNestedCard,probeNestedDrop,completeExtract,completeInject,dropWire,dropRegionBox,touchFeedback,touchUndo,touchRedo,canSingleClickEdit,edit,addNote,repaint,commit,makeShape,makePolyline,getShapePoints,applyShapePoints,members,context,nestedWheel},signal)
   if(leave&&!inline){
     const back=append(root,'rc-sub-back','← 返回上一级  ·  第 '+depth+' 层','button')
     back.dataset.interactive=''
@@ -767,6 +832,7 @@ export function mount(root,rawHost,core,navigation={}) {
       canHideSelection:Boolean(!edge&&(s.selected.size>0||s.selectedInk.size>0)),
       layersOpen:layersUi.isOpen(),
       backlinksOpen:backlinksUi.isOpen(),
+      uiHidden:Boolean(s.uiHidden),
       hiddenCount:countOwnHidden(),
       canEdit:!!edge||s.selected.size===1&&target&&!isDrawing(target)&&(target.type!=='file'||markdown(target)||isBase(target)||isCanvas(target)),
       canFoldCard:selectedNodes().some(n=>n.type!=='group'&&!isShape(n)&&!isDrawing(n)),
@@ -788,6 +854,7 @@ export function mount(root,rawHost,core,navigation={}) {
       palette:s.palette,
       getStrokeBounds:st=>view.ink.bounds(st),
     })
+    syncQuickSettingsModal()
   }
   function repaint(all=true) {
     full ||= all
@@ -1792,6 +1859,7 @@ export function mount(root,rawHost,core,navigation={}) {
     if(s.title!==title||s.format!==format){overrides={};s.preferences={...defaults}}
     restored=unsaved;composing=false;assetDirty=false;saveError=null
     stopDelay(doc,autoResizeTimer);closeQuickLink?.();closeQuickLink=null
+    closeQuickSettingsModal()
     searchUi.close();s.searchHits.clear();s.searchCurrent=null;s.colorBrush=false;s.connected=null;connKey=''
     backlinksUi.setOpen(false);backlinksSig=''
     stopDelay(doc,backlinksTimer);backlinksTimer=null
@@ -1966,6 +2034,29 @@ export function mount(root,rawHost,core,navigation={}) {
       return
     }
     try{
+      if(name==='toggle-ui'){
+        s.uiHidden=!s.uiHidden
+        if(s.uiHidden){
+          hideMenu()
+          ui.toggle('')
+          searchUi.close()
+          layersUi.setOpen(false)
+          backlinksUi.setOpen(false)
+          hideContextMenu()
+          ui.notice(`已隐藏界面（按 ${formatShortcut('Ctrl+\\',isMac)} 或点击右下角按钮恢复）`)
+        }else{
+          ui.notice('已恢复显示界面')
+        }
+        chromeUpdate()
+        repaint(false)
+        return
+      }
+      if(s.uiHidden&&(
+        ['layers','backlinks','search','menu','help','palette','shapes','connectors','brushes','settings','history'].includes(name)||
+        (name==='arrange'&&!value?.mode)
+      )){
+        s.uiHidden=false
+      }
       if(name==='save-status'){
         if(saveError)await showSaveErrorDialog()
         else if(dirty||view.hasDirtyNested?.())await saveAll()
@@ -2086,6 +2177,7 @@ export function mount(root,rawHost,core,navigation={}) {
           layersOpen:layersUi.isOpen(),
           minimapVisible:s.preferences?.minimapVisible!==false,
           mindmapEnabled:Boolean(mindmapConfig().enabled),
+          uiHidden:Boolean(s.uiHidden),
           externalViews,
         },(key,val)=>{
           if(generation===docGeneration&&!signal.aborted)return action(key,val)
@@ -2101,6 +2193,10 @@ export function mount(root,rawHost,core,navigation={}) {
       if(name==='global-settings'){
         ui.toggle('')
         host.openSettings?.()
+        return
+      }
+      if(name==='settings'&&typeof host.openQuickSettings==='function'){
+        toggleHostQuickSettings()
         return
       }
       if(['help','palette','shapes','connectors','brushes','settings','history'].includes(name)||name==='arrange'&&!value?.mode) {ui.toggle(name);return}
@@ -2410,14 +2506,15 @@ export function mount(root,rawHost,core,navigation={}) {
         }
         case 'mindmap-layout':{
           const cfg=mindmapConfig()
+          const preserveSides=cfg.direction==='BI'
           const target=selectedNodes()[0]
           const prev=s.board
           let next
           if(target&&target.type!=='group'){
             const rootId=findRootId(core,s.board,target.id)
-            next=rootId?layoutMindmapTree(core,s.board,rootId,cfg,{preserveSides:false}):s.board
+            next=rootId?layoutMindmapTree(core,s.board,rootId,cfg,{preserveSides}):s.board
           }else{
-            next=layoutAllMindmaps(core,s.board,cfg,{preserveSides:false})
+            next=layoutAllMindmaps(core,s.board,cfg,{preserveSides})
           }
           if(next!==prev){s.board=next;commit(prev);ui.notice('已按当前方向重新整理脑图布局')}
           else ui.notice('脑图布局已是最新状态')
@@ -2883,6 +2980,7 @@ export function mount(root,rawHost,core,navigation={}) {
     host.ai?.cancel?.()
     stopDelay(doc,autoResizeTimer)
     closeQuickLink?.();closeQuickLink=null
+    closeQuickSettingsModal()
     hideContextMenu()
     lifetime.abort();observer.disconnect()
     if(frame!==null)win.cancelAnimationFrame(frame)

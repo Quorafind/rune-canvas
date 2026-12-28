@@ -1373,6 +1373,7 @@ class MorzPluginRuntime {
       ["history", "View Canvas History", "查看画布历史记录"],
       ["layers", "Toggle Layers Panel", "切换图层与分层面板"],
       ["backlinks", "Toggle Backlinks & Links Panel", "切换反向链接与关联卡片面板"],
+      ["toggle-ui", "Toggle Canvas UI", "隐藏或显示画布界面"],
       ["show-all-hidden", "Show All Hidden Elements", "显示全部隐藏元素"],
       ["settings", "Open Canvas Quick Settings", "打开画板快捷设置"],
       ["mindmap-toggle", "Toggle MindMap Mode", "切换脑图模式"],

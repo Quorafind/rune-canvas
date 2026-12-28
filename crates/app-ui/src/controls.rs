@@ -1703,6 +1703,21 @@ fn build_doc_menu_tree(s: &State) -> Vec<DocMenuNode> {
                 DocMenuNode::leaf("menu-fit", "适合窗口", &icons::FIT, "F", Action::Fit),
                 DocMenuNode::leaf("menu-reset-zoom", "回到 100%", &icons::FIT, "0", Action::ResetZoom),
                 DocMenuNode::leaf(
+                    "menu-toggle-ui",
+                    if s.ui_hidden {
+                        "显示画布界面"
+                    } else {
+                        "隐藏画布界面"
+                    },
+                    if s.ui_hidden {
+                        &icons::EYE
+                    } else {
+                        &icons::EYE_OFF
+                    },
+                    "Ctrl+\\",
+                    Action::ToggleUi,
+                ),
+                DocMenuNode::leaf(
                     "menu-minimap",
                     if s.minimap_visible {
                         "收起小地图"
@@ -2231,7 +2246,7 @@ fn help(w: f32, h: f32, ui: Layout) -> El {
         .key("instructions")
         .role("dialog")
         .label("画布操作")
-        .absolute((w - 486.) * 0.5, (h - 466.) * 0.5)
+        .absolute((w - 486.) * 0.5, (h - 490.) * 0.5)
         .w(486.)
         .padding(19.)
         .gap(8.)
@@ -2260,6 +2275,7 @@ fn help(w: f32, h: f32, ui: Layout) -> El {
         ("打开画布或添加媒体", "拖入文件 / Ctrl+O / Ctrl+I"),
         ("移动画布", "空格拖动 / 中键 / 右键"),
         ("滚动与缩放", "滚轮纵移 · Shift+滚轮横移 · Ctrl+滚轮或捏合缩放 / 0 / F"),
+        ("隐藏 / 显示界面", "Ctrl+\\（无干扰专注模式，角落按钮可恢复）"),
         ("框选 / 临时反转 / 多选", "拖动空白 / 途中 Alt / Shift 或 Ctrl 点选"),
         ("正交移动 / 原地拖动复制", "Shift+拖动 / Alt+拖动（+Shift 正交）"),
         ("拖动自动连线 / 断开连线", "Ctrl+拖动连附近 / Ctrl+Shift+拖动断连"),
@@ -2487,10 +2503,45 @@ fn mindmap_bar(s: &State, w: f32, ui: Layout) -> Option<El> {
     Some(bar.absolute(((w - est_w) * 0.5).max(ui.margin), y))
 }
 
+fn ui_restore_button(w: f32, h: f32, ui: Layout) -> El {
+    let btn_w = 96.0_f32;
+    let btn_h = 32.0_f32;
+    row()
+        .key("ui-restore")
+        .role("button")
+        .label("显示界面  Ctrl+\\")
+        .help("显示画布界面  ·  Ctrl+\\")
+        .focusable(true)
+        .absolute(w - ui.margin - btn_w, h - ui.margin - btn_h)
+        .size(btn_w, btn_h)
+        .px(10.)
+        .gap(5.)
+        .items_center()
+        .center()
+        .radius(16.)
+        .fill(Color::WHITE.alpha(0.32))
+        .hover(Color::WHITE)
+        .border(1., outline().alpha(0.45))
+        .shadow(2., 10., ink().alpha(0.08))
+        .cursor(Cursor::Pointer)
+        .press_scale(0.95)
+        .on_press(|s: &mut State, tx: &mut Tx| s.act(Action::ToggleUi, tx))
+        .child(icon(&icons::EYE, 15.).color(ink().alpha(0.65)))
+        .child(
+            text("显示界面")
+                .font(TextStyle::new(12., 540.))
+                .color(ink().alpha(0.65)),
+        )
+}
+
 pub fn mount(mut root: El, s: &State, (w, h): (f32, f32)) -> El {
     let ui = Layout::new(w);
-    root = root.child(identity(s, w, ui));
-    if s.ready {
+    if !s.ui_hidden {
+        root = root.child(identity(s, w, ui));
+    }
+    if s.ready && s.ui_hidden {
+        root = root.child(ui_restore_button(w, h, ui));
+    } else if s.ready {
         root = root
             .child(mode_switch(s, w, ui))
             .child(actions(s, w, ui))

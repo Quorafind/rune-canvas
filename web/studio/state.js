@@ -59,6 +59,7 @@ export function createStudioState(root, host) {
     saving: false,
     locked: false,
     pinned: false,
+    uiHidden: false,
     get nodes() { return this.board.nodes || [] },
     get edges() { return this.board.edges || [] },
     get strokes() { return this.board.runeInk || [] },

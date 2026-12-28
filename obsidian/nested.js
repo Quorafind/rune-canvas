@@ -98,6 +98,7 @@ export function nestedHost(view, parentHost, document = view.document, ancestry 
       notice: parentHost.notice,
       contextMenu: parentHost.contextMenu,
       openSettings: parentHost.openSettings,
+      openQuickSettings: parentHost.openQuickSettings,
       resolveSaveConflict: parentHost.resolveSaveConflict,
       // 不继承父编辑器的 onChange、自动保存、文档切换或写入函数。
       open: async () => mainOnly(),

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 pub use canvas_kit::mindmap::{
     Config, Direction, Forest, create_child, create_floating, create_sibling, delete_node,
     has_children, has_parent, layout_all, layout_tree, navigate, reorder_sibling,
-    split_markdown_headings, toggle_collapse,
+    split_markdown_headings, sync_after_drag, toggle_collapse,
 };
 use canvas_schema::{Canvas, NodeKind, Side};
 use rune::Tx;
@@ -172,15 +172,16 @@ impl State {
         }
         self.finish_edit();
         let cfg = self.mindmap_config();
+        let preserve_sides = cfg.direction == Direction::Bi;
         let mut next = self.scene.canvas.clone();
         let changed = if let Some(idx) = self.scene.selected_indices().next()
             && !matches!(next.nodes()[idx].kind, NodeKind::Group { .. })
         {
             let forest = Forest::build(&next);
             let root = forest.root_of(&next, idx);
-            layout_tree(&mut next, root, cfg, false, None)
+            layout_tree(&mut next, root, cfg, preserve_sides, None)
         } else {
-            layout_all(&mut next, cfg, false)
+            layout_all(&mut next, cfg, preserve_sides)
         };
         if changed {
             let selected: Vec<String> = self
@@ -847,5 +848,120 @@ mod tests {
         rt.frame(1. / 60.);
         assert!(!rt.state.scene.mindmap_collapsed(0));
         assert!(!rt.state.scene.hidden(1));
+    }
+
+    #[test]
+    fn bi_mindmap_drag_switches_sides_with_single_step_undo_and_ctrl_reparent() {
+        let mut state = State::open(crate::state::DEMO.into());
+        state.ready = true;
+        state.auto_fit = false;
+        state.mindmap = Config {
+            enabled: true,
+            direction: Direction::Bi,
+            auto_layout: true,
+            ..Config::default()
+        };
+        let mut canvas = Canvas {
+            nodes: Some(vec![
+                Node::new("root", 420, 320, 200, 80, NodeKind::Text { text: "中心".into() }),
+                Node::new("c1", 720, 320, 180, 72, NodeKind::Text { text: "右分支".into() }),
+                Node::new("g1", 980, 320, 160, 64, NodeKind::Text { text: "孙节点".into() }),
+            ]),
+            edges: Some(vec![
+                {
+                    let mut e = Edge::new("e1", "root", "c1");
+                    e.from_side = Some(Side::Right);
+                    e.to_side = Some(Side::Left);
+                    e
+                },
+                {
+                    let mut e = Edge::new("e2", "c1", "g1");
+                    e.from_side = Some(Side::Right);
+                    e.to_side = Some(Side::Left);
+                    e
+                },
+            ]),
+            extra: Default::default(),
+        };
+        state.mindmap.write_to_canvas(&mut canvas);
+        state.scene = scene::Scene::new(canvas);
+        state.camera = animation::Camera::new(animation::Point::ZERO, 1.0);
+
+        let mut rt = Runtime::new(state, crate::view, (1280., 800.), Env::new(false, 1.0));
+        rt.frame(1. / 60.);
+
+        // 1) 直接拖动右侧一级节点 c1 跨过根节点中心到左侧
+        let c1_rect = rt.state.screen_rect(1);
+        let sx = (c1_rect.x + c1_rect.width * 0.5) as f32;
+        let sy = (c1_rect.y + c1_rect.height * 0.5) as f32;
+        let dx = 180.0_f32;
+        rt.pointer_down(sx, sy);
+        rt.pointer_move(dx, sy);
+        rt.frame(1. / 60.);
+        let flip = rt
+            .state
+            .drag_link
+            .mindmap_flip
+            .as_ref()
+            .expect("拖动跨过双向脑图根中心时应实时生成翻边预览");
+        assert_eq!(flip.from_side, animation::Side::Left);
+
+        rt.pointer_up(dx, sy);
+        rt.frame(1. / 60.);
+        let e1 = rt.state.scene.canvas.edges().iter().find(|e| e.id == "e1").unwrap();
+        let e2 = rt.state.scene.canvas.edges().iter().find(|e| e.id == "e2").unwrap();
+        assert_eq!(e1.from_side, Some(Side::Left));
+        assert_eq!(e1.to_side, Some(Side::Right));
+        assert_eq!(e2.from_side, Some(Side::Left));
+        assert_eq!(e2.to_side, Some(Side::Right));
+
+        // 2) 一键整理后保留左侧归属，不弹回右侧
+        rt.state.mindmap_layout();
+        let e1_laid = rt.state.scene.canvas.edges().iter().find(|e| e.id == "e1").unwrap();
+        assert_eq!(e1_laid.from_side, Some(Side::Left));
+
+        // 3) Ctrl+拖动同一分支到根节点右侧，验证支持同根换侧改接
+        let c1_left = rt.state.screen_rect(1);
+        let lx = (c1_left.x + c1_left.width * 0.5) as f32;
+        let ly = (c1_left.y + c1_left.height * 0.5) as f32;
+        let root_r = rt.state.screen_rect(0);
+        let rx = (root_r.x + root_r.width + 80.) as f32;
+        rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::CMD));
+        rt.pointer_down(lx, ly);
+        rt.pointer_move(rx, ly);
+        rt.frame(1. / 60.);
+        let al = rt
+            .state
+            .drag_link
+            .auto_link
+            .as_ref()
+            .expect("Ctrl 拖动到根节点另一侧应允许同根换侧改接");
+        assert!(al.switch_side);
+        assert_eq!(al.from_side, animation::Side::Right);
+        rt.pointer_up(rx, ly);
+        rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::NONE));
+        rt.frame(1. / 60.);
+        let new_parent_edge = rt
+            .state
+            .scene
+            .canvas
+            .edges()
+            .iter()
+            .find(|e| e.from_node == "root" && e.to_node == "c1")
+            .unwrap();
+        assert_eq!(new_parent_edge.from_side, Some(Side::Right));
+
+        // 4) 单步撤销一次即从右侧退回左侧
+        rt.update(|s, tx| s.act(crate::state::Action::Undo, tx));
+        rt.frame(1. / 60.);
+        let undone_edge = rt
+            .state
+            .scene
+            .canvas
+            .edges()
+            .iter()
+            .find(|e| e.from_node == "root" && e.to_node == "c1")
+            .unwrap();
+        assert_eq!(undone_edge.from_side, Some(Side::Left));
     }
 }

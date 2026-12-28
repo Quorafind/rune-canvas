@@ -87,6 +87,7 @@ pub enum Action {
     AutoLink,
     ColorBrush,
     ToggleLayers,
+    ToggleUi,
     ShowAllHidden,
     FoldGroup,
     HideSelection,
@@ -423,11 +424,51 @@ impl State {
         out
     }
 
+    fn horizontal_anim_side(parent: animation::Rect, child: animation::Rect) -> animation::Side {
+        if child.center().x < parent.center().x {
+            animation::Side::Left
+        } else {
+            animation::Side::Right
+        }
+    }
+
+    fn opposite_anim_side(side: animation::Side) -> animation::Side {
+        match side {
+            animation::Side::Left => animation::Side::Right,
+            animation::Side::Right => animation::Side::Left,
+            animation::Side::Top => animation::Side::Bottom,
+            animation::Side::Bottom => animation::Side::Top,
+        }
+    }
+
+    fn inherited_bi_anim_side(
+        forest: &crate::mindmap::Forest,
+        canvas: &canvas_schema::Canvas,
+        mut idx: usize,
+    ) -> Option<animation::Side> {
+        let mut seen = std::collections::HashSet::from([idx]);
+        while let Some((p, pei)) = forest.parent_node(canvas, idx) {
+            if let Some(side) = canvas.edges().get(pei).and_then(|e| e.from_side) {
+                match side {
+                    canvas_schema::Side::Left => return Some(animation::Side::Left),
+                    canvas_schema::Side::Right => return Some(animation::Side::Right),
+                    _ => {}
+                }
+            }
+            if !seen.insert(p) {
+                break;
+            }
+            idx = p;
+        }
+        None
+    }
+
     /// 拖动节点期间实时计算：
     /// - 脑图模式下默认携带子树（仅 Ctrl+Alt 单移父节点不带子树）；
     /// - Alt（无 Ctrl）原地拖拽复制（可叠加 Shift 正交复制）；
-    /// - Ctrl/Cmd 靠近自动连线（脑图模式改接父节点）；
-    /// - Ctrl/Cmd+Shift 断开既有连线（脑图模式脱离父节点）。
+    /// - Ctrl/Cmd 靠近自动连线（脑图模式改接父节点，双向模式支持同根换侧）；
+    /// - Ctrl/Cmd+Shift 断开既有连线（脑图模式脱离父节点）；
+    /// - 双向脑图直接拖动根节点的一级分支跨过中心时，实时预览翻转后的新侧连线。
     pub fn update_drag_link(&mut self, shift: bool, cmd: bool, alt: bool, active: bool) {
         let Some(focus) = self.scene.moving_focus_index() else {
             self.drag_link = Default::default();
@@ -438,7 +479,9 @@ impl State {
         let alt_dup = alt && !cmd;
         let is_detach = active && cmd && shift && !alt;
         let is_auto = active && cmd && !shift && !alt;
-        let mm_on = self.mindmap_config().enabled;
+        let mm_cfg = self.mindmap_config();
+        let mm_on = mm_cfg.enabled;
+        let bi_mode = mm_on && mm_cfg.direction == crate::mindmap::Direction::Bi;
 
         self.drag_duplicate = active && alt_dup;
 
@@ -450,10 +493,6 @@ impl State {
             self.scene.set_drag_extra_nodes(&[]);
         }
 
-        if !is_auto && !is_detach {
-            self.drag_link = Default::default();
-            return;
-        }
         let Some(moving_vec) = self.scene.moving_node_indices() else {
             self.drag_link = Default::default();
             return;
@@ -461,6 +500,66 @@ impl State {
         let moving_set: std::collections::HashSet<usize> = moving_vec.iter().copied().collect();
         let nodes = self.scene.canvas.nodes();
         let edges = self.scene.canvas.edges();
+
+        let primary_idx = if moving_set.contains(&focus) {
+            focus
+        } else {
+            moving_vec
+                .iter()
+                .copied()
+                .find(|&i| !matches!(nodes[i].kind, NodeKind::Group { .. }))
+                .unwrap_or(focus)
+        };
+
+        if !is_auto && !is_detach {
+            let mut mindmap_flip = None;
+            if active
+                && !alt_dup
+                && self.inject_target.is_none()
+                && bi_mode
+                && !self.scene.hidden(primary_idx)
+                && !matches!(nodes[primary_idx].kind, NodeKind::Group { .. })
+            {
+                let forest = crate::mindmap::Forest::build(&self.scene.canvas);
+                if let Some((parent_idx, pei)) = forest.parent_node(&self.scene.canvas, primary_idx)
+                    && !moving_set.contains(&parent_idx)
+                    && !self.scene.hidden(parent_idx)
+                    && forest.parent_node(&self.scene.canvas, parent_idx).is_none()
+                {
+                    let old_side = match edges[pei].from_side {
+                        Some(canvas_schema::Side::Left) => animation::Side::Left,
+                        Some(canvas_schema::Side::Right) => animation::Side::Right,
+                        _ => {
+                            let orig_child = self
+                                .scene
+                                .moving_initial_rect(primary_idx)
+                                .unwrap_or_else(|| self.scene.rect(primary_idx));
+                            Self::horizontal_anim_side(self.scene.rect(parent_idx), orig_child)
+                        }
+                    };
+                    let new_side = Self::horizontal_anim_side(
+                        self.scene.rect(parent_idx),
+                        self.scene.rect(primary_idx),
+                    );
+                    if new_side != old_side {
+                        mindmap_flip = Some(crate::state::DragMindmapFlip {
+                            parent_idx,
+                            moving_idx: primary_idx,
+                            edge_idx: pei,
+                            from_side: new_side,
+                            to_side: Self::opposite_anim_side(new_side),
+                        });
+                    }
+                }
+            }
+            self.drag_link = crate::state::DragLinkState {
+                detach_edges: Vec::new(),
+                detach_mindmap: false,
+                auto_link: None,
+                mindmap_flip,
+            };
+            return;
+        }
 
         if is_detach {
             let mut detach_edges = Vec::new();
@@ -488,20 +587,12 @@ impl State {
                 detach_edges,
                 detach_mindmap: mm_on,
                 auto_link: None,
+                mindmap_flip: None,
             };
             return;
         }
 
         // Ctrl/Cmd + 拖动：自动吸附连线到附近节点
-        let primary_idx = if moving_set.contains(&focus) {
-            focus
-        } else {
-            moving_vec
-                .iter()
-                .copied()
-                .find(|&i| !matches!(nodes[i].kind, NodeKind::Group { .. }))
-                .unwrap_or(focus)
-        };
         if self.scene.hidden(primary_idx) {
             self.drag_link = Default::default();
             return;
@@ -513,8 +604,10 @@ impl State {
                 excluded.insert(idx);
             }
         }
+        let forest = bi_mode.then(|| crate::mindmap::Forest::build(&self.scene.canvas));
         let mut already_linked = std::collections::HashSet::new();
         let mut replace_edges = Vec::new();
+        let mut parent_from_idx = None;
         for (ei, edge) in edges.iter().enumerate() {
             if edge.from_node == edge.to_node {
                 continue;
@@ -527,8 +620,32 @@ impl State {
             };
             if mm_on {
                 if b == primary_idx && !moving_set.contains(&a) {
-                    already_linked.insert(a);
+                    if parent_from_idx.is_none() {
+                        parent_from_idx = Some(a);
+                    }
                     replace_edges.push(ei);
+                    let allow_switch_side = if let Some(ref f) = forest
+                        && f.parent_node(&self.scene.canvas, a).is_none()
+                    {
+                        let old_side = match edge.from_side {
+                            Some(canvas_schema::Side::Left) => animation::Side::Left,
+                            Some(canvas_schema::Side::Right) => animation::Side::Right,
+                            _ => {
+                                let orig_child = self
+                                    .scene
+                                    .moving_initial_rect(primary_idx)
+                                    .unwrap_or(primary_rect);
+                                Self::horizontal_anim_side(self.scene.rect(a), orig_child)
+                            }
+                        };
+                        let new_side = Self::horizontal_anim_side(self.scene.rect(a), primary_rect);
+                        new_side != old_side
+                    } else {
+                        false
+                    };
+                    if !allow_switch_side {
+                        already_linked.insert(a);
+                    }
                 }
             } else if a == primary_idx {
                 already_linked.insert(b);
@@ -567,26 +684,37 @@ impl State {
             }
         }
         let auto_link = best.map(|(target_idx, _)| {
-            let b = animation::Bezier::between(
-                self.scene.rect(target_idx),
-                None,
-                primary_rect,
-                None,
-            );
+            let (from_side, to_side) = if let Some(ref f) = forest {
+                let side = Self::inherited_bi_anim_side(f, &self.scene.canvas, target_idx)
+                    .unwrap_or_else(|| {
+                        Self::horizontal_anim_side(self.scene.rect(target_idx), primary_rect)
+                    });
+                (side, Self::opposite_anim_side(side))
+            } else {
+                let b = animation::Bezier::between(
+                    self.scene.rect(target_idx),
+                    None,
+                    primary_rect,
+                    None,
+                );
+                (b.from_side, b.to_side)
+            };
             let title = canvas_kit::fold::card_title(&nodes[target_idx]);
             crate::state::DragAutoLink {
                 target_idx,
                 moving_idx: primary_idx,
-                from_side: b.from_side,
-                to_side: b.to_side,
+                from_side,
+                to_side,
                 title,
                 replace_edges: if mm_on { replace_edges } else { Vec::new() },
+                switch_side: bi_mode && parent_from_idx == Some(target_idx),
             }
         });
         self.drag_link = crate::state::DragLinkState {
             detach_edges: Vec::new(),
             detach_mindmap: false,
             auto_link,
+            mindmap_flip: None,
         };
     }
 
@@ -607,6 +735,17 @@ impl State {
                 );
                 edge.from_side = Some(to_port(al.from_side));
                 edge.to_side = Some(to_port(al.to_side));
+                if let Some(prev) = al
+                    .replace_edges
+                    .first()
+                    .and_then(|&ei| self.scene.canvas.edges().get(ei))
+                {
+                    edge.color = prev.color.clone();
+                    edge.from_end = prev.from_end;
+                    edge.to_end = prev.to_end;
+                } else if self.mindmap_config().enabled {
+                    edge.to_end = Some(End::None);
+                }
                 return (al.replace_edges.clone(), Some(edge));
             }
         }
@@ -1151,6 +1290,7 @@ impl State {
                 | ResetZoom
                 | Pin
                 | Minimap
+                | ToggleUi
                 | OpenSettings
                 | OpenHistory
                 | Help
@@ -1158,6 +1298,14 @@ impl State {
                 | CopyCurrentPath
         ) {
             self.finish_edit();
+        }
+        if self.ui_hidden
+            && matches!(
+                action,
+                OpenSettings | OpenHistory | Help | Palette | Search | ToggleLayers | Backlinks
+            )
+        {
+            self.ui_hidden = false;
         }
         let (a, b) = match action {
             Tool(t) => {
@@ -1438,6 +1586,22 @@ impl State {
             }
             ToggleLayers => {
                 self.layers_open = !self.layers_open;
+                return;
+            }
+            ToggleUi => {
+                self.ui_hidden = !self.ui_hidden;
+                if self.ui_hidden {
+                    self.close_popovers();
+                    self.palette_open = false;
+                    self.search_open = false;
+                    self.layers_open = false;
+                    self.backlinks.close();
+                    self.context_menu = None;
+                    self.message =
+                        Some("已隐藏界面（按 Ctrl+\\ 或点击右下角按钮恢复）".into());
+                } else {
+                    self.message = Some("已恢复显示界面".into());
+                }
                 return;
             }
             ShowAllHidden => {

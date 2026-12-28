@@ -284,7 +284,7 @@ export function objectGuideSet(index, key, box, resize, edgeTol, centerTol = Mat
   return primary
 }
 
-// 解析式积分临界阻尼弹簧。锚点由手势和视口缩放偏好决定。
+// 缩放使用一阶高响应指数收敛（60Hz 单帧到位 ~52%，无过冲且反向即掉头），平移惯性按指数衰减积分。
 export class Camera {
   x = 0; y = 0; z = 1; target = 1; speed = 0; vx = 0; vy = 0
   world(p) { return { x:(p.x-this.x)/this.z, y:(p.y-this.y)/this.z } }
@@ -330,14 +330,12 @@ export class Camera {
   tick(dt) {
     const active = this.vx || this.vy || this.speed || this.target !== this.z
     if (!active) return false
-    const rate = 32, p = Math.log(this.z/this.target)
-    const decay = Math.exp(-rate*dt)
-    const impulse = this.speed+rate*p
+    const rate = 44, p = Math.log(this.z/this.target)
     if (this.speed || p) {
-      this.speed = (this.speed - rate*impulse*dt)*decay
-      const y = (p + impulse*dt)*decay
-      if (Math.abs(y) < 4e-4 && Math.abs(this.speed) < .012) {
-        this.speed = 0; this.snap(this.target)
+      this.speed = 0
+      const y = p * Math.exp(-rate*dt)
+      if (Math.abs(y) < 4e-4) {
+        this.snap(this.target)
       } else this.snap(clamp(this.target*Math.exp(y), .015625,64))
     }
     const lost = Math.exp(-7.5*dt)

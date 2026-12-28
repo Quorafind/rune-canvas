@@ -218,28 +218,108 @@ export function installGestures(s, view, api, signal) {
     const clean = line.replace(/^#+\s*/, '').trim()
     return clean ? (clean.length > 16 ? clean.slice(0, 16) + '…' : clean) : '卡片'
   }
-  function findAutoLinkTarget(g, movingSet, mindmapMode) {
-    if (!movingSet?.size) return null
-    const primaryId = (g.primaryId && movingSet.has(g.primaryId) ? g.primaryId : null) ||
+  function findDirectMindmapParentEdge(nodes, edges, nodeId) {
+    const byId = new Map((nodes || []).map(n => [n.id, n]))
+    for (const edge of edges || []) {
+      if (!edge || edge.fromNode === edge.toNode || edge.toNode !== nodeId) continue
+      const parent = byId.get(edge.fromNode)
+      if (parent && parent.type !== 'group') return edge
+    }
+    return null
+  }
+  function isMindmapRoot(nodes, edges, nodeId) {
+    return !findDirectMindmapParentEdge(nodes, edges, nodeId)
+  }
+  function horizontalSide(parentRect, childRect) {
+    const pcx = parentRect.x + parentRect.width / 2
+    const ccx = childRect.x + childRect.width / 2
+    return ccx < pcx ? 'left' : 'right'
+  }
+  function oppositeHorizontal(side) {
+    return side === 'left' ? 'right' : 'left'
+  }
+  function inheritedBiBranchSide(nodes, edges, targetId) {
+    let cur = targetId
+    const seen = new Set([cur])
+    while (true) {
+      const pe = findDirectMindmapParentEdge(nodes, edges, cur)
+      if (!pe) return null
+      if (pe.fromSide === 'left' || pe.fromSide === 'right') return pe.fromSide
+      if (seen.has(pe.fromNode)) return null
+      seen.add(pe.fromNode)
+      cur = pe.fromNode
+    }
+  }
+  function primaryMovingId(g, movingSet) {
+    return (g.primaryId && movingSet.has(g.primaryId) ? g.primaryId : null) ||
       [...movingSet].find(id => {
         const node = (s.nodes || []).find(n => n.id === id)
         return node && node.type !== 'group'
       }) || [...movingSet][0]
+  }
+  function findMindmapFlipPreview(g, movingSet) {
+    if (!movingSet?.size) return null
+    const primaryId = primaryMovingId(g, movingSet)
+    const primaryNode = (s.nodes || []).find(n => n.id === primaryId)
+    if (!primaryNode || primaryNode.type === 'group' || s.hidden.has(primaryId)) return null
+    const beforeNodes = g.before?.nodes || s.nodes || []
+    const beforeEdges = g.before?.edges || []
+    const parentEdge = findDirectMindmapParentEdge(beforeNodes, beforeEdges, primaryId)
+    if (!parentEdge || movingSet.has(parentEdge.fromNode)) return null
+    if (!isMindmapRoot(beforeNodes, beforeEdges, parentEdge.fromNode)) return null
+    const parentNode = (s.nodes || []).find(n => n.id === parentEdge.fromNode)
+    if (!parentNode || s.hidden.has(parentNode.id)) return null
+    const beforeParent = beforeNodes.find(n => n.id === parentEdge.fromNode) || parentNode
+    const beforeChild = beforeNodes.find(n => n.id === primaryId) || primaryNode
+    const oldSide = (parentEdge.fromSide === 'left' || parentEdge.fromSide === 'right')
+      ? parentEdge.fromSide
+      : horizontalSide(s.display(beforeParent), s.display(beforeChild))
+    const newSide = horizontalSide(s.display(parentNode), s.display(primaryNode))
+    if (newSide === oldSide) return null
+    return {
+      parentId: parentEdge.fromNode,
+      movingId: primaryId,
+      edgeId: parentEdge.id,
+      fromSide: newSide,
+      toSide: oppositeHorizontal(newSide),
+    }
+  }
+  function findAutoLinkTarget(g, movingSet, mindmapMode) {
+    if (!movingSet?.size) return null
+    const primaryId = primaryMovingId(g, movingSet)
     const primaryNode = (s.nodes || []).find(n => n.id === primaryId)
     if (!primaryNode || s.hidden.has(primaryId)) return null
     const primaryRect = s.display(primaryNode)
+    const biMode = Boolean(mindmapMode && api.mindmapDirection?.() === 'BI')
+    const beforeNodes = g.before?.nodes || s.nodes || []
+    const beforeEdges = g.before?.edges || []
     const excluded = new Set(movingSet)
     if (mindmapMode) {
       for (const id of expandSubtreeMembers(new Set([primaryId]))) excluded.add(id)
     }
     const alreadyLinked = new Set()
     const replaceEdgeIds = new Set()
-    for (const edge of g.before?.edges || []) {
+    let parentEdge = null
+    for (const edge of beforeEdges) {
       if (edge.fromNode === edge.toNode) continue
       if (mindmapMode) {
         if (edge.toNode === primaryId && !movingSet.has(edge.fromNode)) {
-          alreadyLinked.add(edge.fromNode)
+          if (!parentEdge) parentEdge = edge
           replaceEdgeIds.add(edge.id)
+          let allowSwitchSide = false
+          if (biMode && isMindmapRoot(beforeNodes, beforeEdges, edge.fromNode)) {
+            const pNode = (s.nodes || []).find(n => n.id === edge.fromNode)
+            if (pNode) {
+              const beforeP = beforeNodes.find(n => n.id === edge.fromNode) || pNode
+              const beforeC = beforeNodes.find(n => n.id === primaryId) || primaryNode
+              const curSide = (edge.fromSide === 'left' || edge.fromSide === 'right')
+                ? edge.fromSide
+                : horizontalSide(s.display(beforeP), s.display(beforeC))
+              const nextSide = horizontalSide(s.display(pNode), primaryRect)
+              allowSwitchSide = nextSide !== curSide
+            }
+          }
+          if (!allowSwitchSide) alreadyLinked.add(edge.fromNode)
         }
       } else if (edge.fromNode === primaryId) {
         alreadyLinked.add(edge.toNode)
@@ -260,7 +340,14 @@ export function installGestures(s, view, api, signal) {
       if (!best || gap < best.gap) best = { candidate, rect: r, gap }
     }
     if (!best) return null
-    const pair = ports(best.rect, primaryRect)
+    let pair
+    if (biMode) {
+      const side = inheritedBiBranchSide(beforeNodes, beforeEdges, best.candidate.id)
+        ?? horizontalSide(best.rect, primaryRect)
+      pair = [side, oppositeHorizontal(side)]
+    } else {
+      pair = ports(best.rect, primaryRect)
+    }
     if (!pair) return null
     return {
       targetId: best.candidate.id,
@@ -270,6 +357,7 @@ export function installGestures(s, view, api, signal) {
       toSide: pair[1],
       title: nodeDisplayTitle(best.candidate),
       replaceEdgeIds: mindmapMode ? replaceEdgeIds : new Set(),
+      switchSide: Boolean(biMode && parentEdge && best.candidate.id === parentEdge.fromNode),
     }
   }
   function updateMoveLinkModes(g, mods) {
@@ -277,6 +365,7 @@ export function installGestures(s, view, api, signal) {
       g.detachEdges = null
       g.autoLink = null
       g.detachMindmap = false
+      g.mindmapFlip = null
       return
     }
     const mode = resolveMoveMode(mods)
@@ -285,9 +374,11 @@ export function installGestures(s, view, api, signal) {
     if (mode.autoLink) {
       g.detachEdges = null
       g.detachMindmap = false
+      g.mindmapFlip = null
       g.autoLink = findAutoLinkTarget(g, activeMembers, mmOn)
     } else if (mode.detach) {
       g.autoLink = null
+      g.mindmapFlip = null
       g.detachMindmap = mmOn
       const detach = computeDetachEdges(g.before, activeMembers, mmOn)
       g.detachEdges = detach.size ? detach : null
@@ -295,6 +386,9 @@ export function installGestures(s, view, api, signal) {
       g.detachEdges = null
       g.detachMindmap = false
       g.autoLink = null
+      g.mindmapFlip = (!mode.duplicate && !g.dropTarget && mmOn && api.mindmapDirection?.() === 'BI')
+        ? findMindmapFlipPreview(g, activeMembers)
+        : null
     }
   }
   function updateHovered(e) {
@@ -1475,11 +1569,20 @@ export function installGestures(s, view, api, signal) {
       s.edge=null
     }else if(g.kind==='move'&&g.moved&&g.autoLink){
       const {targetId,movingId,fromSide,toSide,replaceEdgeIds}=g.autoLink
+      const prevEdge=replaceEdgeIds?.size?(s.edges||[]).find(edge=>replaceEdgeIds.has(edge.id)):null
       const nextEdges=(s.edges||[]).filter(edge=>!replaceEdgeIds?.has(edge.id))
-      nextEdges.push({id:uid(),fromNode:targetId,fromSide,toNode:movingId,toSide})
+      const newEdge={id:uid(),fromNode:targetId,fromSide,toNode:movingId,toSide}
+      if(prevEdge?.color)newEdge.color=prevEdge.color
+      if(prevEdge?.fromEnd)newEdge.fromEnd=prevEdge.fromEnd
+      if(prevEdge?.toEnd)newEdge.toEnd=prevEdge.toEnd
+      else if(api.mindmapEnabled?.())newEdge.toEnd='none'
+      nextEdges.push(newEdge)
       s.board={...s.board,edges:nextEdges}
+      api.syncMindmapDrag?.([...(g.activeMembers||g.members||[])],{reparented:true})
     }else if(g.kind==='move'&&g.moved&&g.detachEdges?.size){
       s.board={...s.board,edges:(s.edges||[]).filter(edge=>!g.detachEdges.has(edge.id))}
+    }else if(g.kind==='move'&&g.moved&&!g.duplicating&&!g.dropTarget&&api.mindmapEnabled?.()){
+      api.syncMindmapDrag?.([...(g.activeMembers||g.members||[])],{reparented:false})
     }else if(g.kind==='extract'){
       const finished=g.outside?{...g}:null
       s.gesture=null
@@ -1600,6 +1703,7 @@ export function installGestures(s, view, api, signal) {
     if(!cl||!(cl.contains('rc-note')||cl.contains('cm-scroller')||cl.contains('markdown-preview-view')))return
     markCardScrolling(target)
   },{capture:true,passive:true})
+  let pinchWheelAt = -1e9
   const softWheelPan=v=>{
     const a=Math.abs(v)
     return a<=320?v:Math.sign(v)*(320+(a-320)*.5)
@@ -1654,18 +1758,25 @@ export function installGestures(s, view, api, signal) {
     const speedMul=clamp((s.preferences?.wheelSpeed??100)/100,.4,2.5)
     const doZoom=zoomMod||(mode==='zoom'&&!e.shiftKey&&!e.altKey)
     if(!doZoom) {
+      pinchWheelAt=-1e9
       cam.vx=cam.vy=0
       const panX=(e.shiftKey&&!dx?dy:dx)*speedMul
       const panY=(e.shiftKey&&!dx?0:dy)*speedMul
       cam.x-=softWheelPan(panX)
       cam.y-=softWheelPan(panY)
     } else {
-      const isTrackpadPinch=zoomMod&&e.deltaMode===0&&((!Number.isInteger(e.deltaY)&&Math.abs(e.deltaY)<24)||Math.abs(e.deltaY)<12)
-      const rawLog=-dy*(isTrackpadPinch?.0085:.002)*speedMul
-      const scale=Math.exp(.45*Math.tanh(rawLog/.45))
+      // 触控板双指捏合启用 180ms 会话锁，防止手指快速捏合时中途掉回鼠标档导致突然掉速。
+      const absY=Math.abs(e.deltaY)
+      const fractionalPinch=zoomMod&&e.deltaMode===0&&!Number.isInteger(e.deltaY)&&absY<48
+      const smallPinchStart=zoomMod&&e.deltaMode===0&&absY>0&&absY<16
+      const inPinchSession=zoomMod&&e.deltaMode===0&&now-pinchWheelAt>=0&&now-pinchWheelAt<180&&absY<80
+      const isTrackpadPinch=fractionalPinch||smallPinchStart||inPinchSession
+      pinchWheelAt=isTrackpadPinch?now:-1e9
+      const rawLog=-dy*(isTrackpadPinch?.01:.0026)*speedMul
+      const scale=Math.exp(1.4*Math.tanh(rawLog/1.4))
       const point=screen(e)
       if(api.nestedWheel?.(point,scale))return
-      cam.zoom(zoomAnchor(point),scale)
+      cam.zoom(zoomAnchor(point),scale,isTrackpadPinch)
     }
     api.repaint(false)
   },{passive:false})

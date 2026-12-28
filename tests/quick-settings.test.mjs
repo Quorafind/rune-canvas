@@ -201,3 +201,42 @@ test('自动保存开关与间隔在 Web 和 Obsidian 均可用，关闭时禁�
   assert.equal(ob.find('settings-saveDelay').disabled, true)
   assert.match(status.textContent, /切换标签或分栏/)
 })
+
+test('居中模态弹窗支持 5 大分 Tab、键盘左右切 Tab、gridStyle 联动禁用及点击遮罩/完成按钮关闭', () => {
+  const { ui, find, events } = setup(false)
+  assert.equal(ui.element.attrs['aria-modal'], 'true')
+  assert.ok(find('rc-qs-dialog'))
+  ui.setOpen(true)
+
+  // 1) 5 个 Tab 切换与面板可见性
+  const appearanceTab = find('settings-tab-appearance')
+  const mindmapTab = find('settings-tab-mindmap')
+  assert.equal(appearanceTab.attrs['aria-selected'], 'true')
+  assert.equal(mindmapTab.attrs['aria-selected'], 'false')
+  mindmapTab.onclick()
+  assert.equal(appearanceTab.attrs['aria-selected'], 'false')
+  assert.equal(mindmapTab.attrs['aria-selected'], 'true')
+
+  // 2) Tab 栏支持左右方向键切换
+  const tabBar = find('rc-qs-tabs')
+  tabBar.onkeydown({ key: 'ArrowRight', preventDefault() {} })
+  assert.equal(find('settings-tab-saving').attrs['aria-selected'], 'true')
+
+  // 3) 隐藏网格时背景纹理下拉联动禁用
+  const gridStyle = find('settings-gridStyle')
+  assert.equal(gridStyle.disabled, false)
+  find('settings-gridVisible').onclick()
+  assert.equal(gridStyle.disabled, true)
+
+  // 4) 点击对话框内部不关闭，点击外层遮罩背景触发关闭
+  ui.element.onclick({ target: find('rc-qs-dialog') })
+  assert.equal(ui.element.hidden, false)
+  ui.element.onclick({ target: ui.element })
+  assert.equal(ui.element.hidden, true)
+  assert.equal(events.at(-1), 'close')
+
+  // 5) 底部「完成」按钮触发关闭
+  ui.setOpen(true)
+  find('settings-done').onclick()
+  assert.equal(ui.element.hidden, true)
+})

@@ -7,6 +7,7 @@ import { createCore } from "../web/core.js";
 import { createPreviewBridge } from "./mermaid-preview.js";
 import { editNativeChart } from "./edit-native-chart.js";
 import { installSettings } from "./settings.js";
+import { openQuickSettingsModal } from "./quick-settings-modal.js";
 import { normalizePreferences } from "../web/preferences.js";
 import { delayCall, hostGlobal, stopDelay } from "../web/timers.js";
 import { autosave } from "./autosave.js";
@@ -1036,6 +1037,7 @@ class CanvasView extends FileView {
       preferences: this.plugin.preferences,
       getEdgeStyleMenuConfig: () => this.plugin.getCanvasStyleMenuSettings?.() ?? null,
       openSettings: () => this.plugin.openSettings(),
+      openQuickSettings: (session) => openQuickSettingsModal(this.app, session),
       onManualSave: () => {
         this.auto.reset();
         // 手动保存期间若用户继续编辑导致仍有未保存改动，立刻恢复自动保存计时。
@@ -1720,6 +1722,7 @@ export default class RuneCanvasPlugin extends Plugin {
       ["history", "查看画布历史记录", "history"],
       ["layers", "切换图层与分层面板", "layers"],
       ["backlinks", "反向链接与关联卡片面板", "backlinks"],
+      ["toggle-ui", "隐藏或显示画布界面", "toggle-ui"],
       ["settings", "打开画板快捷设置", "settings"],
       ["open-help", "查看画布操作与快捷键指南", "help"],
       ["mindmap-toggle", "切换脑图模式", "mindmap-toggle"],

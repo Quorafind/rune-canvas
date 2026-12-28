@@ -699,3 +699,73 @@ test('卡片滚动条仅在实际滚动时添加 rc-scrolling 类，未溢出卡
   await new Promise(r=>setTimeout(r,960))
   assert.equal(longScroller.classList.contains('rc-scrolling'),false)
 })
+
+test('滚轮高倍速缩放不被过度压缩，一阶阻尼首帧快速跟手，触控板捏合会话不中途掉速',()=>{
+  const {s,fire}=scene()
+  // 1) 一阶指数收敛：60Hz 单帧进度应超过 45%
+  fire('wheel',320,180,{},{ctrlKey:true,deltaY:-100,deltaX:0,deltaMode:0,timeStamp:100})
+  const target1=s.camera.target
+  s.camera.tick(1/60)
+  const progress=Math.log(s.camera.z)/Math.log(target1)
+  assert.ok(progress>0.45,`首帧进度过慢: ${progress}`)
+
+  // 2) 调高 wheelSpeed 到 250% 时单格缩放不被旧 0.45 阈值压扁
+  const high=scene()
+  high.s.preferences.wheelSpeed=250
+  high.fire('wheel',320,180,{},{ctrlKey:true,deltaY:-100,deltaX:0,deltaMode:0,timeStamp:200})
+  assert.ok(high.s.camera.target>1.7,`高倍速滚轮目标倍率应接近线性: ${high.s.camera.target}`)
+
+  // 3) 触控板捏合会话锁：先轻捏 -4，16ms 后快速捏到 -18，应即时到位且保持捏合灵敏度不掉速
+  const pinch=scene()
+  pinch.fire('wheel',320,180,{},{ctrlKey:true,deltaY:-4,deltaX:0,deltaMode:0,timeStamp:1000})
+  const afterSmall=pinch.s.camera.z
+  assert.equal(afterSmall,pinch.s.camera.target,'触控板捏合应零延迟即时生效')
+  pinch.fire('wheel',320,180,{},{ctrlKey:true,deltaY:-18,deltaX:0,deltaMode:0,timeStamp:1016})
+  const ratio=pinch.s.camera.z/afterSmall
+  assert.equal(pinch.s.camera.z,pinch.s.camera.target)
+  assert.ok(ratio>Math.exp(0.15),`快速捏合中途不应掉回鼠标灵敏度: ratio=${ratio}`)
+})
+
+test('双向脑图拖动根节点一级分支跨中心实时预览翻边，Ctrl 改接允许同根换侧',()=>{
+  const {s,api,fire}=scene()
+  s.preferences.gridSnap=false
+  s.board={
+    nodes:[
+      {id:'root',type:'text',x:400,y:240,width:160,height:80,text:'中心'},
+      {id:'b1',type:'text',x:640,y:240,width:140,height:72,text:'右侧'},
+    ],
+    edges:[{id:'e1',fromNode:'root',fromSide:'right',toNode:'b1',toSide:'left'}],
+  }
+  const syncCalls=[]
+  api.mindmapEnabled=()=>true
+  api.mindmapDirection=()=>'BI'
+  api.syncMindmapDrag=(ids,opts)=>syncCalls.push({ids,opts})
+
+  // 直接把 b1 从右侧拖到根节点左侧
+  fire('pointerdown',700,276)
+  fire('pointermove',260,276)
+  assert.ok(s.gesture.mindmapFlip,'应生成翻边预览')
+  assert.equal(s.gesture.mindmapFlip.fromSide,'left')
+  assert.equal(s.gesture.mindmapFlip.toSide,'right')
+  fire('pointerup',260,276)
+  assert.equal(syncCalls.length,1)
+  assert.deepEqual(syncCalls[0].opts,{reparented:false})
+
+  // 复位后按住 Ctrl 拖到同一根节点左侧，验证允许同根换侧改接
+  s.board={
+    nodes:[
+      {id:'root',type:'text',x:400,y:240,width:160,height:80,text:'中心'},
+      {id:'b1',type:'text',x:640,y:240,width:140,height:72,text:'右侧'},
+    ],
+    edges:[{id:'e1',fromNode:'root',fromSide:'right',toNode:'b1',toSide:'left'}],
+  }
+  fire('pointerdown',700,276,{},{ctrlKey:true})
+  fire('pointermove',280,276,{},{ctrlKey:true})
+  assert.ok(s.gesture.autoLink,'Ctrl 拖动应允许改接到根节点另一侧')
+  assert.equal(s.gesture.autoLink.targetId,'root')
+  assert.equal(s.gesture.autoLink.switchSide,true)
+  assert.equal(s.gesture.autoLink.fromSide,'left')
+  fire('pointerup',280,276,{},{ctrlKey:true})
+  assert.equal(syncCalls.length,2)
+  assert.deepEqual(syncCalls[1].opts,{reparented:true})
+})

@@ -80,6 +80,7 @@ const glyphs = {
   mindmap:'M4 12H9 M9 12C11 12 11 6 14 6H18 M9 12C11 12 11 18 14 18H18 M2.5 10.5A1.5 1.5 0 1 0 2.5 13.5A1.5 1.5 0 1 0 2.5 10.5 M19.5 4.5A1.5 1.5 0 1 0 19.5 7.5A1.5 1.5 0 1 0 19.5 4.5 M19.5 16.5A1.5 1.5 0 1 0 19.5 19.5A1.5 1.5 0 1 0 19.5 16.5',
   layers:'M12 2L2 7L12 12L22 7L12 2Z M2 12L12 17L22 12 M2 17L12 22L22 17',
   backlinks:'M10 14L14 10 M8 12L6 14A4 4 0 0 0 12 18L14 16 M16 12L18 10A4 4 0 0 0 10 6L8 8',
+  eye:'M2 12S5.5 6 12 6S22 12 22 12S18.5 18 12 18S2 12 2 12Z M12 9A3 3 0 1 0 12 15A3 3 0 1 0 12 9Z',
   'eye-off':'M3 3L21 21 M10.6 10.6A2.5 2.5 0 0 0 13.4 13.4 M9.4 6.3A10.7 10.7 0 0 1 12 6C18.5 6 22 12 22 12A18 18 0 0 1 18.7 15.8 M6.6 8.3A17.7 17.7 0 0 0 2 12S5.5 18 12 18A10.4 10.4 0 0 0 15.3 17.4',
   sparkles:'M12 3L13.9 8.1L19 10L13.9 11.9L12 17L10.1 11.9L5 10L10.1 8.1Z M19 15L19.8 17.2L22 18L19.8 18.8L19 21L18.2 18.8L16 18L18.2 17.2Z M5 3L5.6 4.4L7 5L5.6 5.6L5 7L4.4 5.6L3 5L4.4 4.4Z',
   minimap:'M3 6.5L8.8 4L15.2 6.5L21 4V17.5L15.2 20L8.8 17.5L3 20Z M8.8 4V17.5 M15.2 6.5V20',
@@ -127,6 +128,7 @@ const labels = {
   'group-selection':'将所选对象组合 · Ctrl+G',ungroup:'取消组合 · Ctrl+Shift+G',
   layers:'图层与分层面板 · Alt+L','fold-group':'折叠 / 展开群组','hide-selection':'隐藏所选图层',
   backlinks:'反向链接与关联卡片 · Alt+B',
+  'toggle-ui':'隐藏 / 显示界面 · Ctrl+\\',
   'ai-menu':'AI 助手','ai-cancel':'取消 AI 生成',
   close:'关闭',more:'更多操作',
 }
@@ -567,6 +569,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     ['视图与导航', [
       ['上下与左右滚动','滚轮上下滚动 · Shift+滚轮左右滚动 · 空格/中键/右键拖动'],
       ['定点缩放与复位','Ctrl+滚轮缩放(+/-/0/F) · 双指捏合缩放'],
+      ['隐藏 / 显示界面','Ctrl+\\（无干扰专注模式，角落按钮可恢复）'],
       ['退出编辑 / 返回上层','Esc（子画布可按 Alt+← 返回）'],
     ]],
     ['选择、移动与缩放', [
@@ -609,9 +612,19 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   }
   const notice=panel('notice')
   notice.setAttribute('role','status')
+  const restoreUiBtn=register('toggle-ui',append(root,'rc-chrome rc-glass rc-btn rc-ui-restore',null,'button'))
+  restoreUiBtn.type='button'
+  restoreUiBtn.dataset.interactive=''
+  restoreUiBtn.hidden=true
+  const restoreTip=fmtKey('显示界面 · Ctrl+\\')
+  restoreUiBtn.title=restoreTip
+  restoreUiBtn.setAttribute('aria-label',restoreTip)
+  restoreUiBtn.append(icon(doc,'eye',16))
+  append(restoreUiBtn,'rc-ui-restore-label','显示界面','span')
   let timer
   notice.hidden=tips.hidden=colors.hidden=choice.hidden=shapesPanel.hidden=connectorsPanel.hidden=brushPop.hidden=true
   const arrangement=createArrangement(root,dispatch,closeArrange,{append,icon,svg})
+  const externalSettings = Boolean(settings?.external)
   const quick=quickSettings(root,{
     ...settings,
     close(){toggle('');gear.focus?.({preventScroll:true})},
@@ -624,7 +637,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   }) : null
   const obstacles = [
     docbar,modeSwitch,mmBar,brushBanner,admin,historyIsland,count,tools,zoom,minimap.element,
-    colors,shapesPanel,connectorsPanel,brushPop,csmPop,tips,notice,quick.element,
+    colors,shapesPanel,connectorsPanel,brushPop,csmPop,tips,notice,
     ...extraObstacles,
   ]
   if (aiBanner) obstacles.push(aiBanner)
@@ -827,6 +840,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
   function toggle(name) {
     if(name==='arrange'&&arrangeTrigger.hidden)return
     if(name==='history'&&!historyUi)return
+    if(name==='settings'&&externalSettings)return
     open = name === open ? '' : name
     for(const [key,p] of Object.entries(panes)) { p.hidden = key !== open; pressed(key, key === open) }
     if (open !== 'csm') {
@@ -839,9 +853,11 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     const expanded=open==='arrange'
     const settingsOpen=open==='settings'
     const historyOpen=open==='history'
-    gear.setAttribute('aria-expanded',String(settingsOpen))
-    pressed('settings',settingsOpen)
-    quick.setOpen(settingsOpen)
+    if (!externalSettings) {
+      gear.setAttribute('aria-expanded',String(settingsOpen))
+      pressed('settings',settingsOpen)
+      quick.setOpen(settingsOpen)
+    }
     if(historyUi) {
       historyBtn.setAttribute('aria-expanded',String(historyOpen))
       pressed('history',historyOpen)
@@ -875,7 +891,7 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
 
   for(const [key,b] of refs) {
     b.onclick=()=>{
-      if (key==='arrange'||key==='settings'||key==='history') toggle(key)
+      if (key==='arrange'||key==='history'||(key==='settings'&&!externalSettings)) toggle(key)
       else if (key==='shapes-close'||key==='conn-close'||key==='close'||key==='tips-close') toggle('')
       else if (key==='brush-banner-exit') dispatch('color-brush')
       else if (key==='mode-canvas') dispatch('mindmap-toggle', false)
@@ -921,6 +937,13 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
     setDocMenuOpen(active) {
       trigger.setAttribute('aria-expanded', String(Boolean(active)))
       pressed('menu', Boolean(active))
+    },
+    setSettingsOpen(active) {
+      gear.setAttribute('aria-expanded', String(Boolean(active)))
+      pressed('settings', Boolean(active))
+    },
+    resetArrangementPreferences() {
+      arrangement.resetPreferences()
     },
     setAiStatus(state) {
       if (!aiBanner) return
@@ -1005,12 +1028,15 @@ export function chrome(root, dispatch, canPin, canPackage, settings, historyHook
       pressed('color-brush', Boolean(s.colorBrush))
 
       const mmOn = Boolean(s.mindmap?.enabled)
+      const uiHidden = Boolean(s.uiHidden)
       pressed('mode-canvas', !mmOn)
       pressed('mode-mindmap', mmOn)
       modeCanvasBtn.setAttribute('aria-selected', String(!mmOn))
       modeMindmapBtn.setAttribute('aria-selected', String(mmOn))
       mmBar.hidden = !mmOn
       brushBanner.hidden = !s.colorBrush
+      restoreUiBtn.hidden = !uiHidden
+      root.classList.toggle('rc-ui-hidden', uiHidden)
       root.classList.toggle('rc-mindmap-mode', mmOn)
       root.classList.toggle('rc-color-brush-mode', Boolean(s.colorBrush))
       if (mmOn) {

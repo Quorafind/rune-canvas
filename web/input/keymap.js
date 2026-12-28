@@ -34,8 +34,13 @@ export const MOD_COMMANDS = Object.freeze({
   d: 'duplicate',
   c: 'copy',
   x: 'cut',
+  '\\': 'toggle-ui',
   // v (paste) 故意交给原生 paste 事件按剪贴板类型精确分发
 })
+
+function isBackslashKey(event, key) {
+  return key === '\\' || key === '、' || event?.code === 'Backslash'
+}
 
 const ARROW_SIDES = Object.freeze({
   arrowleft: 'left',
@@ -70,6 +75,7 @@ export const HOST_VIEW_SHORTCUTS = Object.freeze([
   { modifiers: ['Mod'], key: 'i', morzKey: 'Mod-i', action: 'import' },
   { modifiers: ['Mod', 'Shift'], key: 'k', morzKey: 'Mod-Shift-k', action: 'quick-link' },
   { modifiers: ['Mod', 'Shift'], key: 'l', morzKey: 'Mod-Shift-l', action: 'arrange' },
+  { modifiers: ['Mod'], key: '\\', morzKey: 'Mod-\\', action: 'toggle-ui' },
   { modifiers: ['Mod'], key: '/', morzKey: 'Mod-/', action: 'mindmap-collapse' },
   { modifiers: ['Alt'], key: 'm', morzKey: 'Alt-m', action: 'mindmap-toggle' },
   { modifiers: ['Alt'], key: 'l', morzKey: 'Alt-l', action: 'layers' },
@@ -127,6 +133,7 @@ export function canTriggerShortcut(action, value, ctx) {
     case 'mindmap-toggle':
     case 'layers':
     case 'backlinks':
+    case 'toggle-ui':
       return true
     case 'duplicate':
       return hasSelection
@@ -186,6 +193,7 @@ export function resolveCanvasKeydown(event, ctx, isMac = false) {
   if (focus === 'side-panel') {
     if (exactMods(event, isMac, { mod: true }) && key === 's') return { action: 'save' }
     if (exactMods(event, isMac, { mod: true, shift: true }) && key === 's') return { action: 'save-as' }
+    if (exactMods(event, isMac, { mod: true }) && isBackslashKey(event, key)) return { action: 'toggle-ui' }
     if (exactMods(event, isMac, { alt: true }) && key === 'l') return { action: 'layers' }
     if (exactMods(event, isMac, { alt: true }) && key === 'b') return { action: 'backlinks' }
     return null
@@ -200,6 +208,7 @@ export function resolveCanvasKeydown(event, ctx, isMac = false) {
   if (focus === 'arrange-panel') {
     if (exactMods(event, isMac, { mod: true }) && key === 's') return { action: 'save' }
     if (exactMods(event, isMac, { mod: true, shift: true }) && key === 's') return { action: 'save-as' }
+    if (exactMods(event, isMac, { mod: true }) && isBackslashKey(event, key)) return { action: 'toggle-ui' }
     if (exactMods(event, isMac, { mod: true, shift: true }) && key === 'l') return { action: 'arrange' }
     if (exactMods(event, isMac, { mod: true, shift: true }) && key === 'g') return { action: 'ungroup' }
     if (exactMods(event, isMac, { mod: true }) && key === 'z') return { action: 'undo' }
@@ -270,6 +279,9 @@ export function resolveCanvasKeydown(event, ctx, isMac = false) {
     }
     if (key === '/') {
       return singleNode ? { action: 'mindmap-collapse' } : null
+    }
+    if (isBackslashKey(event, key)) {
+      return { action: 'toggle-ui' }
     }
     const cmd = MOD_COMMANDS[key]
     return cmd ? { action: cmd } : null

@@ -1049,6 +1049,167 @@ pub fn delete_node(canvas: &Canvas, idx: usize, cfg: Config) -> Option<(Canvas, 
     Some((next, next_focus))
 }
 
+fn set_subtree_edge_sides(
+    canvas: &mut Canvas,
+    forest: &Forest,
+    sub_root: usize,
+    side: Side,
+) -> bool {
+    let to_side = opposite_side(side);
+    let mut changed = false;
+    let mut visited = HashSet::from([sub_root]);
+    let mut stack = vec![sub_root];
+    while let Some(u) = stack.pop() {
+        for &ei in &forest.children[u] {
+            let child_idx = forest.by_id.get(&canvas.edges()[ei].to_node).copied();
+            let e = &mut canvas.edges_mut()[ei];
+            if e.from_side != Some(side) || e.to_side != Some(to_side) {
+                e.from_side = Some(side);
+                e.to_side = Some(to_side);
+                changed = true;
+            }
+            if let Some(ci) = child_idx
+                && visited.insert(ci)
+            {
+                stack.push(ci);
+            }
+        }
+    }
+    changed
+}
+
+fn horizontal_side_relative(parent: &Node, child: &Node) -> Side {
+    let parent_cx = i128::from(parent.x) * 2 + i128::from(parent.width);
+    let child_cx = i128::from(child.x) * 2 + i128::from(child.width);
+    if child_cx < parent_cx {
+        Side::Left
+    } else {
+        Side::Right
+    }
+}
+
+fn inherited_bi_side(canvas: &Canvas, forest: &Forest, mut idx: usize) -> Option<Side> {
+    let mut seen = HashSet::from([idx]);
+    while let Some((p, pei)) = forest.parent_node(canvas, idx) {
+        if let Some(s @ (Side::Left | Side::Right)) = canvas.edges()[pei].from_side {
+            return Some(s);
+        }
+        if !seen.insert(p) {
+            break;
+        }
+        idx = p;
+    }
+    None
+}
+
+/// 脑图模式下节点拖拽落位（含直接拖动与 Ctrl 改接父节点）后的统一侧边同步与重排：
+/// - 双向模式（`Direction::Bi`）：
+///   - 拖动根节点的一级分支跨过根节点中心时，自动翻转父边及全部子孙边方向；
+///   - 改接父节点时，挂到根节点按相对中心 X 决定左右侧，挂到子分支继承其所在侧边方向；
+///   - 若开启 `auto_layout`，保留左右归属按新纵序重排整棵树；否则仅将翻转后的子树按新侧展开。
+/// - 单向模式：改接父节点时同步边与子树方向，并在 `auto_layout` 开启时重排受影响的树。
+pub fn sync_after_drag(
+    canvas: &Canvas,
+    moved_ids: &[String],
+    cfg: Config,
+    reparented: bool,
+) -> Option<Canvas> {
+    let cfg = cfg.clamp();
+    if moved_ids.is_empty() || (!cfg.enabled && !reparented) {
+        return None;
+    }
+    let forest = Forest::build(canvas);
+    let moved_set: HashSet<usize> = moved_ids
+        .iter()
+        .filter_map(|id| forest.by_id.get(id).copied())
+        .filter(|&i| !matches!(canvas.nodes()[i].kind, NodeKind::Group { .. }))
+        .collect();
+    if moved_set.is_empty() {
+        return None;
+    }
+    let mut top_moved: Vec<usize> = moved_set
+        .iter()
+        .copied()
+        .filter(|&i| {
+            forest
+                .parent_node(canvas, i)
+                .is_none_or(|(p, _)| !moved_set.contains(&p))
+        })
+        .collect();
+    top_moved.sort_unstable();
+
+    let mut next = canvas.clone();
+    let mut changed = false;
+    let mut relayout_roots: Vec<usize> = Vec::new();
+    let mut flipped_subtrees: Vec<(usize, Side)> = Vec::new();
+
+    for idx in top_moved {
+        let Some((parent_idx, pei)) = forest.parent_node(&next, idx) else {
+            continue;
+        };
+        let root_idx = forest.root_of(&next, parent_idx);
+        let desired_side = if cfg.direction == Direction::Bi {
+            if parent_idx == root_idx {
+                Some(horizontal_side_relative(
+                    &next.nodes()[parent_idx],
+                    &next.nodes()[idx],
+                ))
+            } else if reparented {
+                Some(inherited_bi_side(&next, &forest, parent_idx).unwrap_or_else(|| {
+                    horizontal_side_relative(&next.nodes()[parent_idx], &next.nodes()[idx])
+                }))
+            } else {
+                None
+            }
+        } else if reparented {
+            Some(cfg.direction.sides().0)
+        } else {
+            None
+        };
+
+        let Some(side) = desired_side else {
+            continue;
+        };
+        let target_to = opposite_side(side);
+        let side_changed = {
+            let e = &mut next.edges_mut()[pei];
+            if e.from_side != Some(side) || e.to_side != Some(target_to) {
+                e.from_side = Some(side);
+                e.to_side = Some(target_to);
+                changed = true;
+                true
+            } else {
+                false
+            }
+        };
+        if side_changed || reparented {
+            if set_subtree_edge_sides(&mut next, &forest, idx, side) {
+                changed = true;
+            }
+            if cfg.auto_layout {
+                if !relayout_roots.contains(&root_idx) {
+                    relayout_roots.push(root_idx);
+                }
+            } else if !forest.children[idx].is_empty() {
+                flipped_subtrees.push((idx, side));
+            }
+        }
+    }
+
+    for root_idx in relayout_roots {
+        changed |= layout_tree(&mut next, root_idx, cfg, cfg.direction == Direction::Bi, None);
+    }
+    for (sub_idx, side) in flipped_subtrees {
+        let sub_cfg = Config {
+            direction: Direction::from_side(side),
+            ..cfg
+        };
+        changed |= layout_tree(&mut next, sub_idx, sub_cfg, false, None);
+    }
+
+    changed.then_some(next)
+}
+
 pub fn navigate(
     canvas: &Canvas,
     current_idx: usize,
@@ -1476,5 +1637,75 @@ mod tests {
         // 6) 脑图大纲导出
         let md = export_markdown_outline(&linked, Some("r"), &notes);
         assert!(md.contains("# 产品路线"));
+    }
+
+    #[test]
+    fn bi_mindmap_sync_after_drag_flips_branch_and_subtree_and_preserves_sides() {
+        let mut canvas = Canvas::default();
+        canvas.nodes_mut().extend([
+            Node::new("root", 400, 300, 200, 80, NodeKind::Text { text: "中心".into() }),
+            Node::new("b1", 720, 260, 180, 72, NodeKind::Text { text: "分支1".into() }),
+            Node::new("b1_1", 980, 260, 160, 64, NodeKind::Text { text: "孙子1".into() }),
+            Node::new("b2", 120, 300, 180, 72, NodeKind::Text { text: "分支2".into() }),
+        ]);
+        let mut e1 = Edge::new("e1", "root", "b1");
+        e1.from_side = Some(Side::Right);
+        e1.to_side = Some(Side::Left);
+        let mut e11 = Edge::new("e11", "b1", "b1_1");
+        e11.from_side = Some(Side::Right);
+        e11.to_side = Some(Side::Left);
+        let mut e2 = Edge::new("e2", "root", "b2");
+        e2.from_side = Some(Side::Left);
+        e2.to_side = Some(Side::Right);
+        canvas.edges_mut().extend([e1, e11, e2]);
+
+        let cfg = Config {
+            enabled: true,
+            direction: Direction::Bi,
+            auto_layout: true,
+            ..Config::default()
+        };
+
+        // 1) 将右侧分支 b1（携子孙 b1_1）拖动到根节点左侧
+        let mut dragged = canvas.clone();
+        dragged.nodes_mut()[1].x = 80;
+        dragged.nodes_mut()[2].x = 340;
+        let synced = sync_after_drag(&dragged, &["b1".into(), "b1_1".into()], cfg, false)
+            .expect("跨根中心拖动应触发翻边与重排");
+        let e1_after = synced.edges().iter().find(|e| e.id == "e1").unwrap();
+        let e11_after = synced.edges().iter().find(|e| e.id == "e11").unwrap();
+        assert_eq!(e1_after.from_side, Some(Side::Left));
+        assert_eq!(e1_after.to_side, Some(Side::Right));
+        assert_eq!(e11_after.from_side, Some(Side::Left));
+        assert_eq!(e11_after.to_side, Some(Side::Right));
+        let root_n = synced.nodes().iter().find(|n| n.id == "root").unwrap();
+        let b1_n = synced.nodes().iter().find(|n| n.id == "b1").unwrap();
+        let b11_n = synced.nodes().iter().find(|n| n.id == "b1_1").unwrap();
+        assert!(b1_n.x + b1_n.width <= root_n.x, "b1 应排在根节点左侧");
+        assert!(b11_n.x + b11_n.width <= b1_n.x, "孙子节点应自动朝左展开");
+
+        // 2) 保留侧别整理不应把 b1 弹回右侧
+        let mut relaid = synced.clone();
+        layout_tree(&mut relaid, 0, cfg, true, None);
+        assert_eq!(
+            relaid.edges().iter().find(|e| e.id == "e1").unwrap().from_side,
+            Some(Side::Left)
+        );
+
+        // 3) 关闭 auto_layout 时，用户松手位置保持不变，但边与子孙朝新侧翻转展开
+        let manual_cfg = Config {
+            auto_layout: false,
+            ..cfg
+        };
+        let mut manual_drag = canvas.clone();
+        manual_drag.nodes_mut()[1].x = 55;
+        manual_drag.nodes_mut()[1].y = 140;
+        let synced_manual =
+            sync_after_drag(&manual_drag, &["b1".into(), "b1_1".into()], manual_cfg, false)
+                .expect("关闭自动排版也应翻边并展开子树");
+        let b1_manual = synced_manual.nodes().iter().find(|n| n.id == "b1").unwrap();
+        let b11_manual = synced_manual.nodes().iter().find(|n| n.id == "b1_1").unwrap();
+        assert_eq!((b1_manual.x, b1_manual.y), (55, 140));
+        assert!(b11_manual.x < b1_manual.x);
     }
 }

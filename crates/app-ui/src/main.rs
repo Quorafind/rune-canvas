@@ -57,7 +57,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.drop_files(paths, p);
         })
         .child(paint::viewport(s, true));
-    if s.palette_open {
+    if s.palette_open && !s.ui_hidden {
         root = root.child(palette::view(s, w, h));
     }
     if s.audio.active() {

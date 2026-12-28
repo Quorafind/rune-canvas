@@ -1348,6 +1348,7 @@ export function createView(root,s,host,core,actions) {
     const skipWires=wireReuse||(!staleHeavyWires&&!full&&moving&&runeActive&&g?.kind!=='wire')
     const detaching=g?.kind==='move'&&g.moved?g.detachEdges:null
     const replacing=g?.kind==='move'&&g.moved&&g.autoLink?.replaceEdgeIds?.size?g.autoLink.replaceEdgeIds:null
+    const flippingEdgeId=g?.kind==='move'&&g.moved&&g.mindmapFlip?g.mindmapFlip.edgeId:null
     if(!skipWires){
       const visibleKeys=new Set()
       const ordered=[]
@@ -1387,6 +1388,9 @@ export function createView(root,s,host,core,actions) {
             d:b.path,fill:'none',stroke:'var(--rc-danger, #ae4e42)','stroke-width':2.4*unit,
             'stroke-dasharray':6*unit+' '+4*unit,'stroke-linecap':'round',class:'rc-detach-wire','pointer-events':'none'
           }))
+          return
+        }
+        if(flippingEdgeId!=null&&edge.id===flippingEdgeId){
           return
         }
         let rec=existing
@@ -1687,8 +1691,36 @@ export function createView(root,s,host,core,actions) {
           grp.append(svg(doc,'circle',{cx:b.p.x,cy:b.p.y,r:5.5*unit,fill:accent,stroke:'var(--rc-card, white)','stroke-width':1.6*unit}))
           grp.append(svg(doc,'circle',{cx:b.q.x,cy:b.q.y,r:5.5*unit,fill:accent,stroke:'var(--rc-card, white)','stroke-width':1.6*unit}))
         }
-        const label=(al.replaceEdgeIds?.size?'松手改接到 ':'松手连接到 ')+al.title
+        const label=al.switchSide
+          ? (al.fromSide==='left'?'松手切换至左侧':'松手切换至右侧')
+          : (al.replaceEdgeIds?.size?'松手改接到 ':'松手连接到 ')+al.title
         const pillW=Math.max(116,Array.from(label).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)+20)
+        const badge=svg(doc,'g',{transform:`translate(${dr.x+dr.width/2} ${dr.y-18*unit}) scale(${unit})`})
+        badge.append(svg(doc,'rect',{x:-pillW/2,y:-12,width:pillW,height:24,rx:8,fill:accent}))
+        const bt=svg(doc,'text',{'text-anchor':'middle',y:4,fill:'white','font-size':12,'font-weight':600})
+        bt.textContent=label
+        badge.append(bt)
+        grp.append(badge)
+        controls.append(grp)
+      }
+    }else if(g?.kind==='move'&&g.moved&&g.mindmapFlip){
+      const fl=g.mindmapFlip
+      const src=byId.get(fl.parentId), dst=byId.get(fl.movingId)
+      if(src&&dst){
+        const sr=s.display(src), dr=s.display(dst)
+        const b=curve(sr,dr,fl.fromSide,fl.toSide)
+        const accent='var(--rc-accent, #22675e)'
+        const grp=svg(doc,'g',{class:'rc-mindmap-flip-preview','pointer-events':'none'})
+        if(b){
+          grp.append(svg(doc,'path',{
+            d:b.path,fill:'none',stroke:accent,'stroke-width':2.4*unit,
+            'stroke-dasharray':6*unit+' '+4*unit,'stroke-linecap':'round'
+          }))
+          grp.append(svg(doc,'circle',{cx:b.p.x,cy:b.p.y,r:5.5*unit,fill:accent,stroke:'var(--rc-card, white)','stroke-width':1.6*unit}))
+          grp.append(svg(doc,'circle',{cx:b.q.x,cy:b.q.y,r:5.5*unit,fill:accent,stroke:'var(--rc-card, white)','stroke-width':1.6*unit}))
+        }
+        const label=fl.fromSide==='left'?'松手移至左侧':'松手移至右侧'
+        const pillW=Math.max(108,Array.from(label).reduce((n,c)=>n+(c.charCodeAt(0)>255?12:7),0)+20)
         const badge=svg(doc,'g',{transform:`translate(${dr.x+dr.width/2} ${dr.y-18*unit}) scale(${unit})`})
         badge.append(svg(doc,'rect',{x:-pillW/2,y:-12,width:pillW,height:24,rx:8,fill:accent}))
         const bt=svg(doc,'text',{'text-anchor':'middle',y:4,fill:'white','font-size':12,'font-weight':600})
@@ -1867,7 +1899,7 @@ export function createView(root,s,host,core,actions) {
       (Boolean(surface?.active?.())&&s.camera.z<0.18&&s.edges.length>400)||
       !wireCam||(wireCam.z>0&&(s.camera.z/wireCam.z>1.25||s.camera.z/wireCam.z<0.8))
     )
-    const hasOverlay=Boolean(s.polyline||s.pendingWire||s.pendingRegion||s.altHover||s.gesture?.dropTarget||s.gesture?.autoLink||s.gesture?.detachEdges?.size||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract'||s.gesture?.kind==='region-box')
+    const hasOverlay=Boolean(s.polyline||s.pendingWire||s.pendingRegion||s.altHover||s.gesture?.dropTarget||s.gesture?.autoLink||s.gesture?.mindmapFlip||s.gesture?.detachEdges?.size||s.gesture?.kind==='wire'||s.gesture?.kind==='vertex'||s.gesture?.kind==='extract'||s.gesture?.kind==='region-box')
     const hoverChanged=s.hovered!==lastHovered
     // 平移复用整个世界图层。仅在缩放改变屏幕线宽、大范围平移新入屏、连线端点或叠加层显隐变化时增量同步 SVG。
     if(full||hasOverlay||hadOverlay||hoverChanged||(!moving&&wiresStale)||edgesShifted||needHeavyWirePrune||(lastScale!==s.camera.z&&

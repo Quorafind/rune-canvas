@@ -175,6 +175,16 @@ pub struct DragAutoLink {
     pub to_side: animation::Side,
     pub title: String,
     pub replace_edges: Vec<usize>,
+    pub switch_side: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragMindmapFlip {
+    pub parent_idx: usize,
+    pub moving_idx: usize,
+    pub edge_idx: usize,
+    pub from_side: animation::Side,
+    pub to_side: animation::Side,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -182,6 +192,7 @@ pub struct DragLinkState {
     pub detach_edges: Vec<usize>,
     pub detach_mindmap: bool,
     pub auto_link: Option<DragAutoLink>,
+    pub mindmap_flip: Option<DragMindmapFlip>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -329,6 +340,7 @@ pub struct State {
     pub grid: rune::Pixels,
     pub grid_major: rune::Pixels,
     pub ready: bool,
+    pub ui_hidden: bool,
     pub message: Option<String>,
     pub help: bool,
     pub confirm_close: bool,
@@ -546,6 +558,7 @@ impl State {
             grid_major,
             last_time: 0.0,
             ready: false,
+            ui_hidden: false,
             message: None,
             help: false,
             dirty: false,

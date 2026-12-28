@@ -66,7 +66,7 @@ export function createSearchPanel(root, { icon, onQuery, onJump, onEdit, onClose
   syncChips()
 
   function syncCounter() {
-    const hasQuery = Boolean(input.value.trim())
+    const hasQuery = Boolean(String(input.value || '').trim())
     counter.hidden = !hasQuery
     if (!hasQuery) {
       counter.textContent = ''
@@ -83,7 +83,7 @@ export function createSearchPanel(root, { icon, onQuery, onJump, onEdit, onClose
   }
 
   async function runSearch(jumpFirst = true) {
-    const q = input.value.trim()
+    const q = String(input.value || '').trim()
     if (!q) {
       hits = []
       index = -1
@@ -166,7 +166,7 @@ export function createSearchPanel(root, { icon, onQuery, onJump, onEdit, onClose
     syncCounter()
     input.focus?.({ preventScroll: true })
     input.select?.()
-    if (input.value.trim()) void runSearch(true)
+    if (String(input.value || '').trim()) void runSearch(true)
   }
 
   function close() {

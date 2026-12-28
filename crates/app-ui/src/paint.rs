@@ -331,7 +331,11 @@ fn edges(s: &State) -> El {
     let fast_far_edges = edge_count > 1500 && z_f64 < 0.12;
     let show_labels = z_f64 >= 0.28;
     let zoom_unit = z_f64.sqrt().clamp(0.55, 2.) as f32;
+    let flipping_edge = s.drag_link.mindmap_flip.as_ref().map(|f| f.edge_idx);
     for (i, edge) in s.scene.canvas.edges().iter().enumerate() {
+        if flipping_edge == Some(i) {
+            continue;
+        }
         let Some(b) = s.scene.edge(i) else { continue };
         let selected = s.scene.selected_edge() == Some(i);
         let focused = search_edge_id == Some(edge.id.as_str())
@@ -1001,10 +1005,40 @@ fn overlay(s: &State, visible_indices: &[usize]) -> El {
                 active,
             );
         layer = curve(s, layer, b, false, true, active);
-        let label = if al.replace_edges.is_empty() {
+        let label = if al.switch_side {
+            if al.from_side == Side::Left {
+                "松手切换至左侧".into()
+            } else {
+                "松手切换至右侧".into()
+            }
+        } else if al.replace_edges.is_empty() {
             format!("松手连接到 {}", al.title)
         } else {
             format!("松手改接到 {}", al.title)
+        };
+        let top = s
+            .camera
+            .world_to_screen(Point::new(dr.x + dr.width * 0.5, dr.y));
+        drag_badge = Some((label, active, top));
+    } else if let Some(flip) = &s.drag_link.mindmap_flip
+        && flip.parent_idx < s.scene.canvas.nodes().len()
+        && flip.moving_idx < s.scene.canvas.nodes().len()
+    {
+        let sr = s.scene.rect(flip.parent_idx);
+        let dr = s.scene.rect(flip.moving_idx);
+        let b = Bezier::between(sr, Some(flip.from_side), dr, Some(flip.to_side));
+        layer = curve(s, layer, b, false, false, active);
+        let p_scr = xy(s.camera.world_to_screen(b.start));
+        let q_scr = xy(s.camera.world_to_screen(b.end));
+        layer = layer
+            .line(p_scr, p_scr, 9.0, LineCap::Round, active)
+            .line(p_scr, p_scr, 4.5, LineCap::Round, Color::WHITE)
+            .line(q_scr, q_scr, 9.0, LineCap::Round, active)
+            .line(q_scr, q_scr, 4.5, LineCap::Round, Color::WHITE);
+        let label = if flip.from_side == Side::Left {
+            "松手移至左侧".into()
+        } else {
+            "松手移至右侧".into()
         };
         let top = s
             .camera

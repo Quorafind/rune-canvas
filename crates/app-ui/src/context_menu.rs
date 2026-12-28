@@ -463,6 +463,21 @@ fn entries(s: &State) -> Vec<Entry> {
     if first.is_none() && !has_ink {
         let mut tools = vec![
             leaf(
+                "context-toggle-ui",
+                if s.ui_hidden {
+                    "显示画布界面"
+                } else {
+                    "隐藏画布界面"
+                },
+                if s.ui_hidden {
+                    &icons::EYE
+                } else {
+                    &icons::EYE_OFF
+                },
+                "Ctrl+\\",
+                ToggleUi,
+            ),
+            leaf(
                 "context-layers",
                 if s.layers_open {
                     "收起图层面板"

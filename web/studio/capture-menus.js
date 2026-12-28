@@ -325,6 +325,7 @@ export function createCaptureMenusController({
       canGroupInk: canGroupInk(),
       hasHidden: hasAnyHidden(),
       layersOpen: layersUi.isOpen(),
+      uiHidden: Boolean(s.uiHidden),
       groupFolded: Boolean(singleNode?.type === 'group' && s.collapsed.has(singleNode.id)),
       groups: chosen.filter(n => n.type === 'group').length,
       deleteGroupContents: s.preferences?.deleteGroupContents !== false,

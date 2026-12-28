@@ -39,20 +39,26 @@ impl State {
     }
 
     pub fn zoom(&mut self, at: Point, factor: f64) {
+        self.zoom_with_immediate(at, factor, false);
+    }
+
+    pub fn zoom_with_immediate(&mut self, at: Point, factor: f64, immediate: bool) {
         if self.dragging() {
             return;
         }
         self.manual();
         self.context_menu = None;
         self.input.last_click = None;
-        self.camera.zoom_at(
-            if self.zoom_to_pointer {
-                at
-            } else {
-                self.viewport * 0.5
-            },
-            factor,
-        );
+        let anchor = if self.zoom_to_pointer {
+            at
+        } else {
+            self.viewport * 0.5
+        };
+        if immediate {
+            self.camera.zoom_at_immediate(anchor, factor);
+        } else {
+            self.camera.zoom_at(anchor, factor);
+        }
     }
 
     pub fn hover(&mut self, p: Point) -> bool {
@@ -474,11 +480,48 @@ impl State {
                     );
                 }
                 let loose_wire = self.scene.pending_new_wire();
+                let mm_cfg = self.mindmap_config();
+                let had_reparent = self.drag_link.auto_link.is_some();
+                let had_detach = !self.drag_link.detach_edges.is_empty();
+                let moving_ids: Vec<String> = self
+                    .scene
+                    .moving_node_indices()
+                    .map(|idxs| {
+                        idxs.into_iter()
+                            .filter_map(|i| self.scene.canvas.nodes().get(i).map(|n| n.id.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let (remove_edges, add_edge) = self.drag_link_edge_edits();
                 self.drag_link = Default::default();
                 let moved = self.scene.up_with_edges(at, zoom, remove_edges, add_edge);
                 let carried = crate::drawing::finish_nodes(self, moved);
                 if moved {
+                    if !had_detach
+                        && !moving_ids.is_empty()
+                        && (mm_cfg.enabled || had_reparent)
+                        && let Some(synced) = crate::mindmap::sync_after_drag(
+                            &self.scene.canvas,
+                            &moving_ids,
+                            mm_cfg,
+                            had_reparent,
+                        )
+                    {
+                        let selected_ids: Vec<String> = self
+                            .scene
+                            .selected_indices()
+                            .filter_map(|i| self.scene.canvas.nodes().get(i).map(|n| n.id.clone()))
+                            .collect();
+                        // 将拖拽位移与脑图翻边/重排合并为单步撤销记录。
+                        self.scene.undo();
+                        if !self
+                            .scene
+                            .replace_canvas_with_selection(synced, &selected_ids)
+                        {
+                            self.scene.redo();
+                        }
+                        self.reset_indices();
+                    }
                     self.input.last_click = None;
                     self.commit(true, carried);
                 } else if let Some((from_id, from_side)) = loose_wire
@@ -651,11 +694,18 @@ impl State {
             return false;
         }
         let action = match &e.key {
+            Key::Command('\\') if !e.mods.shift && !e.mods.alt => Action::ToggleUi,
+            Key::Text(ch)
+                if e.mods.cmd && !e.mods.shift && !e.mods.alt && matches!(ch.as_str(), "\\" | "、") =>
+            {
+                Action::ToggleUi
+            }
             Key::Command(',') if !e.mods.shift && !e.mods.alt => {
                 if self.settings_open {
                     self.settings_open = false;
                     self.open_dropdown = None;
                 } else {
+                    self.ui_hidden = false;
                     self.close_popovers();
                     self.backlinks.close();
                     self.settings_open = true;
@@ -789,12 +839,18 @@ impl State {
                 if e.mods.alt && !e.mods.cmd && !e.mods.shift && ch.eq_ignore_ascii_case("l") =>
             {
                 self.layers_open = !self.layers_open;
+                if self.layers_open {
+                    self.ui_hidden = false;
+                }
                 return true;
             }
             Key::Text(ch)
                 if e.mods.alt && !e.mods.cmd && !e.mods.shift && ch.eq_ignore_ascii_case("b") =>
             {
                 self.toggle_backlinks();
+                if self.backlinks.open {
+                    self.ui_hidden = false;
+                }
                 return true;
             }
             Key::Command('g') if e.mods.shift => {
@@ -805,6 +861,9 @@ impl State {
                 let next = !self.arrange_open;
                 self.close_popovers();
                 self.arrange_open = next;
+                if self.arrange_open {
+                    self.ui_hidden = false;
+                }
                 return true;
             }
             Key::Left | Key::Right | Key::Up | Key::Down if e.mods.cmd && !e.mods.alt => {
@@ -915,6 +974,9 @@ impl State {
                 }
                 "?" => {
                     self.help = !self.help;
+                    if self.help {
+                        self.ui_hidden = false;
+                    }
                     return true;
                 }
                 _ => return false,
@@ -1047,15 +1109,24 @@ pub fn bind(view: El, state: &State) -> El {
                 let speed = (s.wheel_speed.clamp(40, 250) as f64) / 100.0;
                 let raw = e
                     .ticks
-                    .map_or(f64::from(e.dy) * 0.003, |t| f64::from(t) * 0.17)
+                    .map_or(f64::from(e.dy) * 0.003, |t| f64::from(t) * 0.22)
                     * speed;
                 let delta = 1.4 * (raw / 1.4).tanh();
-                s.wheel_zoom(Point::new(e.x.into(), e.y.into()), delta.exp());
+                let immediate = e.touch || (e.precise && !e.notch);
+                s.wheel_zoom_with_immediate(
+                    Point::new(e.x.into(), e.y.into()),
+                    delta.exp(),
+                    immediate,
+                );
             }
             true
         })
         .on_magnify(|s: &mut State, e, _| {
-            s.wheel_zoom(Point::new(e.x.into(), e.y.into()), 1. + f64::from(e.delta));
+            s.wheel_zoom_with_immediate(
+                Point::new(e.x.into(), e.y.into()),
+                1. + f64::from(e.delta),
+                true,
+            );
             true
         })
         .on_key_up(|s: &mut State, e, tx| {

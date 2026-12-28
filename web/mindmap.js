@@ -159,3 +159,15 @@ export function exportMindmapToMarkdown(core, board, rootId = null, noteTexts = 
     noteTexts: noteTexts && typeof noteTexts === 'object' ? noteTexts : {},
   })?.markdown ?? ''
 }
+
+export function syncMindmapAfterDrag(core, board, nodeIds, config, { reparented = false } = {}) {
+  const list = Array.isArray(nodeIds) ? nodeIds : [...(nodeIds || [])]
+  if (!list.length) return board
+  const res = requireCore(core).mindmapOp(board, {
+    op: 'sync-drag',
+    nodeIds: list,
+    reparented: Boolean(reparented),
+    config: normalizeMindmap(config),
+  })
+  return res?.changed ? res.canvas : board
+}

@@ -2348,3 +2348,30 @@ fn auto_resize_optimize_layout_mindmap_export_and_folder_smart_drop() {
         "拖入含双链的文件夹应自动建立双链连线"
     );
 }
+
+#[test]
+fn toggle_ui_shortcut_hides_and_restores_chrome() {
+    let (_dir, mut rt) = ready();
+    assert!(!rt.state.ui_hidden);
+    assert!(rt.find("tools").is_some());
+    assert!(rt.find("ui-restore").is_none());
+
+    // Ctrl+\ 隐藏界面并展示右下角恢复按钮
+    key(&mut rt, Key::Command('\\'));
+    assert!(rt.state.ui_hidden);
+    assert!(rt.find("tools").is_none());
+    assert!(rt.find("ui-restore").is_some());
+
+    // 点击右下角恢复按钮恢复完整界面
+    click(&mut rt, "ui-restore");
+    assert!(!rt.state.ui_hidden);
+    assert!(rt.find("tools").is_some());
+    assert!(rt.find("ui-restore").is_none());
+
+    // 隐藏态下主动打开搜索面板应自动恢复界面显示
+    key(&mut rt, Key::Command('\\'));
+    assert!(rt.state.ui_hidden);
+    key(&mut rt, Key::Command('f'));
+    assert!(!rt.state.ui_hidden);
+    assert!(rt.state.search_open);
+}

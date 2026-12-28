@@ -12,6 +12,7 @@ import {
   navigateMindmap,
   reorderSibling,
   splitMarkdownToMindmap,
+  syncMindmapAfterDrag,
   toggleNodeCollapse,
 } from '../web/mindmap.js'
 import { mount } from '../web/studio.js'
@@ -188,6 +189,7 @@ test('树内与空间方向导航、浮动节点及四向覆盖子节点', () =>
 test('studio 集成：Tab/Enter/短按Space/Alt+方向/Ctrl+方向/Ctrl+Shift+方向/Ctrl+//Alt+M 全链路与可撤销', async t => {
   class Element {
     childNodes = []
+    value = ''
     style = { setProperty(k, v) { this[k] = v }, removeProperty(k) { delete this[k] } }
     dataset = {}
     attrs = {}
@@ -327,4 +329,51 @@ test('studio 集成：Tab/Enter/短按Space/Alt+方向/Ctrl+方向/Ctrl+Shift+�
   // Undo 可完整回退
   await ui.action('undo'); flush()
   assert.equal(ui.serialize().nodes.length, 4)
+
+  // Ctrl+\ 隐藏界面（支持反斜杠及中文输入法 `、` / code: Backslash），右下角恢复按钮显现并可点击恢复
+  assert.equal(root.classList.contains('rc-ui-hidden'), false)
+  fireKey('keydown', { key: '\\', ctrlKey: true, code: 'Backslash' })
+  assert.equal(root.classList.contains('rc-ui-hidden'), true)
+  const restoreBtn = root.childNodes.find(n => String(n.className || '').includes('rc-ui-restore'))
+  assert.ok(restoreBtn && !restoreBtn.hidden, '隐藏界面后应显示角落恢复按钮')
+  restoreBtn.onclick?.()
+  flush()
+  assert.equal(root.classList.contains('rc-ui-hidden'), false)
+  assert.equal(restoreBtn.hidden, true)
+
+  // 中文键位（`、` + Backslash）同样生效，且隐藏态按 Ctrl+F 搜索时自动恢复界面
+  fireKey('keydown', { key: '、', ctrlKey: true, code: 'Backslash' })
+  assert.equal(root.classList.contains('rc-ui-hidden'), true)
+  fireKey('keydown', { key: 'f', ctrlKey: true })
+  assert.equal(root.classList.contains('rc-ui-hidden'), false)
+})
+
+test('双向脑图拖动卡片跨过中心后自动翻边与子树翻转，并保留整理后的左右归属', () => {
+  const board = {
+    nodes: [
+      { id: 'root', type: 'text', x: 400, y: 300, width: 200, height: 80, text: '中心' },
+      { id: 'b1', type: 'text', x: 80, y: 300, width: 180, height: 72, text: '拖到左侧的右分支' },
+      { id: 'g1', type: 'text', x: 340, y: 300, width: 160, height: 64, text: '孙节点' },
+    ],
+    edges: [
+      { id: 'e1', fromNode: 'root', fromSide: 'right', toNode: 'b1', toSide: 'left' },
+      { id: 'e2', fromNode: 'b1', fromSide: 'right', toNode: 'g1', toSide: 'left' },
+    ],
+  }
+  const cfg = { enabled: true, direction: 'BI', autoLayout: true }
+  const next = syncMindmapAfterDrag(core, board, ['b1', 'g1'], cfg, { reparented: false })
+  assert.notEqual(next, board)
+  const e1 = next.edges.find(e => e.id === 'e1')
+  const e2 = next.edges.find(e => e.id === 'e2')
+  assert.equal(e1.fromSide, 'left')
+  assert.equal(e1.toSide, 'right')
+  assert.equal(e2.fromSide, 'left')
+  assert.equal(e2.toSide, 'right')
+  const b1 = next.nodes.find(n => n.id === 'b1')
+  const g1 = next.nodes.find(n => n.id === 'g1')
+  assert.ok(g1.x + g1.width <= b1.x, '孙节点应同步展开到左侧')
+
+  // 保留侧别整理后不弹回右侧
+  const laid = layoutMindmapTree(core, next, 'root', cfg, { preserveSides: true })
+  assert.equal(laid.edges.find(e => e.id === 'e1').fromSide, 'left')
 })
