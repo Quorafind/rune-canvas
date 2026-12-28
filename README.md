@@ -27,6 +27,11 @@ A high-performance infinite canvas built with **Rust 2024** and **Rune**, target
 
 ## Key Features
 
+- **Bidirectional MindMap Side-Flip Drag, Responsive Zoom, Zen UI Toggle (`Ctrl+\`) & Unified Tabbed Settings Modal (All Platforms)**:
+  - **Bidirectional MindMap (`BI`) Drag-to-Flip**: Drag any branch across its root in Bidirectional MindMap mode with live side-flip preview (`Ctrl/Cmd+Drag` to reparent/switch sides on the same root), atomic single-step undo, and side-preserving Tidy layout across Rust desktop, Web, Obsidian, and Morz.
+  - **Responsive First-Order Zoom**: Upgraded camera zoom on both Rust desktop and Web/Obsidian/Morz to a crisp first-order exponential response (`rate = 44`) with zero-latency pinch/high-precision trackpad passthrough, widened wheel curve ceiling, and calibrated wheel sensitivity.
+  - **Distraction-Free UI Toggle (`Ctrl+\` / `Cmd+\`)**: Instantly hide/restore all floating toolbars, mode pill, minimap, and panels (also supports Chinese `、` and `Backslash` key code), with a subtle corner restore button and automatic UI restore when invoking a panel.
+  - **Unified Fixed-Height 5-Tab Settings Modal**: Quick Settings now opens as a centered, fixed-height 5-tab modal across all platforms — built with Obsidian's native `Modal` and `Setting` APIs (including visual theme preview cards) in Obsidian, matching Web, Morz, and native Rust desktop with zero height jump between tabs.
 - **Native Multi-Tab Desktop, Tabbed Preferences & Cascading Submenus (All Platforms)**:
   - **Integrated Titlebar Multi-Tab Sessions (Desktop)**: Open multiple canvases in one native Rune window with O(1) active-slot tab switching, background autosave polling, path deduplication, middle-click close, and unsaved-close protection (`Ctrl+T` / `Ctrl+W`).
   - **Centered Tabbed Settings & Persistent Preferences**: Unified cross-platform preference persistence on desktop (format, autosave/blur/close-save, note folder rules, 8 themes, 5 grid textures, 8-way resize mode, group-delete contents, smart folder drop, and MindMap defaults) with expandable dropdown menus instead of blind click-cycling.
@@ -101,7 +106,7 @@ Download the latest release assets from [GitHub Releases](https://github.com/Quo
 | Multi-select, Marquee & Drag Modifiers | `Shift/Ctrl+Click` Multi-select, `Alt` (mid-marquee) invert contain/intersect, `Shift+Drag` Axis lock / Aspect resize, `Alt+Drag` Duplicate (`Alt+Shift` orthogonal), `Ctrl+Drag` Auto-link, `Ctrl+Shift+Drag` Detach edges, `Ctrl+Alt+Drag` Sub-canvas transfer / Bypass snap |
 | Clipboard / Save / Undo | `Ctrl+X/C/V/D` Cut / Copy / Paste / Duplicate, `Ctrl+S` Save, `Ctrl+Shift+S` Save As, `Ctrl+Shift+M` Save as `.excalidraw.md`, `Ctrl+Z` / `Ctrl+Shift+Z` Undo / Redo |
 | MindMap Mode & Navigation | `Alt+M` Toggle MindMap Mode, `Tab` Child, `Enter` / `Shift+Enter` Sibling (MindMap; Root creates Child; Free Canvas edits), `Space` (tap) / `F2` Edit (`Ctrl+Enter` finish), `Ctrl+Arrow` Floating, `Ctrl+Shift+Arrow` Directional Child (MindMap) / Align (Free Canvas), `Alt+Arrow` Navigate, `Alt+Shift+Arrow` Reorder, `Ctrl+/` Collapse Subtree |
-| Media & Help | `Ctrl+I` or drag-and-drop attachments, `?` Help overlay |
+| Media, Zen UI & Help | `Ctrl+I` or drag-and-drop attachments, `Ctrl+\` Toggle UI, `?` Help overlay |
 
 *(On macOS, use `Cmd` in place of `Ctrl`.)*
 
